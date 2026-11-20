@@ -263,7 +263,7 @@ You are now a trusted user (the first trusted user also becomes admin). In multi
 | `/reload` | Restart pi (after installing extensions/config); `/reload all` restarts every idle pi process of the instance |
 | `/help` | Full help |
 
-**Bridge admin commands**: `/trusted`, `/revoke <userId>`, `/channels`, `/enable [chatId] <mode>`, `/disable <chatId>`, `/toggletools` (project rooms: `/toggletools <auto|on|off>` overrides tool-call display per room — `auto` keeps owner rooms on and guest collaboration rooms off; spec #299), `/togglefooter` (switches the reply status footer — `📂 working directory · 📜 context usage · 🤖 model·thinking` under every final answer — on and off; global, persisted as `hideStatusFooter`), `/togglemention` (tags whoever asked at the top of every final answer — their `@user:server` in the text plus MSC3089 `m.mentions`, which is the part that actually notifies them; global, persisted as `mentionAsker`)
+**Bridge admin commands**: `/trusted`, `/revoke <userId>`, `/channels`, `/enable [chatId] <mode>`, `/disable <chatId>`, `/toggletools` (project rooms: `/toggletools <auto|on|off>` overrides tool-call display per room — `auto` keeps owner rooms on and guest collaboration rooms off; spec #299), `/togglefooter` (switches the reply status footer — `📂 working directory · 📜 context usage · 🤖 model·thinking` under every final answer — on and off; global, persisted as `hideStatusFooter`), `/togglemention` (tags whoever asked at the top of every final answer — their `@user:server` in the text plus MSC3089 `m.mentions`, which is the part that actually notifies them; global, persisted as `mentionAsker`), `/togglereads` (switches the read receipt that marks your message as seen once the bridge accepts it; global, persisted as `readReceipts`, on by default)
 
 **Anything else** starting with `/` passes through to pi directly — extension commands, `/skill:name`, prompt templates. Plain text is a normal conversation turn.
 
@@ -304,6 +304,20 @@ Authorization: Bearer <admin access token>
 ```json
 { "aggregateToolTurns": false }
 ```
+
+### The "typing…" heartbeat is the progress signal
+
+While pi is working on your turn, the bot holds up the room's **`…is typing…`** indicator. Matrix keeps a typing flag alive for 10 s, so pi-courier keeps pushing it: turn events renew it (5 s throttle) and a **7 s heartbeat during the turn** covers the quiet stretches — most importantly a long tool call, which produces no turn events at all and used to let the indicator die silently mid-task (#363). It stops on `turn_end`, on a session restart, and when a room switches back to live tool cards.
+
+In a quiet setup that single line *is* the progress surface: with tool calls hidden (`/toggletools`) and the status footer off (`/togglefooter`), typing means still working, no typing means the answer is in. `/status` and `/model` still give the numbers the footer used to show.
+
+The other half of that signal is a **read receipt**: when the bridge accepts your message it marks the room read up to it, so your client's `seen` marker moves — "typing…" says it is busy, the receipt says which of your messages it has. Receipts go out for accepted messages only (what a room mode ignores stays unread on purpose), they never delay or gate a reply, and one `/togglereads` switches them off (`readReceipts: false` in the config, on by default).
+
+### Notifications: a final answer can tag whoever asked
+
+By default an answer is a plain message — nothing pulls a particular person back to the room. Turn it on with `/togglemention` (persisted as `mentionAsker`) and every **final answer** opens with the asker's full `@user:server` **and** carries MSC3089 `m.mentions` on that same event: the tag is the part you see, `m.mentions` is the part your client's push rules actually read. In a shared room that is the difference between "the bot answered at some point" and "my task is done".
+
+Three deliberate limits: only final answers — intermediate tool-loop turns and the live tool card never tag, so a 20-step task notifies once instead of twenty; exactly one event per answer, even when a long answer is split into several messages; and the tag follows whoever asked *this* turn, not whoever spoke last.
 
 ### Workflow progress live card
 
@@ -487,14 +501,25 @@ Supported: `m.image` / `m.file` / `m.audio` / `m.video` / stickers. Images are h
 - Encrypted rooms (E2EE) are supported — attachments are decrypted automatically
 - Unsupported types (e.g. location) get a polite notice; if the model itself lacks vision, pi will say so — that's the model, not the bridge
 
-**Group chats**: rooms with **more than 2 members** are silent by default — the bot posts a one-time hint when invited, then answers nothing until enabled. **Enable without the room ID**: send `/enable <all|mentions|trusted-only>` right in the group (trusted users only, defaults to `trusted-only`), or in a DM with `/enable <roomId> <mode>` (or add it during `setup`). Two-person rooms (you + the bot) answer automatically. Room IDs look like `!xxx:server`.
+**Group chats**: rooms with **more than 2 members** are silent by default — the bot posts a one-time hint when invited, then answers nothing until enabled. **Enable without the room ID**: send `/enable <mode>` right in the group (trusted users only, defaults to `trusted-only`), or in a DM with `/enable <roomId> <mode>` (or add it during `setup`). Two-person rooms (you + the bot) answer automatically. Room IDs look like `!xxx:server`.
+
+The mode decides what an enabled room picks up — and what it answers, always in that room only:
+
+| mode | answers |
+| --- | --- |
+| `all` | every member's message (only the admin may enable this) |
+| `mentions` | only messages that mention the bot, from any member |
+| `mentions-trusted` | only messages that mention the bot **and** come from a trusted user — the intersection of `mentions` and `trusted-only`: strangers pinging the bot in a shared channel get nothing, your own people still have to ask explicitly |
+| `trusted-only` | every message from trusted users, no mention needed |
+
+Mention detection accepts the written form (`@bot`, `@bot:server`) **and** the client's structured `m.mentions` pill (MSC3089) — clicking the bot's name in Element/FluffyChat triggers even when the message body only carries the display name — and the mention itself is stripped from the text before pi sees it.
 
 ### Guest access: chat without the keys
 
 Sharing the bot with teammates doesn't have to mean sharing admin power. List guests by hand in `auth.guestUsers` (MXIDs in the same `matrix:@user:server` form as `trustedUsers`; takes effect on restart), and they get a middle tier:
 
 - **Guests can** chat, send attachments, use read-only commands (`/help` `/status` `/cost` `/models` `/queue` …) in DMs and in groups enabled for everyone;
-- **Guests cannot** touch the dangerous surface — the bridge rejects it **before** anything runs, with a polite `🚫 This command requires trusted-user permission: <command>`: shell execution (`!` `!!` `/bash` `/bashstop`), project management (`/pmctl*`), auth (`/login` `/logout` `/auth`), lifecycle (`/reload` `/stop` `/interrupt` `/enable` `/disable` `/switch` `/multiproject`), the trust list (`/trusted` `/revoke` `/toggletools` `/togglefooter` `/togglemention`), proactive sends (`/remind`) and session mirror (`/attach` `/detach`);
+- **Guests cannot** touch the dangerous surface — the bridge rejects it **before** anything runs, with a polite `🚫 This command requires trusted-user permission: <command>`: shell execution (`!` `!!` `/bash` `/bashstop`), project management (`/pmctl*`), auth (`/login` `/logout` `/auth`), lifecycle (`/reload` `/stop` `/interrupt` `/enable` `/disable` `/switch` `/multiproject`), the trust list (`/trusted` `/revoke` `/toggletools` `/togglefooter` `/togglemention` `/togglereads`), proactive sends (`/remind`) and session mirror (`/attach` `/detach`);
 - Every denial is logged to the audit trail (see below); the boundary is the bridge, not the model's manners — though note the honest limit: a guest's *conversation* can still drive the agent's own tools (pi has no per-session tool switch; that's upstream territory);
 - Room modes keep their semantics: a `trusted-only` group keeps guests outside entirely (mode first, tier second), and guests never trigger the pairing challenge — pre-listed, they just chat.
 
