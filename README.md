@@ -314,7 +314,6 @@ In a quiet setup that single line *is* the progress surface: with tool calls hid
 The other half of that signal is a **read receipt**: when the bridge accepts your message it marks the room read up to it, so your client's `seen` marker moves — "typing…" says it is busy, the receipt says which of your messages it has. Receipts go out for accepted messages only (what a room mode ignores stays unread on purpose), they never delay or gate a reply, and one `/togglereads` switches them off (`readReceipts: false` in the config, on by default).
 
 If a turn produces no answer at all — context exhausted, or a model that returned thinking and no text — you get one line saying so (`⚠️ No answer this turn — …`) instead of silence, since silence is indistinguishable from being ignored. Turns you stopped with `/stop` and turns still waiting on tool calls stay quiet, and `"notifyEmptyTurn": false` in the config restores silence everywhere (spec #365).
-
 ### Notifications: a final answer can tag whoever asked
 
 By default an answer is a plain message — nothing pulls a particular person back to the room. Turn it on with `/togglemention` (persisted as `mentionAsker`) and every **final answer** opens with the asker's full `@user:server` **and** carries MSC3089 `m.mentions` on that same event: the tag is the part you see, `m.mentions` is the part your client's push rules actually read. In a shared room that is the difference between "the bot answered at some point" and "my task is done".
@@ -332,7 +331,6 @@ Reviewed with claude, who signed it off — see @claude:cluephone.org.
 ```
 
 The room is the namespace, which is what keeps this safe to leave on. A handle is tagged only when exactly one member of that room answers to it; `@ada` with two Adas present, `@nobody` who is not in the room, the bridge's own name, and anything past the eighth handle are all left as plain text (the debug log says which and why). Code is not prose: fenced blocks and `inline code` are skipped, and a `/` ends a candidate, so `@Override`, `@keyframes` in a stylesheet and npm scopes such as `@matrix-org/…` never become mentions. The membership read is cached for a minute and gives up after two seconds — a room whose member list cannot be read produces an answer identical to one with the feature off. The full rule set is in `docs/specs/mention-handles.md`.
-
 ### Workflow progress live card
 
 When pi runs a dynamic workflow (multi-phase runs with subagents), the bot posts a **single live card** and refreshes it in place as the run progresses — the title line shows the status icon, workflow name, phase progress (`x/y`), and running token/cost totals; a phase chain (`✅ Alpha  ⏳ Beta  ○ Gamma`) tracks first-seen phases; a Markdown table lists subagents with their phase, status, and token counts. Finished/skipped subagents never disappear from the card: running ones always stay visible, plus the 4 most recently finished — anything older collapses into a single count line, so the card never scrolls into a new message. On the final state the card shows the run's result preview and stays in the room as the record.
