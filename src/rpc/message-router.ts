@@ -947,7 +947,9 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         const { msg, text } = ctx;
         if (msg.isGroupChat || (!text.startsWith("/") && !/^\d{6}$/.test(text))) return false;
         const cmdName = text.split(/\s+/)[0].toLowerCase();
-        if (text.startsWith("/") && cmdName === "/help") return false;
+        // Help names are listings, not admin surface: `/help` is also swallowed by
+        // Element's composer, which is why `/commands` and `/pi-help` exist.
+        if (text.startsWith("/") && ["/help", "/commands", "/pi-help"].includes(cmdName)) return false;
         const result = handleAdminCommand(auth, {
           text,
           userId: msg.userId,
