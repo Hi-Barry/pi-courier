@@ -109,13 +109,13 @@ export const SIGNING_KEY_NAMES = [
  * `signatures[userId][selfSigningKeyId]`。
  */
 export function describeKey(userId: string, id: string, raw: Record<string, unknown>, selfSigningKeyId: string | null): PublishedKey {
-  const keys = (raw["keys"] ?? {}) as Record<string, string>;
+  const keys = (raw.keys ?? {}) as Record<string, string>;
   const ed25519KeyId = Object.keys(keys).find((key) => key.startsWith("ed25519:")) ?? "";
-  const signatures = (raw["signatures"] ?? {}) as Record<string, Record<string, unknown>>;
-  const usage = Array.isArray(raw["usage"]) ? (raw["usage"] as unknown[]).map(String) : undefined;
+  const signatures = (raw.signatures ?? {}) as Record<string, Record<string, unknown>>;
+  const usage = Array.isArray(raw.usage) ? (raw.usage as unknown[]).map(String) : undefined;
   // `valid_until` 是 ISO 字符串(spec 与 Synapse 都如此);早先只认数字时间戳,
   // 于是有效期全显示成「?」。两种形状都收,认不出来就干脆不显示。
-  const rawUntil = raw["valid_until"];
+  const rawUntil = raw.valid_until;
   const parsed = typeof rawUntil === "number" ? rawUntil * 1000 : typeof rawUntil === "string" ? Date.parse(rawUntil) : Number.NaN;
   const validUntil = Number.isFinite(parsed) ? parsed : undefined;
   const signedWith: Record<string, string[]> = {};
@@ -139,7 +139,7 @@ export function describeKey(userId: string, id: string, raw: Record<string, unkn
  * `device_keys[userId]` 映射里,靠 `usage` 字段区分 —— 普通设备没有它。
  */
 export function readKeyQuery(userId: string, body: Record<string, unknown>): KeyReport {
-  const users = body["device_keys"] as Record<string, Record<string, Record<string, unknown>>> | undefined;
+  const users = body.device_keys as Record<string, Record<string, Record<string, unknown>>> | undefined;
   const group: Record<string, Record<string, unknown>> = users?.[userId] ?? {};
   const entries = Object.entries(group).filter(([, value]) => value && typeof value === "object");
   // 身份密钥住在响应的顶层(`master_keys` / `self_signing_keys` /
@@ -152,14 +152,14 @@ export function readKeyQuery(userId: string, body: Record<string, unknown>): Key
     const doc = map?.[userId];
     if (doc && typeof doc === "object") topLevel.push([`${spec.usage}`, doc]);
   }
-  const mixed = entries.filter(([, value]) => Array.isArray(value["usage"]) && !topLevel.some(([, doc]) => doc === value));
+  const mixed = entries.filter(([, value]) => Array.isArray(value.usage) && !topLevel.some(([, doc]) => doc === value));
   const identity = [...topLevel, ...mixed];
-  const ssk = identity.find(([, value]) => (value["usage"] as unknown[]).includes("self_signing"));
-  const selfSigningKeyId = ssk ? Object.keys((ssk[1]["keys"] ?? {}) as Record<string, string>)[0] ?? null : null;
+  const ssk = identity.find(([, value]) => (value.usage as unknown[]).includes("self_signing"));
+  const selfSigningKeyId = ssk ? Object.keys((ssk[1].keys ?? {}) as Record<string, string>)[0] ?? null : null;
   return {
     userId,
     devices: entries
-      .filter(([, value]) => !Array.isArray(value["usage"]))
+      .filter(([, value]) => !Array.isArray(value.usage))
       .map(([id, value]) => describeKey(userId, id, value, selfSigningKeyId)),
     crossSigning: identity.map(([id, value]) => describeKey(userId, id, value, selfSigningKeyId)),
     hasIdentity: identity.length > 0,

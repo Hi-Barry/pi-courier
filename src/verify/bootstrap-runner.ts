@@ -9,20 +9,19 @@
  */
 import * as fs from "node:fs";
 import { t } from "../i18n/index.js";
-import { fetchKeyReport } from "./cross-signing.js";
-import { readKeyBundle } from "./cross-signing.js";
 import {
   assertNoKeyIdCollision,
   buildIdentity,
   documentIsSigned,
   fetchOwnDevices,
   identityUploadPayload,
+  type JsonSigner,
   saveKeyBundle,
   signDeviceDoc,
   uploadDeviceSignature,
-  type JsonSigner,
   uploadIdentity,
 } from "./bootstrap.js";
+import { fetchKeyReport, readKeyBundle } from "./cross-signing.js";
 
 export interface BootstrapOptions {
   fetch: typeof fetch;
@@ -190,8 +189,14 @@ async function askHiddenLine(prompt: string): Promise<string | null> {
     };
     const onData = (chunk: Buffer): void => {
       for (const byte of chunk) {
-        if (byte === 13 || byte === 10) return done(Buffer.from(bytes).toString("utf8"));
-        if (byte === 3 || byte === 27) return done(null); // Ctrl-C / Esc
+        if (byte === 13 || byte === 10) {
+          done(Buffer.from(bytes).toString("utf8"));
+          return;
+        }
+        if (byte === 3 || byte === 27) {
+          done(null); // Ctrl-C / Esc
+          return;
+        }
         if (byte === 127 || byte === 8) bytes.pop();
         else bytes.push(byte);
       }

@@ -33,7 +33,6 @@ import { fileURLToPath } from "node:url";
 import { effectiveLanguage, loadConfig, runtimeLayout } from "./config.js";
 import { errorMessage } from "./errors.js";
 import { setLocale, t } from "./i18n/index.js";
-import { positionalAfterSign, unknownVerifyFlags } from "./verify/cli-flags.js";
 import { buildLegacyMigrationPlan, runLegacyMigration } from "./legacy-migration.js";
 import { buildLogFilterArgs } from "./log-filter.js";
 import { nativeBindingExists } from "./npm-runtime.js";
@@ -43,6 +42,7 @@ import { beginManualStopIntent, type ManualStopIntent } from "./resilience/manua
 import { busFailureHint, dirOwnerUid, serviceManagementSupported } from "./systemd-hint.js";
 import { WINDOWS_TASK_NAME, windowsRestartCommand } from "./update/updater.js";
 import { detectInstalledViaNpm, runUpgrade } from "./update/upgrade.js";
+import { positionalAfterSign, unknownVerifyFlags } from "./verify/cli-flags.js";
 import { readBridgeVersion } from "./version.js";
 import { suppressKnownWarnings } from "./warnings.js";
 
