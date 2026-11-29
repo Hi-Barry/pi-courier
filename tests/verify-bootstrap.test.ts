@@ -112,10 +112,17 @@ function tmpBundle(): string {
   return path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pico-bundle-")), "cross-signing.json");
 }
 
-function runOptions(overrides: Partial<Parameters<typeof runBootstrap>[0]>) {
+/** `runBootstrap` 的入参形状,直接从函数上取,测试不用自己复制一份。 */
+type BootstrapArgs = Parameters<typeof runBootstrap>[0];
+
+/**
+ * 一套离线入参:`fetch` 必填(不传的话整个 options 会退成 Partial,传给
+ * `runBootstrap` 就对不上),其余都有默认值。
+ */
+function runOptions(overrides: Pick<BootstrapArgs, "fetch"> & Partial<Omit<BootstrapArgs, "fetch">>) {
   const logs: string[] = [];
   const warns: string[] = [];
-  const options = {
+  const options: BootstrapArgs = {
     homeserver: HS,
     accessToken: TOKEN,
     bundlePath: tmpBundle(),
@@ -396,16 +403,16 @@ describe("runSignDevices", () => {
   it("签掉没签的设备,而且用的就是盘上那把 self-signing key", async () => {
     const onDisk = bundleOnDisk();
     const { fetchStub, calls } = makeFetch();
-    const { options, logs } = runOptions({ fetch: fetchStub, bundlePath: onDisk.path });
+    const { logs } = runOptions({ fetch: fetchStub, bundlePath: onDisk.path });
     const code = await runSignDevices({ fetch: fetchStub, homeserver: HS, accessToken: TOKEN, bundlePath: onDisk.path, deviceIds: [], log: (line) => logs.push(line) });
     expect(code).toBe(0);
-    void options;
     const pushed = calls.filter((call) => String(call.url).endsWith("signatures/upload"));
     expect(pushed).toHaveLength(1);
-    const body = pushed[0].body as Record<string, Record<string, Record<string, Record<string, string>>>>;
+    // 上传体是 { [userId]: { [deviceId]: 设备密钥对象 } },签名在那个对象里面。
+    const body = pushed[0].body as Record<string, Record<string, { signatures?: Record<string, Record<string, string>> }>>;
     const doc = body[USER].PICOURIERDEVAAAAAA;
-    const signature = doc.signatures[USER][onDisk.keyId];
-    expect(signature).toBeTruthy();
+    const signature = doc.signatures?.[USER]?.[onDisk.keyId];
+    if (!signature) throw new Error("上传体里没有这条设备签名");
     expect(verifyEd25519(onDisk.publicKey, doc as unknown as Record<string, unknown>, signature)).toBe(true);
   });
 
