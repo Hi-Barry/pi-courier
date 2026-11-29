@@ -20,7 +20,14 @@ import { makeMsg, makeProjectManagerStub, makeRouterFixture } from "./helpers";
 function assistantMessage(
   opts: { text?: string; stopReason?: string; errorMessage?: string; thinkingOnly?: boolean; toolOnly?: boolean } = {}
 ): AssistantMessage {
-  const content: Array<{ type: string; text?: string; thinking?: string }> = [];
+  const content: Array<{
+    type: string;
+    text?: string;
+    thinking?: string;
+    name?: string;
+    arguments?: Record<string, unknown>;
+    id?: string;
+  }> = [];
   if (opts.text !== undefined) content.push({ type: "text", text: opts.text });
   // The shape a real model produces when it reasons and never writes: a thinking
   // block and nothing else.

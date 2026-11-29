@@ -27,7 +27,7 @@ export const MAX_HANDLE_MENTIONS = 8;
  * The trailing class drops sentence punctuation: "ping @ada." must resolve
  * `ada`, not `ada.`.
  */
-const HANDLE_RE = /(?:^|[\s(\[<])@([a-z0-9._=+-]+(?::[a-z0-9.:-]+)?)(?=$|[\s)\].,;:!?"'`])/gi;
+const HANDLE_RE = /(?:^|[\s([<])@([a-z0-9._=+-]+(?::[a-z0-9.:-]+)?)(?=$|[\s)\].,;:!?"'`])/gi;
 
 /** Code is not prose: `@Override`, `@0x1f`, `@keyframes` and every decorator
  *  live in code spans and fences, where no human is being addressed. */
