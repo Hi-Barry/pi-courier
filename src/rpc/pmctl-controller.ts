@@ -12,9 +12,9 @@
  * boundary).
  */
 
+import * as fs from "node:fs";
 import { existsSync } from "node:fs";
 import * as os from "node:os";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ChallengeAuth } from "../auth/challenge-auth.js";
 import { ClaimLedger } from "../collab/claim-ledger.js";

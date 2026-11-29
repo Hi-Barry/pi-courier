@@ -98,14 +98,20 @@ export function jailHomeFor(stateDir: string, roomId: string): string {
  */
 export function resolveCandidate(raw: string, policy: JailPolicy, cwd: string): string {
   let text = raw.trim();
-  if (text === "" || text === "~" || text === "~/" || text === "$HOME" || text === "$HOME/") return policy.home;
+  // The braced spelling of $HOME is matched as text, never interpolated, which is
+  // exactly what the lint rule about template curly braces warns about.
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable is matched literally here
+  const bracedHome = "${HOME}/";
+  if (text === "" || text === "~" || text === "~/" || text === "$HOME" || text === "$HOME/") {
+    return policy.home;
+  }
   if (text.startsWith("~/")) {
     text = path.join(policy.home, text.slice(2));
-  } else if (text.startsWith("$HOME/") || text.startsWith("${HOME}/")) {
+  } else if (text.startsWith("$HOME/") || text.startsWith(bracedHome)) {
     // The variable form is what a shell command carries literally; expanding it
     // against the JAIL home is what makes `cat ~/.ssh/id_ed25519` a miss instead
     // of a handover.
-    text = path.join(policy.home, text.slice(text.startsWith("$HOME/") ? 6 : 8));
+    text = path.join(policy.home, text.slice(text.startsWith("$HOME/") ? 6 : bracedHome.length));
   } else if (!path.isAbsolute(text)) {
     text = path.resolve(cwd, text);
   } else {
