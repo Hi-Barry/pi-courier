@@ -28,7 +28,7 @@ function textMessage(text: string): AssistantMessage {
  * channel modes) are under test. barry = admin + trusted; carol = trusted
  * non-admin; rooms pre-listed in `channels` are enabled.
  */
-function makeFixtures(opts: { multiProject?: boolean; managementRoomAdoptionAllowed?: () => boolean; space?: { enabled?: boolean; roomId?: string; invitedUsers?: string[] }; channels?: Record<string, { enabled: boolean; mode: "all" | "mentions" | "mentions-trusted" | "trusted-only" }>; hideStatusFooter?: boolean; mentionAsker?: boolean; mentionHandles?: boolean; roomMembers?: string[]; readReceipts?: boolean } = {}) {
+function makeFixtures(opts: { multiProject?: boolean; managementRoomAdoptionAllowed?: () => boolean; space?: { enabled?: boolean; roomId?: string; invitedUsers?: string[] }; channels?: Record<string, { enabled: boolean; mode: "all" | "mentions" | "trusted-only" }>; hideStatusFooter?: boolean; mentionAsker?: boolean; mentionHandles?: boolean; roomMembers?: string[]; readReceipts?: boolean } = {}) {
   const codeBox: { current: string | null } = { current: null };
   // 已读回执走单独一条缝(spec:read-receipts.md),记在单独一张表里。
   const marks: Array<{ chatId: string; messageId: string }> = [];
@@ -677,7 +677,10 @@ describe("message-router multi-project routing", () => {
   });
 
   it("a mode-blocked group message gets no read receipt", async () => {
-    const fx = makeFixtures({ channels: { "!group:server": { enabled: true, mode: "mentions-trusted" } } });
+    // Any room mode that says "not this sender" serves the point: the message is
+    // answered by the gate with a refusal, so nothing was accepted and there is
+    // nothing to mark read.
+    const fx = makeFixtures({ channels: { "!group:server": { enabled: true, mode: "trusted-only" } } });
     const router = fx.makeRouter();
     await router.handleIncoming(
       makeMsg({
@@ -808,6 +811,9 @@ describe("message-router authorization pipeline (real ChallengeAuth)", () => {
       .handleIncoming(makeMsg({ chatId: "!dm:server", text: "/commands" }));
     // Locale-independent: the listing always carries these command names.
     expect(fx.replies.at(-1)?.text).toContain("/reload");
+    expect(fx.replies.at(-1)?.text).toContain("/commands");
+  });
+
   it("group /enable in an unenabled room works end-to-end (trusted user, mentions mode)", async () => {
     const router = makeRouter();
     const room = "!group:server";

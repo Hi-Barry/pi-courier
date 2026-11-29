@@ -16,7 +16,7 @@
  */
 import { logger } from "../logger.js";
 import type { RoomOps } from "../transports/interface.js";
-import { extractHandles, resolveHandles, type HandleDecision } from "./handles.js";
+import { extractHandles, type HandleDecision, resolveHandles } from "./handles.js";
 
 export interface MentionResolverDeps {
   roomOps?: Pick<RoomOps, "listRoomMembers">;

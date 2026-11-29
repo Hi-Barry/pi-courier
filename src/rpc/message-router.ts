@@ -32,13 +32,13 @@ import {
 import { t } from "../i18n/index.js";
 import { namespacedId } from "../identity.js";
 import { isEnabled, type LeveledLogger, logger } from "../logger.js";
+import { createMentionResolver } from "../mentions/outbound.js";
 import { demoteTrustedUserEverywhere } from "../power-heal.js";
 import type { ReminderController } from "../reminders/reminder-clock.js";
 import { inviteUserToManagementRoomOnce, inviteUserToSpaceOnce, maybeInitManagementRoom } from "../space-topology.js";
 import type { JsonStateFile } from "../state/json-file.js";
 import { formatBytes } from "../transports/attachments.js";
 import type { RoomOps } from "../transports/interface.js";
-import { createMentionResolver } from "../mentions/outbound.js";
 import type { MatrixReaction } from "../transports/matrix.js";
 import type { ExternalMessage, MessageAttachment, ReplyTarget, SendOptions } from "../types.js";
 import type { UpdateOrchestrator } from "../update/updater.js";
