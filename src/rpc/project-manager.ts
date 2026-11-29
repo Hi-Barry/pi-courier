@@ -15,9 +15,9 @@ import type { RpcClient, RpcEventListener } from "@earendil-works/pi-coding-agen
 import { type ConfigStore, effectiveWorkdir, projectFallbackChain } from "../config.js";
 import { errorMessage } from "../errors.js";
 import { t } from "../i18n/index.js";
+import { guardExtensionPath, jailSpawnOptions } from "../jail/spawn.js";
 import { logger } from "../logger.js";
 import { projectLabelOf } from "../project-labels.js";
-import { guardExtensionPath, jailSpawnOptions } from "../jail/spawn.js";
 import type { ProjectConfig } from "../types.js";
 import { setModelByRef } from "./model-switch.js";
 import { PiRpc, type PiRpcOptions } from "./pi-rpc.js";

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Mock } from "vitest";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -14,10 +15,15 @@ import type { RoomOps } from "../src/transports/interface";
 /** Direct table tests for the /pmctl controller — the rm confirmation window
  *  and the gate order were historical bug territory and are pinned here
  *  without going through the router. */
+/** A spy whose signature is left open on purpose: this table calls these as plain
+ * functions and asserts on the arguments, and `ReturnType<typeof vi.fn>` alone is not
+ * callable at all. */
+type Spy = Mock<(...args: any[]) => any>;
+
 describe("PmctlController", () => {
   let tmpDir: string;
-  let pm: Record<string, ReturnType<typeof vi.fn>> & { isMultiProject: boolean };
-  let roomOps: Record<string, ReturnType<typeof vi.fn>>;
+  let pm: Record<string, Spy> & { isMultiProject: boolean };
+  let roomOps: Record<string, Spy>;
   let store: ConfigStore;
   let controller: PmctlController;
   let replies: string[];

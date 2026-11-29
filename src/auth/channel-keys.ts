@@ -108,7 +108,7 @@ export async function migrateAliasChannelKeys<T extends ChannelEntryLike>(
 export async function normalizeChannelArgument(text: string, resolve: ResolveRoomId): Promise<string> {
   const parts = text.trim().split(/\s+/);
   const target = parts[1];
-  if (!target || !target.startsWith("#")) return text;
+  if (!target?.startsWith("#")) return text;
   let roomId: string | null = null;
   try {
     roomId = await resolve(target);

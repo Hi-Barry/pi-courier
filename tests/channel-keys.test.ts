@@ -75,7 +75,8 @@ describe("the transport half of the repair", () => {
     const holder: { client?: unknown } = {};
     const ops = new MatrixRoomOps({
       getClient: () => holder.client as never,
-      getBotUserId: () => "@bot:server"
+      getBotUserId: () => "@bot:server",
+      onLeftRoom: () => {},
     });
     expect(await ops.resolveRoomId("#smaltino:server")).toBeNull();
     holder.client = { resolveRoom: async (alias: string) => (alias === "#smaltino:server" ? "!LO2:server" : alias) };

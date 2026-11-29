@@ -15,7 +15,8 @@ import { setRuntimeLayoutForTests } from "../src/config";
 import type { Layout } from "../src/paths";
 import { ProjectManager } from "../src/rpc/project-manager";
 import { guardExtensionPath, jailHomeDir, piAgentDir } from "../src/jail/spawn";
-import type { PiRpc, PiRpcOptions, RpcEventListener } from "../src/rpc/pi-rpc";
+import type { RpcEventListener } from "@earendil-works/pi-coding-agent";
+import type { PiRpc, PiRpcOptions } from "../src/rpc/pi-rpc";
 
 const LAYOUT = {
   stateDir: "/state",

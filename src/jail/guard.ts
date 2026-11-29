@@ -20,7 +20,7 @@
  * participant.
  */
 import * as path from "node:path";
-import { SYSTEM_READ_PATHS, decideToolCall, type JailPolicy } from "./rules.js";
+import { decideToolCall, type JailPolicy, SYSTEM_READ_PATHS } from "./rules.js";
 
 /** The root this instance is confined to. The bridge passes it explicitly;
  *  falling back to the working directory keeps the guard correct when started
