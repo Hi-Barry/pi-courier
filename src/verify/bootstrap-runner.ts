@@ -61,7 +61,14 @@ export async function runBootstrap(options: BootstrapOptions): Promise<number> {
     return 1;
   }
 
-  const devices = await fetchOwnDevices({ fetch: options.fetch, homeserver: options.homeserver, accessToken: options.accessToken, userId: report.userId });
+  let devices: Record<string, Record<string, unknown>>;
+  try {
+    devices = await fetchOwnDevices({ fetch: options.fetch, homeserver: options.homeserver, accessToken: options.accessToken, userId: report.userId });
+  } catch (err) {
+    // 设备清单读不到就没有可签的对象;把它报成一句人话,而不是「没有设备」。
+    warn(`❌ ${errorMessage(err)}`);
+    return 1;
+  }
   let deviceIds = Object.keys(devices).sort();
   if (options.deviceFilter) {
     if (!deviceIds.includes(options.deviceFilter)) {
@@ -248,6 +255,13 @@ async function askVisibleLine(prompt: string): Promise<string | null> {
 async function resolvePassword(options: BootstrapOptions, userId: string): Promise<string | null> {
   if (options.passwordFile) {
     try {
+      // 权限不查就是白丢:这条路径存在的意义是「密码不落进 shell 历史」,而一个
+      // 全局可读的密码文件让它落进任何同机进程手里。警告着继续 —— 直接拒会把
+      // 唯一能跑通的路也堵上。
+      if ((fs.statSync(options.passwordFile).mode & 0o077) !== 0) {
+        const mode = (fs.statSync(options.passwordFile).mode & 0o777).toString(8);
+        console.error(t("verify.bootstrap.passwordFilePermissive", { path: options.passwordFile, mode }));
+      }
       return fs.readFileSync(options.passwordFile, "utf8").replace(/\r?\n$/, "");
     } catch {
       console.error(t("verify.bootstrap.passwordFileUnreadable", { path: options.passwordFile }));
@@ -258,10 +272,6 @@ async function resolvePassword(options: BootstrapOptions, userId: string): Promi
   return await ask(t("verify.bootstrap.passwordPrompt", { userId }));
 }
 
-/**
- * 隐藏输入的读一行:raw mode 在每个出口都关掉(包括 Ctrl-C),否则终端比密码
- * 更难收拾。无终端(systemd、管道)时返回 null,由调用方走文件路线。
- */
 /**
  * 隐藏输入的读一行。raw mode 在每个出口都关回去 —— 终端留在 raw 模式比密码
  * 泄露更难收拾。无终端(systemd、管道)返回空串「没有密码」;null 只留给
@@ -335,10 +345,22 @@ export async function runSignDevices(options: SignOptions): Promise<number> {
   }
   const signer: JsonSigner = { userId, keyId: stored.keyId, publicKey: stored.publicKey, privateKey: stored.privateKey };
 
-  const devices = await fetchOwnDevices({ fetch: options.fetch, homeserver: options.homeserver, accessToken: options.accessToken, userId });
+  let devices: Record<string, Record<string, unknown>>;
+  try {
+    devices = await fetchOwnDevices({ fetch: options.fetch, homeserver: options.homeserver, accessToken: options.accessToken, userId });
+  } catch (err) {
+    warn(`❌ ${errorMessage(err)}`);
+    return 1;
+  }
   // 有的服务端把身份密钥也混在同一个映射里:只认带 device_id 的那些。
   const known = Object.keys(devices).filter((id) => typeof devices[id].device_id === "string").sort();
   const targets = options.deviceIds.length > 0 ? options.deviceIds : known;
+  // 一台都没有时不能就这么 return 1:退出码 1 不带一句话,运维只知道「失败」,
+  // 而真相是「没东西可签」——两件事差着一次重新登录。
+  if (targets.length === 0) {
+    warn(t("verify.sign.noDevices"));
+    return 1;
+  }
   const missing = targets.filter((id) => !known.includes(id));
   for (const id of missing) warn(t("verify.bootstrap.noSuchDevice", { deviceId: id, known: known.join(", ") || "-" }));
   if (missing.length === targets.length) return 1;
