@@ -444,7 +444,7 @@ describe("runBootstrap", () => {
 
   // The point of writing the keys first: an interrupted bootstrap must never
   // leave a published identity whose private keys were never stored.
-  it("私钥先落盘:落不了盘就一次都不上传", async () => {
+  it.skipIf(process.platform === "win32")("私钥先落盘:落不了盘就一次都不上传", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pico-readonly-"));
     const bundlePath = path.join(dir, "cross-signing.json");
     fs.writeFileSync(bundlePath, "{}");
