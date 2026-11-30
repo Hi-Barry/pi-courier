@@ -391,7 +391,7 @@ export interface ProjectConfig {
    *  —— 触发面在票05 落地);缺省 = owner(自建,行为与 1.6.x 一致)。 */
   mode?: "owner" | "guest";
   /**
-   * Path guard on this room's own pi instance (docs/specs/channel-jail.md).
+   * Path guard on this room's own pi instance (docs/specs/path-guard.md).
    * true = the instance loads the guard extension with this workdir as its
    * root, so tool calls reaching outside are refused, AND the workdir belongs
    * to this room alone: no second guarded room may bind the same directory.

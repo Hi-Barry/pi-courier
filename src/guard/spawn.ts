@@ -1,7 +1,7 @@
 /**
- * How a jailed instance is spawned (docs/specs/channel-jail.md).
+ * How a guarded instance is spawned (docs/specs/path-guard.md).
  *
- * The bridge spawns pi itself, so it decides what a jailed session can see at
+ * The bridge spawns pi itself, so it decides what a guarded session can see at
  * all. Three decisions live here, one function each, so the tests can pin them
  * without starting a process.
  */
@@ -9,36 +9,36 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runtimeHomedir, runtimeLayout } from "../config.js";
-import { jailHomeFor } from "./rules.js";
+import { guardHomeFor } from "./rules.js";
 
 /**
  * The guard extension, as a path pi can load.
  *
  * Both spellings are looked for because the same source runs two ways: compiled
- * (`dist/jail/guard.js`) in production, and straight from `src/` under the test
+ * (`dist/guard/extension.js`) in production, and straight from `src/` under the test
  * runner. Preferring the compiled file keeps production from depending on pi's
  * TypeScript loader.
  */
 export function guardExtensionPath(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
   const candidates = [
-    path.join(here, "guard.js"),
-    path.join(here, "..", "..", "dist", "jail", "guard.js"),
-    path.join(here, "guard.ts")
+    path.join(here, "extension.js"),
+    path.join(here, "..", "..", "dist", "guard", "extension.js"),
+    path.join(here, "extension.ts")
   ];
   return candidates.find((candidate) => fs.existsSync(candidate)) ?? candidates[0]!;
 }
 
 /**
- * The jail home: a bridge-owned directory under the state root, never inside
+ * The guard home: a bridge-owned directory under the state root, never inside
  * the session's own writable root.
  *
- * Placing it inside the jail would let the session write its own `~/.ssh/config`
+ * Placing it inside the guard would let the session write its own `~/.ssh/config`
  * or `~/.gitconfig`, and every rule that resolves `~` would then be evaluated
  * against a home the confined party controls.
  */
-export function jailHomeDir(roomId: string): string {
-  return jailHomeFor(runtimeLayout().stateDir, roomId);
+export function guardHomeDir(roomId: string): string {
+  return guardHomeFor(runtimeLayout().stateDir, roomId);
 }
 
 /** pi's own configuration directory — settings, skills, AGENTS.md, credentials. */
@@ -71,15 +71,15 @@ export function guardReadOnlyPaths(agentDir: string): string[] {
   return wanted.filter((entry) => fs.existsSync(entry));
 }
 
-/** Environment keys a jailed child keeps from the bridge.
+/** Environment keys a guarded child keeps from the bridge.
  *
  * An allow list, not a deny list: the bridge's process environment is where its
  * Matrix access token would be if it were passed by environment instead of in
  * the config file, and "everything except what pi needs to start" is the only
  * rule that stays correct when a new secret is added upstream. Provider keys are
  * not here on purpose — pi reads them from `PI_CODING_AGENT_DIR/auth.json`, not
- * from the environment, so a jailed session has no reason to see them. */
-export const JAIL_ENV_KEYS = [
+ * from the environment, so a guarded session has no reason to see them. */
+export const GUARD_ENV_KEYS = [
   "PATH",
   "HOME",
   "TERM",
@@ -108,19 +108,19 @@ export const JAIL_ENV_KEYS = [
  * therefore passed as the empty string, which is how "not present" is spelled
  * through a merge that cannot express absence.
  */
-export function jailEnvironment(env: NodeJS.ProcessEnv, jail: JailSpawnOptions): Record<string, string> {
+export function guardEnvironment(env: NodeJS.ProcessEnv, guard: GuardSpawnOptions): Record<string, string> {
   const out: Record<string, string> = {};
   for (const key of Object.keys(env)) out[key] = "";
-  for (const key of JAIL_ENV_KEYS) {
+  for (const key of GUARD_ENV_KEYS) {
     const value = env[key];
     if (value !== undefined) out[key] = value;
   }
-  out.HOME = jail.home;
-  out.PI_CODING_AGENT_DIR = jail.agentDir;
+  out.HOME = guard.home;
+  out.PI_CODING_AGENT_DIR = guard.agentDir;
   return out;
 }
 
-export interface JailSpawnOptions {
+export interface GuardSpawnOptions {
   home: string;
   allow: string[];
   agentDir: string;
@@ -174,9 +174,9 @@ function insidePath(child: string, root: string): boolean {
  *  `extraAllow` is read-only: the bridge's own attachment directory belongs
  *  there, since a picture the room sent has to stay readable by the session
  *  that is being asked about it. */
-export function jailSpawnOptions(workdir: string, roomId: string, extraAllow: string[] = []): JailSpawnOptions {
+export function guardSpawnOptions(workdir: string, roomId: string, extraAllow: string[] = []): GuardSpawnOptions {
   const agentDir = piAgentDir();
-  const home = jailHomeDir(roomId);
+  const home = guardHomeDir(roomId);
   // The home is bridge-owned and has to sit outside the directory the session
   // can write. Inside it, `~/.ssh/config` and `~/.gitconfig` are files the
   // confined party authors, and every rule that resolves `~` judges a home the

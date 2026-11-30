@@ -586,8 +586,8 @@ describe("PmctlController", () => {
   // rather than silently reporting protection the platform cannot give. Off has
   // to keep working: a binding made on Linux is cleaned up where it is found.
   it("guard on is refused on win32, guard off is not", async () => {
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    pm.registerProject("!room:server", resolve(jail), "proj");
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
     controller = withPlatform("win32");
     await handle("/pmctl guard !room:server on");
     expect(pm.setProjectGuard).not.toHaveBeenCalled();
@@ -1125,16 +1125,16 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
 });
 
 
-  // ---- binding a channel to a directory (docs/specs/channel-jail.md) --------
+  // ---- binding a channel to a directory (docs/specs/path-guard.md) --------
 
-  // The headline rule: jailing one channel must not ask the operator to switch
+  // The headline rule: guarding one channel must not ask the operator to switch
   // the whole bridge into multi-project mode, so the binding verbs survive
   // single-project mode — from the admin's DM, which is the admin room there.
   it("binds a channel in single-project mode from the admin DM", async () => {
     pm.isMultiProject = false;
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    await handle("/pmctl bind !room:server " + jail, { isManagementRoom: false, adminRoom: true });
-    expect(pm.registerProject).toHaveBeenCalledWith("!room:server", resolve(jail), expect.any(String));
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    await handle("/pmctl bind !room:server " + guardDir, { isManagementRoom: false, adminRoom: true });
+    expect(pm.registerProject).toHaveBeenCalledWith("!room:server", resolve(guardDir), expect.any(String));
     expect(replies.at(-1)).toContain("路径护栏: 未开");
     // Single-project mode: an unguarded binding moves a working directory and
     // nothing else, so the reply says the room shares one process instead of
@@ -1158,24 +1158,24 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
   });
 
   it("stores the resolved room id, never the alias that was typed", async () => {
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    await handle(`/pmctl bind #smaltino:server ${jail}`);
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    await handle(`/pmctl bind #smaltino:server ${guardDir}`);
     expect(roomOps.resolveRoomId).toHaveBeenCalledWith("#smaltino:server");
-    expect(pm.registerProject).toHaveBeenCalledWith("!resolved:server", resolve(jail), expect.any(String));
+    expect(pm.registerProject).toHaveBeenCalledWith("!resolved:server", resolve(guardDir), expect.any(String));
   });
 
   it("guards a room named by alias, not only by the id Element could have copied", async () => {
-    // A directory that exists, because the jail-path rules run before anything
+    // A directory that exists, because the guard-path rules run before anything
     // is written and would (rightly) refuse an invented one first.
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    pm.registerProject("!resolved:server", resolve(jail), "proj");
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!resolved:server", resolve(guardDir), "proj");
     await handle("/pmctl guard #smaltino:server on");
     expect(roomOps.resolveRoomId).toHaveBeenCalledWith("#smaltino:server");
     expect(pm.setProjectGuard).toHaveBeenCalledWith("!resolved:server", true);
   });
 
   it("unbinds by alias for the same reason", async () => {
-    pm.registerProject("!resolved:server", "/srv/jail/room", "proj");
+    pm.registerProject("!resolved:server", "/srv/guard/room", "proj");
     await handle("/pmctl unbind #smaltino:server");
     expect(pm.removeProject).toHaveBeenCalledWith("!resolved:server");
   });
@@ -1202,11 +1202,11 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
     expect(replies.at(-1)).toContain("该目录还不存在");
   });
 
-  // A jail containing the bridge is the bridge jailed inside itself: from there
+  // A guard containing the bridge is the bridge guarded inside itself: from there
   // a session can edit the bridge, its config and its access token.
   it("refuses a root that contains the bridge itself", async () => {
     // The bridge's own tree is the store's workdir, so the case is built by
-    // moving that root into the sandbox: jail root = tmpDir, bridge = tmpDir/proj.
+    // moving that root into the sandbox: guard root = tmpDir, bridge = tmpDir/proj.
     mkdirSync(join(tmpDir, "proj"), { recursive: true });
     store.update({ workdir: join(tmpDir, "proj") });
     await handle(`/pmctl bind !room:server ${tmpDir}`);
@@ -1230,59 +1230,60 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
   // One directory, one guarded room. Sharing stays allowed while nobody is
   // guarded — that is what sibling rooms and worktrees are for.
   it("refuses a second guarded room over one directory, allows sharing when unguarded", async () => {
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    pm.registerProject("!other:server", resolve(jail), "shared");
-    await handle(`/pmctl bind !room:server ${jail}`);
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!other:server", resolve(guardDir), "shared");
+    await handle(`/pmctl bind !room:server ${guardDir}`);
     expect(pm.registerProject).toHaveBeenCalledTimes(2);
 
     pm.setProjectGuard("!other:server", true);
-    await handle(`/pmctl bind !second:server ${jail}`);
+    await handle(`/pmctl bind !second:server ${guardDir}`);
     expect(pm.registerProject).toHaveBeenCalledTimes(2);
     expect(replies.at(-1)).toContain("已被护栏占用");
   });
 
   it("guard on flips the flag and writes a starting AGENTS.md", async () => {
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    pm.registerProject("!room:server", resolve(jail), "proj");
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
     await handle("/pmctl guard !room:server on");
     expect(pm.setProjectGuard).toHaveBeenCalledWith("!room:server", true);
-    expect(replies.at(-1)).toContain("已 jail 在");
+    expect(replies.at(-1)).toContain("已开启护栏");
     expect(replies.at(-1)).toContain("路径护栏");
     // pi reads context files from parent directories without project trust, so a
-    // jail without its own AGENTS.md inherits whatever owns /srv.
-    expect(existsSync(join(resolve(jail), "AGENTS.md"))).toBe(true);
+    // a guarded room without its own AGENTS.md inherits whatever owns /srv.
+    expect(existsSync(join(resolve(guardDir), "AGENTS.md"))).toBe(true);
   });
 
   it("guard on never overwrites an AGENTS.md someone already wrote", async () => {
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    writeFileSync(join(resolve(jail), "AGENTS.md"), "mine\n", "utf8");
-    pm.registerProject("!room:server", resolve(jail), "proj");
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    writeFileSync(join(resolve(guardDir), "AGENTS.md"), "mine\n", "utf8");
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
     await handle("/pmctl guard !room:server on");
-    expect(readFileSync(join(resolve(jail), "AGENTS.md"), "utf8")).toBe("mine\n");
+    expect(readFileSync(join(resolve(guardDir), "AGENTS.md"), "utf8")).toBe("mine\n");
   });
 
   it("guard off is always allowed and keeps the instance", async () => {
     pm.registerProject("!room:server", "/somewhere/outside/any/rules", "proj");
     await handle("/pmctl guard !room:server off");
     expect(pm.setProjectGuard).toHaveBeenCalledWith("!room:server", false);
-    expect(replies.at(-1)).toContain("已解除 jail");
+    expect(replies.at(-1)).toContain("已关闭护栏");
   });
 
   it("unbind releases the room and names the directory it left alone", async () => {
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    pm.registerProject("!room:server", resolve(jail), "proj");
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
     await handle("/pmctl unbind !room:server");
     expect(pm.removeProject).toHaveBeenCalledWith("!room:server");
-    expect(replies.at(-1)).toContain(resolve(jail));
+    expect(replies.at(-1)).toContain(resolve(guardDir));
   });
 
 
   // Dropping a guarded binding's record would leave the directory on disk with
-  // no guard configured anywhere — an orphan jail is worse than none, because
+  // no guard configured anywhere — a directory that looks guarded and
+  // is not, which is worse than an ordinary binding:
   // it looks like one.
   it("refuses /pmctl rm on a guarded project and points at unbind", async () => {
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    pm.registerProject("!room:server", resolve(jail), "proj");
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
     pm.setProjectGuard("!room:server", true);
     await handle("/pmctl rm proj");
     expect(pm.removeProject).not.toHaveBeenCalled();
@@ -1293,8 +1294,8 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
   // address must not be able to take the fence away from a running session, so
   // it takes the two steps: guard off, then unbind.
   it("refuses to unbind a guarded room and asks for the guard off first", async () => {
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    pm.registerProject("!room:server", resolve(jail), "proj");
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
     pm.setProjectGuard("!room:server", true);
     await handle("/pmctl unbind !room:server");
     expect(pm.removeProject).not.toHaveBeenCalled();
@@ -1305,8 +1306,8 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
   // bind refusing /srv while mv accepts it is a rule with a door in it: the same
   // directory rules apply when a guarded room is moved.
   it("refuses to move a guarded room onto a directory the rules refuse", async () => {
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    pm.registerProject("!room:server", resolve(jail), "proj");
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
     pm.setProjectGuard("!room:server", true);
     await handle(`/pmctl mv proj ${osHomedir()}`);
     expect(pm.updateProjectWorkdir).not.toHaveBeenCalled();
@@ -1345,19 +1346,19 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
   // The same bind in multi-project mode does get a process of its own, so it
   // keeps the plain wording; single-project mode must not promise one.
   it("keeps the plain guard-off wording where the room really gets its own process", async () => {
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    await handle("/pmctl bind !room:server " + jail);
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    await handle("/pmctl bind !room:server " + guardDir);
     expect(replies.at(-1)).toContain("独立 cwd 本身不是隔离");
     expect(replies.at(-1)).not.toContain("共用同一个 pi 进程");
   });
 
-  it("marks a jailed project in /pmctl list", async () => {
-    const jail = mkdtempSync(join(tmpDir, "jail-"));
-    pm.registerProject("!room:server", resolve(jail), "proj");
+  it("marks a guarded project in /pmctl list", async () => {
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
     pm.setProjectGuard("!room:server", true);
     await handle("/pmctl list");
-    expect(replies.at(-1)).toContain("已 jail");
-    expect(replies.at(-1)).toContain(resolve(jail));
+    expect(replies.at(-1)).toContain("已开护栏");
+    expect(replies.at(-1)).toContain(resolve(guardDir));
   });
 
 });

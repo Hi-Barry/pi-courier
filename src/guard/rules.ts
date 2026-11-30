@@ -1,11 +1,11 @@
 /**
- * Jail rules — the deciding logic behind the path guard
- * (docs/specs/channel-jail.md).
+ * Guard rules — the deciding logic of the path guard
+ * (docs/specs/path-guard.md).
  *
  * The guard itself is a pi extension (guard.ts); everything with a judgement in
  * it lives here, as pure functions over strings. Two reasons: a security rule
  * you cannot test in isolation is a rule you cannot trust, and the interesting
- * cases (`..`, `~`, a symlink pointing out of the jail, `git -C ../elsewhere`)
+ * cases (`..`, `~`, a symlink pointing out of the guard, `git -C ../elsewhere`)
  * need no pi process to pin down.
  *
  * What a verdict means, and what it does not: refusing a tool call keeps that
@@ -17,10 +17,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-export interface JailPolicy {
+export interface GuardPolicy {
   /** The one directory the session may read and write. */
   root: string;
-  /** The jail's own home (`$HOME` inside), read-write. Kept outside the root on
+  /** The guard's own home (`$HOME` inside), read-write. Kept outside the root on
    *  purpose: if the session could write its own `~/.ssh/config` or
    *  `~/.gitconfig`, the rules below would be evaluated against a home the
    *  confined party controls. */
@@ -28,7 +28,7 @@ export interface JailPolicy {
   /** Read-only exceptions — the pi agent directory (settings, skills,
    *  AGENTS.md, auth.json) and any configured resource roots. Read-only is the
    *  whole point: the agent directory is also where extensions and credentials
-   *  live, so a writable one would let a jailed session install code the host
+   *  live, so a writable one would let a guarded session install code the host
    *  pi loads later. */
   allow: string[];
   /** Read-only system paths tools fall apart without (name resolution,
@@ -56,7 +56,7 @@ function stripSpelling(text: string): string {
   // `@` is dropped because pi resolves it itself, and `file://` because a local
   // URL is just a path with a prefix on it. `~` is NOT dropped: resolveCandidate
   // expands it against the real home, and stripping it here would turn
-  // `~/.ssh/id_rsa` into `<jail>/.ssh/id_rsa` and hand out a false allow.
+  // `~/.ssh/id_rsa` into `<root>/.ssh/id_rsa` and hand out a false allow.
   if (out.startsWith("@") && out.length > 1) return out.slice(1);
   return out;
 }
@@ -70,7 +70,7 @@ function stripSpelling(text: string): string {
  * exception: the caller named an entry from the shipped read-only set itself, so
  * the file it reaches is the file the set already allows.
  */
-function readsSystemEntry(spelling: string, policy: JailPolicy, cwd: string): boolean {
+function readsSystemEntry(spelling: string, policy: GuardPolicy, cwd: string): boolean {
   const text = stripSpelling(spelling);
   if (text === "" || text.startsWith("~")) return false;
   const lexical = path.isAbsolute(text) ? path.normalize(text) : path.resolve(cwd, text);
@@ -115,11 +115,11 @@ export const SYSTEM_READ_PATHS = [
   "/usr/share/ca-certificates"
 ];
 
-/** The default `HOME` a jail gets: below the bridge's own state directory, so
+/** The default `HOME` a guard gets: below the bridge's own state directory, so
  *  it is neither the real home nor inside the session's writable root. */
-export function jailHomeFor(stateDir: string, roomId: string): string {
+export function guardHomeFor(stateDir: string, roomId: string): string {
   const key = roomId.replace(/[^A-Za-z0-9]/g, "").slice(0, 24) || "room";
-  return path.join(stateDir, "jails", key, "home");
+  return path.join(stateDir, "guards", key, "home");
 }
 
 /**
@@ -127,17 +127,17 @@ export function jailHomeFor(stateDir: string, roomId: string): string {
  * nonexistence.
  *
  * `~` expands against the JAIL's home, not the caller's: a model that writes
- * `~/.ssh/id_rsa` inside a jail is asking for a file that does not exist there,
+ * `~/.ssh/id_rsa` inside a guard is asking for a file that does not exist there,
  * and it is more honest to let it miss than to hand it the real key. Relative
  * paths resolve against the working directory the tool call would run in.
  *
  * The real-path step is the one that matters for safety: `realpath` stops a
- * symlink inside the jail from naming a file outside it. A path that does not
+ * symlink inside the guard from naming a file outside it. A path that does not
  * exist yet (the common case for writes) resolves as far as it can — the
  * nearest existing ancestor is what a symlink could have redirected, and the
  * remaining components cannot.
  */
-export function resolveCandidate(raw: string, policy: JailPolicy, cwd: string): string {
+export function resolveCandidate(raw: string, policy: GuardPolicy, cwd: string): string {
   let text = stripSpelling(raw);
   // The braced spelling of $HOME is matched as text, never interpolated, which is
   // exactly what the lint rule about template curly braces warns about.
@@ -179,7 +179,7 @@ export function resolveCandidate(raw: string, policy: JailPolicy, cwd: string): 
 }
 
 /** `~user` against the homes this host actually has. */
-function expandUserHome(text: string, policy: JailPolicy): string | undefined {
+function expandUserHome(text: string, policy: GuardPolicy): string | undefined {
   const m = /^~([^/]+)(\/.*)?$/.exec(text);
   if (!m) return undefined;
   const user = m[1]!;
@@ -196,7 +196,7 @@ function expandUserHome(text: string, policy: JailPolicy): string | undefined {
 }
 
 /** `$PI_CODING_AGENT_DIR/auth.json` against the directory the variable names. */
-function expandKnownVar(text: string, policy: JailPolicy): string | undefined {
+function expandKnownVar(text: string, policy: GuardPolicy): string | undefined {
   const m = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(\/.*)?$/.exec(text);
   if (!m) return undefined;
   const value = policy.vars?.[m[1]!];
@@ -239,17 +239,17 @@ function readReal(target: string): string | undefined {
   }
 }
 
-/** Where a resolved path stands relative to the jail. */
-export function classifyResolved(resolved: string, policy: JailPolicy): Verdict {
+/** Where a resolved path stands relative to the guard. */
+export function classifyResolved(resolved: string, policy: GuardPolicy): Verdict {
   if (under(resolved, policy.root)) return { allowed: true };
   if (under(resolved, policy.home)) return { allowed: true };
   if (policy.allow.some((entry) => under(resolved, entry))) return { allowed: true };
   if (policy.system.some((entry) => under(resolved, entry))) return { allowed: true };
-  return { allowed: false, path: resolved, reason: "outside the jail" };
+  return { allowed: false, path: resolved, reason: "outside the guard" };
 }
 
-/** Read-only by rule: everything the jail does not own. */
-export function isWritable(resolved: string, policy: JailPolicy): boolean {
+/** Read-only by rule: everything the guard does not own. */
+export function isWritable(resolved: string, policy: GuardPolicy): boolean {
   return under(resolved, policy.root) || under(resolved, policy.home);
 }
 
@@ -311,7 +311,7 @@ export function isPathShaped(token: string): boolean {
  * A command is not one path decision: `echo key >> ~/.pi/agent/x` reads nothing
  * and writes the one file that must stay closed. Judging bash as a reader was the
  * mistake — it let `rm -rf <agentDir>/extensions` through a rule whose whole
- * purpose was that a jailed session cannot install code the host pi loads.
+ * purpose was that a guarded session cannot install code the host pi loads.
  *
  * Redirects are write targets whatever the command is. For write-shaped commands
  * the operands are write targets too; `cp`/`mv`/`ln`/`install`/`rsync` also name a
@@ -484,7 +484,7 @@ export interface ToolCallDecision {
 /**
  * The one entry point the extension calls.
  *
- * Writes are held to what the jail owns; reads additionally accept the
+ * Writes are held to what the guard owns; reads additionally accept the
  * read-only set. A write that merely *reads* an outside path (`cat /etc/hosts >
  * out`) is caught by the bash scan, which classifies every path it finds, not
  * just the output one.
@@ -492,7 +492,7 @@ export interface ToolCallDecision {
 export function decideToolCall(
   toolName: string,
   input: Record<string, unknown> | undefined,
-  policy: JailPolicy,
+  policy: GuardPolicy,
   cwd: string,
   writing: boolean
 ): ToolCallDecision {
@@ -532,9 +532,9 @@ export function decideToolCall(
   }
 
   // `~` names the home this process was given. The bridge rewrites HOME to the
-  // jail home, so the two agree in a guarded session; judging the real HOME as
+  // guard home, so the two agree in a guarded session; judging the real HOME as
   // well is what keeps the rule honest if that rewrite ever stops happening,
-  // when `~/.ssh` would otherwise pass as a file inside the jail home.
+  // when `~/.ssh` would otherwise pass as a file inside the guard home.
   const homeSpelling = (candidate: string): string | undefined => {
     const home = policy.vars?.HOME;
     if (!home || !/^~(?![A-Za-z0-9._-])([\\/]|$)/.test(candidate)) return undefined;
@@ -557,7 +557,7 @@ export function decideToolCall(
         return { block: { reason: `${candidate} is ${verdict.reason} (${resolved})` }, checked };
       }
       if ((writing || writes.has(resolved)) && !isWritable(resolved, policy)) {
-        return { block: { reason: `${resolved} is read-only inside the jail` }, checked };
+        return { block: { reason: `${resolved} is read-only inside the guard` }, checked };
       }
     }
   }

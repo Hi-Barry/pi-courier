@@ -1,6 +1,6 @@
 /**
- * Jail wiring: what the bridge actually puts on the child process
- * (docs/specs/channel-jail.md).
+ * Guard wiring: what the bridge actually puts on the child process
+ * (docs/specs/path-guard.md).
  *
  * The rules decide which paths are refused; this file pins that a guarded room
  * gets them enforced at all — extension loaded, project resources refused, home
@@ -15,7 +15,7 @@ import { ConfigStore } from "../src/config";
 import { setRuntimeLayoutForTests } from "../src/config";
 import type { Layout } from "../src/paths";
 import { ProjectManager } from "../src/rpc/project-manager";
-import { guardExtensionPath, jailEnvironment, jailHomeDir, piAgentDir } from "../src/jail/spawn";
+import { guardExtensionPath, guardEnvironment, guardHomeDir, piAgentDir } from "../src/guard/spawn";
 import type { RpcEventListener } from "@earendil-works/pi-coding-agent";
 import type { PiRpc, PiRpcOptions } from "../src/rpc/pi-rpc";
 
@@ -81,20 +81,20 @@ afterEach(() => {
 describePosix("guarding a room at spawn", () => {
   it("loads the guard, refuses project resources, and rewrites home", async () => {
     const root = realRoot("room");
-    const { pm, spawned } = makePM({ "!jail:s": { workdir: root, guard: true } });
-    await pm.getRpcForRoom("!jail:s");
+    const { pm, spawned } = makePM({ "!guard:s": { workdir: root, guard: true } });
+    await pm.getRpcForRoom("!guard:s");
     const opts = spawned[0]!.opts;
     const args = opts.args ?? [];
     expect(args).toContain("-e");
-    expect(args[args.indexOf("-e") + 1]).toMatch(/jail\/guard\.(js|ts)$/);
-    // Project resources inside a jail are the confined party's own code: an
+    expect(args[args.indexOf("-e") + 1]).toMatch(/guard\/extension\.(js|ts)$/);
+    // Project resources inside a guard are the confined party's own code: an
     // extension it wrote in its own workdir would otherwise load at the next
     // spawn, outside the guard.
     expect(args).toContain("--no-approve");
     expect(opts.cwd).toBe(root);
-    expect(opts.jail?.home.startsWith("/state/jails/")).toBe(true);
-    expect(opts.jail?.home.endsWith("/home")).toBe(true);
-    expect(opts.jail?.agentDir).toBe("/home/you/.pi/agent");
+    expect(opts.guard?.home.startsWith("/state/guards/")).toBe(true);
+    expect(opts.guard?.home.endsWith("/home")).toBe(true);
+    expect(opts.guard?.agentDir).toBe("/home/you/.pi/agent");
     // pi needs to start, but the agent directory also holds auth.json, sessions/
     // and extensions/. Only the resources pi loads may be read (review #9).
     const agent = mkdtempSync(join(tmpdir(), "pi-agent-"));
@@ -103,11 +103,11 @@ describePosix("guarding a room at spawn", () => {
       mkdirSync(join(agent, "prompts"), { recursive: true });
       writeFileSync(join(agent, "AGENTS.md"), "# global rules");
       writeFileSync(join(agent, "auth.json"), "{}");
-      const withAgent = makePM({ "!jail:s": { workdir: realRoot("agent"), guard: true } });
+      const withAgent = makePM({ "!guard:s": { workdir: realRoot("agent"), guard: true } });
       process.env.PI_CODING_AGENT_DIR = agent;
       try {
-        await withAgent.pm.getRpcForRoom("!jail:s");
-        const allow = withAgent.spawned[0]!.opts.jail?.allow ?? [];
+        await withAgent.pm.getRpcForRoom("!guard:s");
+        const allow = withAgent.spawned[0]!.opts.guard?.allow ?? [];
         expect(allow).toEqual(expect.arrayContaining([join(agent, "skills"), join(agent, "prompts"), join(agent, "AGENTS.md")]));
         expect(allow).not.toContain(agent);
         expect(allow.some((entry) => entry.includes("auth.json"))).toBe(false);
@@ -126,17 +126,17 @@ describePosix("guarding a room at spawn", () => {
     await pm.getRpcForRoom("!plain:s");
     const opts = spawned[0]!.opts;
     expect(opts.args).toEqual(["--continue", "--session-dir", "/home/you/Projects/plain/.pi-session"]);
-    expect(opts.jail).toBeUndefined();
+    expect(opts.guard).toBeUndefined();
   });
 
-  it("gives each jailed room its own home", async () => {
+  it("gives each guarded room its own home", async () => {
     const { pm, spawned } = makePM({
       "!a:s": { workdir: realRoot("a"), guard: true },
       "!b:s": { workdir: realRoot("b"), guard: true }
     });
     await pm.getRpcForRoom("!a:s");
     await pm.getRpcForRoom("!b:s");
-    const [homes, roots] = [spawned.map((s) => s.opts.jail?.home), spawned.map((s) => s.opts.jail?.allow)];
+    const [homes, roots] = [spawned.map((s) => s.opts.guard?.home), spawned.map((s) => s.opts.guard?.allow)];
     expect(new Set(homes).size).toBe(2);
     expect(roots[0]).toEqual(roots[1]);
   });
@@ -146,12 +146,12 @@ describePosix("guard extension path", () => {
   it("resolves to a file the loader can read", () => {
     const p = guardExtensionPath();
     expect(existsSync(p)).toBe(true);
-    expect(p).toContain("guard.");
+    expect(p).toContain("extension.");
   });
 
-  it("puts the jail home under the bridge's own state root, never in the room", () => {
-    const home = jailHomeDir("!room:server");
-    expect(home.startsWith("/state/jails/")).toBe(true);
+  it("puts the guard home under the bridge's own state root, never in the room", () => {
+    const home = guardHomeDir("!room:server");
+    expect(home.startsWith("/state/guards/")).toBe(true);
     expect(home).not.toContain("/srv");
   });
 
@@ -161,10 +161,10 @@ describePosix("guard extension path", () => {
 });
 
 describePosix("the environment of a guarded instance", () => {
-  const home = "/state/jails/abc/home";
+  const home = "/state/guards/abc/home";
 
   it("blanks the bridge's own secrets instead of inheriting them", () => {
-    const out = jailEnvironment(
+    const out = guardEnvironment(
       {
         PATH: "/usr/bin",
         HOME: "/home/you",
@@ -174,9 +174,9 @@ describePosix("the environment of a guarded instance", () => {
         OPENAI_API_KEY: "sk-secret",
         ANTHROPIC_API_KEY: "sk-ant-secret",
         PI_BRIDGE_CONFIG: "/home/you/.config/pi-courier.json",
-        PI_COURIER_JAIL_ROOT: "/somewhere/else"
+        PI_COURIER_GUARD_ROOT: "/somewhere/else"
       },
-      { home, agentDir: "/home/you/.pi/agent", room: "!room:s", bridgeUserId: "@bot:s", jailRoot: "/srv/jail/room" }
+      { home, agentDir: "/home/you/.pi/agent", room: "!room:s", bridgeUserId: "@bot:s", guardRoot: "/srv/guard/room" }
     );
     for (const key of ["PI_MATRIX_ACCESS_TOKEN", "MATRIX_ACCESS_TOKEN", "PI_MATRIX_BOT_ACCESS_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "PI_BRIDGE_CONFIG"]) {
       expect(out[key], `${key} must not reach a guarded instance`).toBe("");
@@ -186,13 +186,13 @@ describePosix("the environment of a guarded instance", () => {
     expect(out.PI_CODING_AGENT_DIR).toBe("/home/you/.pi/agent");
     // An inherited root is dropped here; the spawner re-adds the real one, so the
     // guard can never be pointed at a directory the bridge did not choose.
-    expect(out.PI_COURIER_JAIL_ROOT).toBe("");
+    expect(out.PI_COURIER_GUARD_ROOT).toBe("");
   });
 
   it("keeps the locale, terminal and proxy settings a tool needs", () => {
-    const out = jailEnvironment(
+    const out = guardEnvironment(
       { PATH: "/usr/bin", LANG: "en_US.UTF-8", LC_ALL: "C", TERM: "xterm-256color", TZ: "UTC", HTTPS_PROXY: "http://proxy:3128", TMPDIR: "/tmp/x" },
-      { home, agentDir: "/a", room: "!r:s", bridgeUserId: "@b:s", jailRoot: "/srv" }
+      { home, agentDir: "/a", room: "!r:s", bridgeUserId: "@b:s", guardRoot: "/srv" }
     );
     expect(out.LANG).toBe("en_US.UTF-8");
     expect(out.LC_ALL).toBe("C");

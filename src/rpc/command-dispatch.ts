@@ -96,7 +96,7 @@ export async function handlePmctlFamily(
       isManagementRoom: ctx.isManagementRoom,
       // Admin room in either mode (same reading as /update): single-project
       // mode has no management room, so the admin's DM is one — which is where
-      // /pmctl bind has to be reachable from (docs/specs/channel-jail.md).
+      // /pmctl bind has to be reachable from (docs/specs/path-guard.md).
       adminRoom: ctx.multiProject ? ctx.isManagementRoom : !ctx.msg.isGroupChat,
       isAdmin: deps.auth.isAdminUser(ctx.msg.userId, ctx.msg.transport),
     },

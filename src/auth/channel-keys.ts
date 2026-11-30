@@ -1,5 +1,5 @@
 /**
- * Channel keys that events can actually carry (docs/specs/channel-jail.md).
+ * Channel keys that events can actually carry (docs/specs/path-guard.md).
  *
  * Authorisation looks a room up by exact key: `channelAuth.get(chatId)` with the
  * room id off the event. A config key written as `#alias:server` therefore

@@ -38,7 +38,7 @@ import {
 import { errorMessage } from "../errors.js";
 import { t } from "../i18n/index.js";
 import { isCancelInput } from "../i18n/parse.js";
-import { piAgentDir } from "../jail/spawn.js";
+import { piAgentDir } from "../guard/spawn.js";
 import { logger } from "../logger.js";
 import { normalizeLabelKey, projectLabelOf, validateProjectLabel } from "../project-labels.js";
 import { buildProjectWelcome, welcomeVersions } from "../project-welcome.js";
@@ -167,7 +167,7 @@ export class PmctlController {
     const projectManager = this.opts.projectManager;
 
     // Which verb was asked for decides which gates apply, so parsing runs first:
-    // the binding commands work in single-project mode too, because jailing one
+    // the binding commands work in single-project mode too, because guarding one
     // channel does not ask the operator to switch the whole bridge into
     // multi-project mode just to own one room's directory.
     const spaceIndex = trimmed.indexOf(" ");
@@ -194,7 +194,7 @@ export class PmctlController {
     }
     // Management commands are only available in the management room
     // (the first paired DM). Project rooms are for conversation only. For the
-    // binding verbs the admin room of either mode counts, since a jail is set
+    // binding verbs the admin room of either mode counts, since a guard is set
     // from wherever the admin talks to the bridge — a DM in single-project mode
     // (the same reading /update uses).
     if (!call.isManagementRoom && !(binding && call.adminRoom)) {
@@ -452,11 +452,11 @@ export class PmctlController {
     }
     const lines = projects.map(([roomId, p]) => {
       const status = pm.isRunning(roomId) ? t("pmctl.statusRunning") : t("pmctl.statusStopped");
-      // The jail marker belongs on the same line as the directory it covers:
+      // The guard marker belongs on the same line as the directory it covers:
       // "own instance" and "confined to it" are different facts, and a list
       // that hides the difference invites exactly that mistake.
-      const jail = p.guard ? ` ${t("pmctl.listGuarded")}` : "";
-      return `• ${projectLabelOf(p)} — ${status}${jail}\n  ${p.workdir} (${roomId})`;
+      const marker = p.guard ? ` ${t("pmctl.listGuarded")}` : "";
+      return `• ${projectLabelOf(p)} — ${status}${marker}\n  ${p.workdir} (${roomId})`;
     });
     return t("pmctl.list", { count: projects.length, lines: lines.join("\n") });
   }
@@ -519,7 +519,7 @@ export class PmctlController {
       return;
     }
     // A guarded binding's directory outlives the record: /pmctl rm would drop
-    // the mapping, stop the instance and leave a jail nobody owns any more —
+    // the mapping, stop the instance and leave a guard nobody owns any more —
     // files still on disk, guard still configured nowhere. /pmctl unbind says
     // the same thing out loud and leaves the directory named in the reply.
     const guarded = this.findProject(target.trim());
@@ -580,7 +580,7 @@ export class PmctlController {
 
   /**
    * `/pmctl bind <chatId|#alias> <path>` — give a room the bridge did not create
-   * its own pi instance, rooted at <path> (docs/specs/channel-jail.md). The
+   * its own pi instance, rooted at <path> (docs/specs/path-guard.md). The
    * address accepts what an operator can copy out of a client, including an
    * alias; what gets stored is always the room id, because that is the key every
    * incoming event carries.
@@ -599,7 +599,7 @@ export class PmctlController {
       await reply(t("pmctl.pathEscape", { path: workdirArg }));
       return;
     }
-    const problem = this.jailPathProblem(workdir);
+    const problem = this.guardPathProblem(workdir);
     if (problem) {
       await reply(problem);
       return;
@@ -612,7 +612,7 @@ export class PmctlController {
     const existing = bindings.find(([id]) => id === roomId)?.[1];
     const clash = bindings.find(([id, p]) => id !== roomId && sameWorkdir(p.workdir, workdir))?.[1];
     // A room that is already guarded keeps its guard: re-binding it elsewhere
-    // must not smuggle the jail root onto a directory that was never checked.
+    // must not smuggle the guard root onto a directory that was never checked.
     if (clash?.guard || existing?.guard) {
       await reply(t("pmctl.bind.guarded", { name: clash ? projectLabelOf(clash) : "", workdir }));
       return;
@@ -671,10 +671,10 @@ export class PmctlController {
     await reply(t("pmctl.unbind.done", { name: projectLabelOf(entry), workdir: entry.workdir }));
   }
 
-  /** `/pmctl guard <chatId|#alias> <on|off>` — the jail switch on a binding.
+  /** `/pmctl guard <chatId|#alias> <on|off>` — the guard switch on a binding.
    *  Off is always allowed; on requires the directory rules, because a guard
    *  rooted at a directory that contains the bridge, the home folder or a
-   *  credential store is a jail with the door wired open. */
+   *  credential store is a guard with the door wired open. */
   private async guard(rest: string, reply: Reply, roomOps: RoomOps): Promise<void> {
     const [target, state] = splitFirst(rest);
     if (!target || (state !== "on" && state !== "off")) {
@@ -692,7 +692,7 @@ export class PmctlController {
       return;
     }
     // Same address space as bind: Element copies a `#alias:server`, and a room
-    // can only be jailed by naming it the way the client names it.
+    // can only be guarded by naming it the way the client names it.
     const resolved = await this.resolveTargetRoom(target, roomOps, reply);
     if (!resolved) return;
     const found = this.findProject(resolved);
@@ -702,7 +702,7 @@ export class PmctlController {
     }
     const [roomId, entry] = found;
     if (state === "on") {
-      const problem = this.jailPathProblem(entry.workdir);
+      const problem = this.guardPathProblem(entry.workdir);
       if (problem) {
         await reply(problem);
         return;
@@ -721,13 +721,13 @@ export class PmctlController {
       }
     }
     await this.opts.projectManager.setProjectGuard(roomId, state === "on");
-    // Arming a jail also gives it instructions of its own. pi reads context files
+    // Arming a guard also gives it instructions of its own. pi reads context files
     // from the working directory *and its parents* without requiring project
-    // trust, so a jail at /srv/jail/room inherits /srv/AGENTS.md, /AGENTS.md —
+    // trust, so a guard at /srv/guard/room inherits /srv/AGENTS.md, /AGENTS.md —
     // whoever's machine that is. Writing a starting file is what makes the
     // instructions in a shared channel's session ones you chose. Never
     // overwriting: an existing AGENTS.md is someone's decision.
-    const instructions = state === "on" ? armJailInstructions(entry.workdir) : "kept";
+    const instructions = state === "on" ? armGuardInstructions(entry.workdir) : "kept";
     await reply(
       t(state === "on" ? "pmctl.guard.on" : "pmctl.guard.off", {
         name: projectLabelOf(entry),
@@ -756,14 +756,14 @@ export class PmctlController {
     return null;
   }
 
-  /** Rules a directory must satisfy to be a jail root. Deliberately stricter
-   *  than resolveProjectPath: a jail whose root is an ancestor of the bridge is
-   *  the bridge jailed inside itself, and one over ~/.ssh or ~/.pi would protect
+  /** Rules a directory must satisfy to be a guard root. Deliberately stricter
+   *  than resolveProjectPath: a guard whose root is an ancestor of the bridge is
+   *  the bridge guarded inside itself, and one over ~/.ssh or ~/.pi would protect
    *  nothing worth naming. */
-  private jailPathProblem(workdir: string): string | null {
+  private guardPathProblem(workdir: string): string | null {
     const home = os.homedir();
     const bridgeRoot = path.resolve(this.opts.store.get().workdir ?? process.cwd());
-    // Danger first, existence last: a root that would jail the bridge or the
+    // Danger first, existence last: a root that would put the bridge inside itself or the
     // credential folders is refused whether or not it happens to exist, so the
     // answer never depends on what is on disk at the moment of typing.
     if (!path.isAbsolute(workdir)) return t("pmctl.bind.notAbsolute", { path: workdir });
@@ -777,9 +777,9 @@ export class PmctlController {
         return t("pmctl.bind.credentials", { path: workdir, what: key });
       }
     }
-    // A root that *contains* the bridge's own directory lets the jailed session
+    // A root that *contains* the bridge's own directory lets the guarded session
     // edit the bridge, its config and its access token. The opposite direction —
-    // a jail inside the bridge's tree — is fine and is where jails usually live.
+    // a guard inside the bridge's tree — is fine and is where guards usually live.
     if (inside(bridgeRoot, workdir)) return t("pmctl.bind.containsBridge", { path: workdir, bridge: bridgeRoot });
     // The bridge's own config, state and credential directories, and pi's agent
     // directory: a guard rooted there is enforced from inside the area it
@@ -802,7 +802,7 @@ export class PmctlController {
   }
 
   /** One guarded directory, one room — including the nesting the exact-equality
-   *  check cannot see. `/srv/jail` guarded and `/srv/jail/room` guarded is one
+   *  check cannot see. `/srv/guard` guarded and `/srv/guard/room` guarded is one
    *  area with two fences: the outer session writes the inner one's root, its
    *  AGENTS.md, anything. */
   private nestedGuardProblem(roomId: string, workdir: string): string | null {
@@ -836,7 +836,7 @@ export class PmctlController {
     // the place the rules have to be re-checked: `bind` refusing /srv and `mv`
     // accepting it a minute later is a rule with a door in it.
     if (entry.guard) {
-      const problem = this.jailPathProblem(resolvedWorkdir);
+      const problem = this.guardPathProblem(resolvedWorkdir);
       if (problem) {
         await reply(problem);
         return;
@@ -1150,14 +1150,14 @@ export class PmctlController {
 }
 
 /**
- * Drop a starting `AGENTS.md` into a directory being armed as a jail.
+ * Drop a starting `AGENTS.md` into a directory being armed as a guard.
  *
  * Returns the word the reply reports: "written", "kept" (a file already stands
  * there, or this is a disarm), or "unwritable" when the directory refuses it —
- * worth saying out loud, because a jail whose instructions come from a parent
+ * worth saying out loud, because a guard whose instructions come from a parent
  * directory is sharing behaviour with whatever owns that parent.
  */
-function armJailInstructions(workdir: string): "written" | "kept" | "unwritable" {
+function armGuardInstructions(workdir: string): "written" | "kept" | "unwritable" {
   const target = path.join(workdir, "AGENTS.md");
   if (fs.existsSync(target)) return "kept";
   try {
@@ -1166,7 +1166,7 @@ function armJailInstructions(workdir: string): "written" | "kept" | "unwritable"
       [
         "# Instructions for this workspace",
         "",
-        "This directory is a jailed workspace: an assistant works in it on behalf of",
+        "This directory is a guarded workspace: an assistant works in it on behalf of",
         "people in a chat room, from a process that is confined to it.",
         "",
         "Write the instructions for that room here. Anything in a parent directory",

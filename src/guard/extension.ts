@@ -1,10 +1,10 @@
 /**
- * The path guard: the extension a jailed pi instance is started with
- * (docs/specs/channel-jail.md).
+ * The path guard: the extension a guarded pi instance is started with
+ * (docs/specs/path-guard.md).
  *
  * Loaded through `-e <this file>` by the bridge, and only for instances whose
  * binding is guarded. It does one thing: it refuses tool calls that reach
- * outside the jail. Every judgement is in rules.ts; this file is the adapter
+ * outside the guard. Every judgement is in rules.ts; this file is the adapter
  * from pi's `tool_call` event to that decision.
  *
  * Deliberately no import of the pi package. The file is loaded by pi's own
@@ -20,23 +20,23 @@
  * participant.
  */
 import * as path from "node:path";
-import { decideToolCall, type JailPolicy, SYSTEM_READ_PATHS } from "./rules.js";
+import { decideToolCall, type GuardPolicy, SYSTEM_READ_PATHS } from "./rules.js";
 
 /** The root this instance is confined to. The bridge passes it explicitly;
  *  falling back to the working directory keeps the guard correct when started
  *  by hand, and the value is captured now because it must not move later. */
-const ROOT = path.resolve(process.env.PI_COURIER_JAIL_ROOT || process.cwd());
+const ROOT = path.resolve(process.env.PI_COURIER_GUARD_ROOT || process.cwd());
 
-/** The jail's own home. The bridge sets `$HOME` to it for this process, so a
- *  model asking for `~/.ssh/id_rsa` asks for a file inside the jail and finds
+/** The guard's own home. The bridge sets `$HOME` to it for this process, so a
+ *  model asking for `~/.ssh/id_rsa` asks for a file inside the guard and finds
  *  nothing — which is the point: the real home is not reachable by accident. */
-const HOME = path.resolve(process.env.PI_COURIER_JAIL_HOME || process.env.HOME || ROOT);
+const HOME = path.resolve(process.env.PI_COURIER_GUARD_HOME || process.env.HOME || ROOT);
 
 /** Read-only exceptions: the resources pi loads for the user (skills, prompts,
  *  AGENTS.md) and any configured resource root. Deliberately not the agent
  *  directory: its `auth.json` is a credential read, `sessions/` are other rooms'
  *  transcripts, and `extensions/` is code the host pi runs. */
-const ALLOW = (process.env.PI_COURIER_JAIL_ALLOW || "")
+const ALLOW = (process.env.PI_COURIER_GUARD_ALLOW || "")
   .split(path.delimiter === ":" ? ":" : path.delimiter)
   .map((entry) => entry.trim())
   .filter((entry) => entry !== "")
@@ -46,12 +46,12 @@ const ALLOW = (process.env.PI_COURIER_JAIL_ALLOW || "")
  *  variable is judged against the file it reaches: without this,
  *  `cat $PI_CODING_AGENT_DIR/auth.json` is one unexpanded word. */
 const VARS: Record<string, string> = {};
-for (const key of ["HOME", "PI_CODING_AGENT_DIR", "PI_COURIER_JAIL_ROOT", "PI_COURIER_JAIL_HOME"]) {
+for (const key of ["HOME", "PI_CODING_AGENT_DIR", "PI_COURIER_GUARD_ROOT", "PI_COURIER_GUARD_HOME"]) {
   const value = process.env[key];
   if (value) VARS[key] = value;
 }
 
-const policy: JailPolicy = {
+const policy: GuardPolicy = {
   root: ROOT,
   home: HOME,
   allow: ALLOW,
@@ -71,13 +71,13 @@ const WRITING_TOOLS = new Set(["write", "edit"]);
  *  verbatim, so a refused call is visible where the operator can see it
  *  without the model having to repeat it. */
 function note(line: string): void {
-  process.stderr.write(`[pi-courier jail] ${line}\n`);
+  process.stderr.write(`[pi-courier guard] ${line}\n`);
 }
 
-export default function jailGuard(pi: unknown): void {
+export default function pathGuard(pi: unknown): void {
   const on = (pi as { on?: (event: string, handler: (event: unknown) => unknown) => void }).on;
   if (typeof on !== "function") {
-    note("this build of pi does not expose on(); the jail is NOT enforcing");
+    note("this build of pi does not expose on(); the guard is NOT enforcing");
     return;
   }
   note(`guarding ${ROOT} (home ${HOME}${ALLOW.length > 0 ? `, read-only ${ALLOW.join(" ")}` : ""})`);
@@ -93,7 +93,7 @@ export default function jailGuard(pi: unknown): void {
     const decision = decideToolCall(toolName, call?.input, policy, CWD_AT_LOAD, WRITING_TOOLS.has(toolName));
     if (decision.block) {
       note(`blocked ${toolName || "tool"}: ${decision.block.reason}`);
-      return { block: true, reason: `Jail: ${decision.block.reason}. Work inside ${ROOT}.` };
+      return { block: true, reason: `Path guard: ${decision.block.reason}. Work inside ${ROOT}.` };
     }
     return undefined;
   });

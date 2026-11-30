@@ -973,15 +973,15 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           readReceipts: store.get().readReceipts !== false,
           // /channels is a DM command, so the operator reads it to decide what a
           // room is. Two facts the channel entry cannot answer on its own:
-          // whether that room is jailed (it lives on the project binding) and
+          // whether that room is guarded (it lives on the project binding) and
           // whether the key itself can ever match an event (alias keys are
-          // exact-match dead weight — see docs/specs/channel-jail.md).
+          // exact-match dead weight — see docs/specs/path-guard.md).
           channelStatus: (chatId) => {
             if (chatId.startsWith("#")) return t("router.channels.inertKey");
             const bound = projectManager.listProjects().find(([id]) => id === chatId)?.[1];
             if (!bound) return undefined;
             return bound.guard
-              ? t("router.channels.jailed", { workdir: bound.workdir })
+              ? t("router.channels.guarded", { workdir: bound.workdir })
               : t("router.channels.bound", { workdir: bound.workdir });
           },
         });

@@ -15,7 +15,7 @@ import type { RpcClient, RpcEventListener } from "@earendil-works/pi-coding-agen
 import { attachmentsDirectory, type ConfigStore, effectiveWorkdir, projectFallbackChain } from "../config.js";
 import { errorMessage } from "../errors.js";
 import { t } from "../i18n/index.js";
-import { guardExtensionPath, guardRootProblem, jailSpawnOptions } from "../jail/spawn.js";
+import { guardExtensionPath, guardRootProblem, guardSpawnOptions } from "../guard/spawn.js";
 import { logger } from "../logger.js";
 import { projectLabelOf } from "../project-labels.js";
 import type { ProjectConfig } from "../types.js";
@@ -138,9 +138,9 @@ export class ProjectManager {
   async getRpcForRoom(roomId: string): Promise<PiRpc> {
     const entry = this.projectMap()[roomId];
     // A guarded binding is authoritative in every mode. The path guard lives in
-    // the child process, so a jailed room sharing an instance with anybody else
+    // the child process, so a guarded room sharing an instance with anybody else
     // would run that room's tools under the wrong root — the one combination
-    // that looks configured and is not confined (docs/specs/channel-jail.md).
+    // that looks configured and is not confined (docs/specs/path-guard.md).
     if (entry && (this.multiProject || entry.guard)) {
       return this.getProjectRpc(roomId, entry);
     }
@@ -220,13 +220,13 @@ export class ProjectManager {
 
     const label = projectLabelOf(entry);
 
-    // A guarded binding gets the path guard and a jail of its own
-    // (docs/specs/channel-jail.md). Three parts, all of them load-bearing:
+    // A guarded binding gets the path guard and a guard of its own
+    // (docs/specs/path-guard.md). Three parts, all of them load-bearing:
     //   -e <guard>      the extension that refuses tool calls reaching outside
-    //   --no-approve    never load project resources from inside the jail: a
+    //   --no-approve    never load project resources from inside the guard: a
     //                   session that can author `.pi/extensions/evil.ts` in the
     //                   directory it controls gets it executed at the next spawn
-    //   jail env        $HOME, the agent-directory exception, and the roots
+    //   guard env        $HOME, the agent-directory exception, and the roots
     // Re-validate the guard here, not only when it was configured. A binding can
     // rot — config edited by hand, directory moved, workdir symlinked elsewhere —
     // and a room whose entry still says `guard: true` must fail loudly rather
@@ -247,15 +247,15 @@ export class ProjectManager {
         throw new Error(t("pmctl.guard.rootGone", { path: entry.workdir, why }));
       }
     }
-    const jail = entry.guard
-      ? jailSpawnOptions(entry.workdir, roomId, [this.attachmentReadRoot()].filter((x): x is string => x !== undefined))
+    const guardOptions = entry.guard
+      ? guardSpawnOptions(entry.workdir, roomId, [this.attachmentReadRoot()].filter((x): x is string => x !== undefined))
       : undefined;
     const rpc = this.newRpc({
       ...this.baseOptions,
       cwd: entry.workdir,
       args: entry.guard ? [...args, "-e", guardExtensionPath(), "--no-approve"] : args,
       label,
-      ...(jail ? { jail } : {})
+      ...(guardOptions ? { guard: guardOptions } : {})
     });
 
     const listener: RpcEventListener = (event) => {
@@ -393,7 +393,7 @@ export class ProjectManager {
   }
 
   /** Update a project's workdir (used by /pmctl mv). */
-  /** Turn the path guard on or off for a bound room (docs/specs/channel-jail.md).
+  /** Turn the path guard on or off for a bound room (docs/specs/path-guard.md).
    *
    *  The guard is decided at spawn — an extension plus an environment variable on
    *  the child process — so switching it always costs the running instance: it is

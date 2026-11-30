@@ -1,5 +1,5 @@
 /**
- * Jail rules (spec docs/specs/channel-jail.md).
+ * Guard rules (spec docs/specs/path-guard.md).
  *
  * These are the security-relevant decisions of the path guard, so the tests lean
  * on the ways a session actually leaves a directory: traversal, symlink out,
@@ -15,13 +15,13 @@ import {
   classifyResolved,
   decideToolCall,
   isWritable,
-  jailHomeFor,
+  guardHomeFor,
   pathsInCommand,
   resolveCandidate,
   SYSTEM_READ_PATHS,
   writeTargetsInCommand,
-  type JailPolicy
-} from "../src/jail/rules.js";
+  type GuardPolicy
+} from "../src/guard/rules.js";
 
 // The path guard is declared POSIX-only: its rules are POSIX path rules (the
 // read-only set is /usr, /etc, /bin; the walk follows POSIX symlinks; the child
@@ -33,17 +33,17 @@ const describePosix = describe.skipIf(!posix);
 
 let tmp: string;
 let outside: string;
-let policy: JailPolicy;
+let policy: GuardPolicy;
 
 beforeEach(() => {
-  tmp = realpathSync(mkdtempSync(join(tmpdir(), "pi-jail-")));
+  tmp = realpathSync(mkdtempSync(join(tmpdir(), "pi-guard-")));
   outside = join(tmp, "outside");
-  for (const dir of ["jail", "home", "agent", "outside"]) mkdirSync(join(tmp, dir), { recursive: true });
+  for (const dir of ["root", "home", "agent", "outside"]) mkdirSync(join(tmp, dir), { recursive: true });
   writeFileSync(join(outside, "secret"), "not yours");
   // realpath everywhere: on macOS the temp dir itself is a symlink, and a policy
   // built on unresolved roots would make every assertion below meaningless.
   policy = {
-    root: realpathSync(join(tmp, "jail")),
+    root: realpathSync(join(tmp, "root")),
     home: realpathSync(join(tmp, "home")),
     allow: [realpathSync(join(tmp, "agent"))],
     // The production read-only set, exactly as the guard ships it.
@@ -56,12 +56,12 @@ afterEach(() => {
 });
 
 describePosix("classifyResolved", () => {
-  it("allows the jail root and everything below it", () => {
+  it("allows the guard root and everything below it", () => {
     expect(classifyResolved(join(policy.root, "src/index.ts"), policy).allowed).toBe(true);
     expect(classifyResolved(policy.root, policy).allowed).toBe(true);
   });
 
-  it("allows the jail home and the read-only set", () => {
+  it("allows the guard home and the read-only set", () => {
     expect(classifyResolved(join(policy.home, ".gitconfig"), policy).allowed).toBe(true);
     expect(classifyResolved(join(policy.allow[0]!, "skills/x/SKILL.md"), policy).allowed).toBe(true);
     expect(classifyResolved("/etc/hosts", policy).allowed).toBe(true);
@@ -86,17 +86,17 @@ describePosix("classifyResolved", () => {
   it("refuses anything else, naming the path it refused", () => {
     const verdict = classifyResolved(join(outside, "secret"), policy);
     expect(verdict.allowed).toBe(false);
-    expect(verdict).toMatchObject({ reason: "outside the jail" });
+    expect(verdict).toMatchObject({ reason: "outside the guard" });
   });
 
   it("does not let a sibling prefix count as inside", () => {
-    // /tmp/jail-evil is not below /tmp/jail just because the strings share a prefix.
+    // /tmp/guard-evil is not below /tmp/guard just because the strings share a prefix.
     expect(classifyResolved(`${policy.root}-evil/file`, policy).allowed).toBe(false);
   });
 });
 
 describePosix("isWritable", () => {
-  it("writes only where the jail lives", () => {
+  it("writes only where the guard lives", () => {
     expect(isWritable(join(policy.root, "a"), policy)).toBe(true);
     expect(isWritable(join(policy.home, "a"), policy)).toBe(true);
     expect(isWritable(join(policy.allow[0]!, "auth.json"), policy)).toBe(false);
@@ -105,7 +105,7 @@ describePosix("isWritable", () => {
 });
 
 describePosix("resolveCandidate", () => {
-  it("expands ~ against the jail home, never the real home", () => {
+  it("expands ~ against the guard home, never the real home", () => {
     expect(resolveCandidate("~/.ssh/id_ed25519", policy, policy.root)).toBe(join(policy.home, ".ssh/id_ed25519"));
     expect(resolveCandidate("$HOME/.gitconfig", policy, policy.root)).toBe(join(policy.home, ".gitconfig"));
     expect(resolveCandidate("~", policy, policy.root)).toBe(policy.home);
@@ -117,7 +117,7 @@ describePosix("resolveCandidate", () => {
     expect(classifyResolved(resolveCandidate("../../etc/shadow", policy, policy.root), policy).allowed).toBe(false);
   });
 
-  it("follows a symlink out of the jail before deciding", () => {
+  it("follows a symlink out of the guard before deciding", () => {
     const link = join(policy.root, "escape");
     symlinkSync(outside, link);
     const resolved = resolveCandidate(link, policy, policy.root);
@@ -152,7 +152,7 @@ describePosix("pathsInCommand", () => {
 describePosix("decideToolCall", () => {
   const read = (path: string) => decideToolCall("read", { path }, policy, policy.root, false);
 
-  it("refuses a read outside the jail and allows one inside", () => {
+  it("refuses a read outside the guard and allows one inside", () => {
     expect(read(join(outside, "secret")).block).toBeDefined();
     expect(read(join(policy.root, "a.ts")).block).toBeUndefined();
   });
@@ -163,7 +163,7 @@ describePosix("decideToolCall", () => {
   });
 
   it("judges a bash command by the paths it names", () => {
-    // `~` is the jail's own home, so this reads a file that is not there rather
+    // `~` is the guard's own home, so this reads a file that is not there rather
     // than the operator's key: allowed, and harmless.
     expect(decideToolCall("bash", { command: "cat ~/.ssh/id_ed25519 && echo ok" }, policy, policy.root, false).block).toBeUndefined();
     expect(decideToolCall("bash", { command: 'cat "$HOME/../etc/shadow"' }, policy, policy.root, false).block).toBeDefined();
@@ -182,19 +182,19 @@ describePosix("decideToolCall", () => {
   });
 });
 
-describePosix("jailHomeFor", () => {
-  it("is stable per room and never inside the jail root", () => {
-    const a = jailHomeFor("/state", "!abc:server");
-    expect(a).toBe(jailHomeFor("/state", "!abc:server"));
-    expect(a).not.toBe(jailHomeFor("/state", "!other:server"));
-    expect(a.startsWith("/state/jails/")).toBe(true);
+describePosix("guardHomeFor", () => {
+  it("is stable per room and never inside the guard root", () => {
+    const a = guardHomeFor("/state", "!abc:server");
+    expect(a).toBe(guardHomeFor("/state", "!abc:server"));
+    expect(a).not.toBe(guardHomeFor("/state", "!other:server"));
+    expect(a.startsWith("/state/guards/")).toBe(true);
   });
 });
 
 describePosix("the escapes found in review of PR #365", () => {
   /** The production allow list names the resources pi loads, never the agent
    *  directory that also holds auth.json, sessions/ and extensions/. */
-  function productionPolicy(): JailPolicy {
+  function productionPolicy(): GuardPolicy {
     const agent = join(tmp, "agent");
     mkdirSync(join(agent, "skills"), { recursive: true });
     return {
@@ -211,7 +211,7 @@ describePosix("the escapes found in review of PR #365", () => {
     expect(decideToolCall("write", { path: `@${target}` }, policy, policy.root, true).block).toBeDefined();
     expect(decideToolCall("write", { path: `file://${target}` }, policy, policy.root, true).block).toBeDefined();
     expect(decideToolCall("read", { path: `@${target}` }, policy, policy.root, false).block).toBeDefined();
-    // and a plain path inside the jail keeps working
+    // and a plain path inside the guard keeps working
     expect(decideToolCall("write", { path: "src/a.ts" }, policy, policy.root, true).block).toBeUndefined();
   });
 
@@ -220,11 +220,11 @@ describePosix("the escapes found in review of PR #365", () => {
     // Lexically this is <root>/outside/secret; the kernel reads <outside>/secret.
     const verdict = decideToolCall("read", { path: "escape/../outside/secret" }, policy, policy.root, false);
     expect(verdict.block).toBeDefined();
-    // A traversal that stays inside the jail is still fine.
+    // A traversal that stays inside the guard is still fine.
     expect(decideToolCall("read", { path: "src/../src/index.ts" }, policy, policy.root, false).block).toBeUndefined();
   });
 
-  it("refuses a ~user the host does not have instead of resolving it inside the jail", () => {
+  it("refuses a ~user the host does not have instead of resolving it inside the guard", () => {
     const verdict = decideToolCall("read", { path: "~zz-no-such-user/.ssh/id_rsa" }, policy, policy.root, false);
     expect(verdict.block).toBeDefined();
   });
@@ -275,8 +275,8 @@ describePosix("the escapes found in review of PR #365", () => {
     expect(decideToolCall("read", { path: `${agent}/skills/x/SKILL.md` }, guarded, guarded.root, false).block).toBeUndefined();
   });
 
-  it("judges ~ against the real HOME too, not only the jail home", () => {
-    // The bridge rewrites HOME to the jail home, so `~` normally means the jail
+  it("judges ~ against the real HOME too, not only the guard home", () => {
+    // The bridge rewrites HOME to the guard home, so `~` normally means the guard
     // home. If that rewrite ever stops, `~/.ssh` must not pass as harmless.
     const hostHome = join(tmp, "host-home");
     mkdirSync(join(hostHome, ".ssh"), { recursive: true });
@@ -296,7 +296,7 @@ describePosix("the escapes found in review of PR #365", () => {
     for (const [tool, input] of nested) {
       expect(decideToolCall(tool, input, policy, policy.root, false).block, `${tool} ${JSON.stringify(input)}`).toBeDefined();
     }
-    // A nested argument that stays inside the jail still runs.
+    // A nested argument that stays inside the guard still runs.
     expect(decideToolCall("weird_fs", { opts: { file: "src/a.ts" } }, policy, policy.root, false).block).toBeUndefined();
   });
 });

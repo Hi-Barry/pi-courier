@@ -117,16 +117,16 @@ describe('config', () => {
     expect(stats.mode & 0o777).toBe(0o600);
   });
 
-  // A jail that does not survive a restart is not a jail: the flag has to ride
-  // the config file like any other binding field (docs/specs/channel-jail.md).
+  // A guard that does not survive a restart is not a guard: the flag has to ride
+  // the config file like any other binding field (docs/specs/path-guard.md).
   it("keeps a guarded project binding across save and reload", async () => {
     const { saveConfig } = await importConfig();
     saveConfig({
-      projects: { "!room:server": { name: "jail", workdir: "/srv/jail/room", guard: true } }
+      projects: { "!room:server": { name: "guard", workdir: "/srv/guard/room", guard: true } }
     });
     process.env.PI_COURIER_CONFIG_DIR = expectedConfigDir(tmpDir);
     const cfg = (await importConfig()).loadConfig();
-    expect(cfg.projects?.["!room:server"]).toMatchObject({ workdir: "/srv/jail/room", guard: true });
+    expect(cfg.projects?.["!room:server"]).toMatchObject({ workdir: "/srv/guard/room", guard: true });
   });
 
   it.skipIf(process.platform === "win32")('tightens a pre-existing loose config file to 600 (audit batch 1 票8)', async () => {

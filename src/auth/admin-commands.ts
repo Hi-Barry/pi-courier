@@ -69,7 +69,7 @@ export interface AdminCommandInput {
    *  缺省未写 = 开,所以下一次翻转要仍到「关」)。 */
   readReceipts?: boolean;
   /**
-   * What `/channels` appends per room: the jail state, which lives on the
+   * What `/channels` appends per room: the guard state, which lives on the
    * project binding rather than the channel entry.
    *
    * Injected as a reader instead of importing ProjectManager: this module stays

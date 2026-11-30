@@ -74,7 +74,7 @@ describe("ProjectManager.labelForRoom", () => {
   });
 
   it("is undefined in single-project mode — except for a guarded room", () => {
-    // A guard is per process, so a jailed room is never the shared instance,
+    // A guard is per process, so a guarded room is never the shared instance,
     // not even in single-project mode: the label follows the same rule as the
     // routing below, or the logs would attribute its work to the default.
     const { pm } = makePM({ "!a:s": { name: "ai-api", workdir: "/w/x" } }, false);
@@ -85,8 +85,8 @@ describe("ProjectManager.labelForRoom", () => {
 });
 
 describe("ProjectManager.getRpcForRoom and the path guard", () => {
-  // docs/specs/channel-jail.md: the guard is an extension plus an environment
-  // variable on the child process, so a jailed room sharing an instance with
+  // docs/specs/path-guard.md: the guard is an extension plus an environment
+  // variable on the child process, so a guarded room sharing an instance with
   // anybody else would run its tools under the wrong root.
   it("keeps an unguarded room on the shared instance in single-project mode", async () => {
     const { pm, defaultRpc, rpcs } = makePM({ "!a:s": { workdir: "/w/a" } }, false);
@@ -98,11 +98,11 @@ describe("ProjectManager.getRpcForRoom and the path guard", () => {
     // A real directory: the spawn re-validates the guard root, and a binding
     // whose directory is gone must not start at all (see the test below).
     const root = realpathSync(mkdtempSync(path.join(tmpdir(), "pm-guard-")));
-    const { pm, defaultRpc, rpcs, spawnOpts, store } = makePM({ "!a:s": { name: "jail", workdir: root } }, false);
+    const { pm, defaultRpc, rpcs, spawnOpts, store } = makePM({ "!a:s": { name: "guard", workdir: root } }, false);
     // The flag is set the way the product sets it (a write through the store),
-    // so the assertion covers the config layer too: a jail flag that does not
-    // survive the round-trip is a jail that quietly stops existing.
-    store.update({ projects: { "!a:s": { name: "jail", workdir: root, guard: true } } });
+    // so the assertion covers the config layer too: a guard flag that does not
+    // survive the round-trip is a guard that quietly stops existing.
+    store.update({ projects: { "!a:s": { name: "guard", workdir: root, guard: true } } });
     expect(pm.projectMap()["!a:s"]!.guard).toBe(true);
     const rpc = await pm.getRpcForRoom("!a:s");
     expect(rpc).not.toBe(defaultRpc);
@@ -118,8 +118,8 @@ describe("ProjectManager.getRpcForRoom and the path guard", () => {
     // session with the fence silently gone, which is the failure the guard exists
     // to prevent, so the spawn has to fail loudly instead.
     const gone = path.join(realpathSync(mkdtempSync(path.join(tmpdir(), "pm-guard-"))), "moved-away");
-    const { pm, rpcs, store } = makePM({ "!a:s": { name: "jail", workdir: gone } }, false);
-    store.update({ projects: { "!a:s": { name: "jail", workdir: gone, guard: true } } });
+    const { pm, rpcs, store } = makePM({ "!a:s": { name: "guard", workdir: gone } }, false);
+    store.update({ projects: { "!a:s": { name: "guard", workdir: gone, guard: true } } });
     await expect(pm.getRpcForRoom("!a:s")).rejects.toThrow(/guard|守护/);
     expect(rpcs).toHaveLength(0);
   });
@@ -128,8 +128,8 @@ describe("ProjectManager.getRpcForRoom and the path guard", () => {
     // The refusal is about the guard, not a ban on the directory: with the flag
     // off the room is an ordinary binding and must start.
     const gone = path.join(realpathSync(mkdtempSync(path.join(tmpdir(), "pm-guard-"))), "moved-away");
-    const { pm, defaultRpc, rpcs, store } = makePM({ "!a:s": { name: "jail", workdir: gone, guard: true } }, false);
-    store.update({ projects: { "!a:s": { name: "jail", workdir: gone } } });
+    const { pm, defaultRpc, rpcs, store } = makePM({ "!a:s": { name: "guard", workdir: gone, guard: true } }, false);
+    store.update({ projects: { "!a:s": { name: "guard", workdir: gone } } });
     expect(pm.projectMap()["!a:s"]!.guard).toBeUndefined();
     // Single-project mode with no guard: the shared instance, and no refusal.
     expect(await pm.getRpcForRoom("!a:s")).toBe(defaultRpc);

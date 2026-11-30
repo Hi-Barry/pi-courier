@@ -462,7 +462,7 @@ const en: Record<MessageKey, string> = {
   "router.multiproject.detailOn": "after restart, the management room / project rooms /pmctl become available",
   "router.multiproject.detailOff": "after restart, every room connects straight to the default pi",
   "router.channels.inertKey": "• ⚠️ alias key — nothing matches this; use the room id",
-  "router.channels.jailed": "• 🔒 jailed in {workdir}",
+  "router.channels.guarded": "• 🔒 path guard on {workdir} (tool calls outside it are refused)",
   "router.channels.bound": "• 📁 bound to {workdir}",
   "router.multiproject.usage":
     "Current: {current}\n\nUsage:\n/multiproject on  — enable multi-project (restart to apply)\n/multiproject off — back to single-project (restart to apply)",
@@ -541,7 +541,7 @@ const en: Record<MessageKey, string> = {
     "• `/pmctl new <name> <path>` — create a project\n" +
     "• `/pmctl list` — project list\n" +
     "• `/pmctl bind <#alias|room ID> <path>` — give that channel its own pi process, rooted at <path>\n" +
-    "• `/pmctl guard <#alias|room ID|name> <on|off>` — jail that channel in its bound directory, or release it (admin room)\n" +
+    "• `/pmctl guard <#alias|room ID|name> <on|off>` — keep that channel's tool calls inside its bound directory, or release it (admin room)\n" +
     "• `/pmctl show|rm|mv|rename` — project details / delete / move / rename (rm needs a second confirmation; after confirming, the process stops and the bot leaves the room)\n" +
     "\n" +
     "**Pairing**: DM the bot for the first time → a 6-digit code appears in the bot's terminal and the management room → enter it in the chat where you received the prompt to become a trusted user (the first trusted user = admin). Group chats are enabled by a trusted user sending `/enable <mode>` in the group.",
@@ -600,7 +600,7 @@ const en: Record<MessageKey, string> = {
     "• `/pmctl new <name> [path]` — create a project (creates a private room and invites you)\n" +
     "• `/pmctl list` — project list\n" +
     "• `/pmctl bind <#alias|room ID> <path>` — give that channel its own pi process, rooted at <path>\n" +
-    "• `/pmctl guard <#alias|room ID|name> <on|off>` — jail that channel in its bound directory, or release it (admin room)\n" +
+    "• `/pmctl guard <#alias|room ID|name> <on|off>` — keep that channel's tool calls inside its bound directory, or release it (admin room)\n" +
     "• `/pmctl show|rm|mv|rename` — project details / delete / move / rename\n\n" +
     "⚡ **Common commands**\n" +
     "• `/stop` — stop the current task\n" +
@@ -672,8 +672,8 @@ const en: Record<MessageKey, string> = {
   "pmctl.statusLazy": "⏸️ not started (lazy)",
   "pmctl.list": "**Project list** ({count}):\n{lines}",
   "pmctl.show.usage": "Usage: /pmctl show <project name|room ID>",
-  "pmctl.listGuarded": "🔒 jailed",
-  "pmctl.rm.guarded": "❌ {name} is jailed in {workdir} — /pmctl rm would drop the record and leave that directory guarded by nobody.\nUse /pmctl guard {name} off first, then /pmctl unbind to release the room and keep the directory named.",
+  "pmctl.listGuarded": "🔒 guarded",
+  "pmctl.rm.guarded": "❌ {name} is guarded in {workdir} — /pmctl rm would drop the record and leave that directory guarded by nobody.\nUse /pmctl guard {name} off first, then /pmctl unbind to release the room and keep the directory named.",
 "pmctl.notFound": "❌ Project not found: {target} (use /pmctl list)",
   "pmctl.show.ok":
     "📁 Project: {name}\n• room: {room}\n• workdir: {workdir}\n• status: {status}\n• session: {session}\n• presets: {presets}",
@@ -693,9 +693,9 @@ const en: Record<MessageKey, string> = {
   "pmctl.bind.usage": "Usage: /pmctl bind <#alias|room ID> <path> — give that room its own pi process, rooted at <path>. Relative paths resolve against the project root.",
   "pmctl.bind.done": "✅ Bound {roomId}\n• working directory: {workdir}\n• path guard: {guard}",
   "pmctl.bind.moved": "✅ Re-bound {roomId} to {workdir}\n• the running instance is stopped; the next message starts in the new directory\n• path guard: {guard}",
-  "pmctl.bind.guardOn": "ON — tool calls reaching outside the directory are refused",
+  "pmctl.bind.guardOn": "ON — tool calls reaching outside the directory are refused (a path check, not a container)",
   "pmctl.bind.guardOff": "off (directory only — a separate cwd is not confinement)",
-  "pmctl.bind.guarded": "❌ {workdir} is already guarded{name} — one directory can be a jail for one room only. Point this one at a subdirectory, or /pmctl guard it off first.",
+  "pmctl.bind.guarded": "❌ {workdir} is already guarded{name} — one directory can be guarded for one room only. Point this one at a subdirectory, or /pmctl guard it off first.",
   "pmctl.bind.unknownRoom": "❌ No room found for {target} — pass a room id (!…), an alias (#…) the homeserver can resolve, or a bound project name.",
   "pmctl.bind.symlink": "❌ Refusing to guard {path}: it is a symlink to {real}. A guard root has to be the directory itself, so that one path names one confined area — bind the real path instead.",
   "pmctl.bind.bridgeState": "❌ Refusing to guard {path}: it covers the bridge's own config, state or credential directory, so the guard would be enforcing from inside the thing it confines.",
@@ -703,17 +703,17 @@ const en: Record<MessageKey, string> = {
   "pmctl.bind.sharedInstance": "off (directory only — and while single-project mode is on this room shares the one pi process; /pmctl guard on gives it a process of its own)",
   "pmctl.unbind.guarded": "❌ {name} is guarded, and unbinding would take the confinement away from a live session. Run /pmctl guard {room} off first — the directory and its files are left alone either way.",
   "pmctl.guard.rootGone": "❌ {path} can no longer be a guarded directory ({why}). The session was not started rather than started without its guard: /pmctl mv it to a usable directory, or /pmctl guard it off on purpose.",
-  "pmctl.bind.notAbsolute": "❌ A jail root must be an absolute path: {path}",
-  "pmctl.bind.missing": "❌ That directory does not exist yet: {path}\nCreate it first — a jail is set on a directory you meant, not typed into being by mistake.",
-  "pmctl.bind.tooBroad": "❌ Refusing to jail {path}: a root that broad contains everything, which is the same as jailing nothing.",
-  "pmctl.bind.credentials": "❌ Refusing to jail {path}: it covers your {what} directory, so it protects nothing worth naming.",
-  "pmctl.bind.containsBridge": "❌ Refusing to jail {path}: it contains the bridge itself ({bridge}), which would let a jailed session edit the bridge, its config and its keys.",
+  "pmctl.bind.notAbsolute": "❌ A guard root must be an absolute path: {path}",
+  "pmctl.bind.missing": "❌ That directory does not exist yet: {path}\nCreate it first — a guard is set on a directory you meant, not typed into being by mistake.",
+  "pmctl.bind.tooBroad": "❌ Refusing to guard {path}: a root that broad contains everything, which is the same as guarding nothing.",
+  "pmctl.bind.credentials": "❌ Refusing to guard {path}: it covers your {what} directory, so it protects nothing worth naming.",
+  "pmctl.bind.containsBridge": "❌ Refusing to guard {path}: it contains the bridge itself ({bridge}), which would let a session edit the bridge, its config and its keys.",
   "pmctl.unbind.usage": "Usage: /pmctl unbind <#alias|room ID|project name> (the directory and its files are left alone)",
   "pmctl.unbind.done": "✅ Released {name} — its own process is stopped, the room is back on the default instance\n• directory left untouched: {workdir}",
   "pmctl.guard.win32": "❌ No path guard is available on Windows. Its rules are POSIX path rules — /usr, /etc, symlinks, $HOME — and they do not describe this filesystem, so arming one here would report protection that is not there. Run the bridge under Linux (WSL counts) for a guarded room.",
   "pmctl.guard.usage": "Usage: /pmctl guard <#alias|room ID|project name> <on|off>",
-  "pmctl.guard.on": "🔒 {name} is jailed in {workdir}\n• from the next message on, tool calls reaching outside that directory are refused (AGENTS.md: {instructions}); the guard lives in the instance, not in the working directory",
-  "pmctl.guard.off": "🔓 {name} is no longer jailed (it keeps its own instance in {workdir})",
+  "pmctl.guard.on": "🔒 Path guard on for {name} in {workdir}\n• from the next message on, tool calls reaching outside that directory are refused (AGENTS.md: {instructions}); the guard lives in the instance, not in the working directory\n• it checks paths, it does not contain: same user, same filesystem — think fence, not sandbox",
+  "pmctl.guard.off": "🔓 Path guard off for {name} (it keeps its own instance in {workdir})",
   "pmctl.pathEscape": "❌ Path escapes the project root: {path}\nUse a name inside the project root; for a location elsewhere, pass an absolute path or one starting with ~/",
   "pmctl.mv.done":
     "🚚 Project \"{name}\" moved\n• new workdir: {workdir}\n• the session restarts (the old session stays in the old directory's {sessionDir})",

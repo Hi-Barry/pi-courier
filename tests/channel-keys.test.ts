@@ -1,5 +1,5 @@
 /**
- * Channel key repair (docs/specs/channel-jail.md).
+ * Channel key repair (docs/specs/path-guard.md).
  *
  * The cases worth pinning are the ones where a repair could destroy a decision:
  * a room entered twice, a lookup that fails, and a config with nothing to repair.

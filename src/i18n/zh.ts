@@ -450,7 +450,7 @@ const zh = {
   "router.multiproject.detailOn": "重启后将启用管理房间/项目房间 /pmctl",
   "router.multiproject.detailOff": "重启后所有房间直接连默认 pi",
   "router.channels.inertKey": "• ⚠️ 别名键 —— 永不匹配,请用房间 ID",
-  "router.channels.jailed": "• 🔒 已 jail 在 {workdir}",
+  "router.channels.guarded": "• 🔒 路径护栏已开启(超出 {workdir} 的工具调用会被拒绝)",
   "router.channels.bound": "• 📁 已绑定 {workdir}",
   "router.multiproject.usage": "当前: {current}\n\n用法:\n/multiproject on  — 开启多工程(重启生效)\n/multiproject off — 关闭多工程,回到单工程(重启生效)",
   "router.login.forbidden": "❌ 无权限(仅管理员可管理 provider 登录)",
@@ -524,7 +524,7 @@ const zh = {
     "• `/pmctl new <名称> <路径>` — 创建项目\n" +
     "• `/pmctl list` — 项目列表\n" +
     "• `/pmctl bind <#别名|房间ID> <路径>` — 为该房开自己的 pi 进程,工作目录 = <路径>\n" +
-    "• `/pmctl guard <#别名|房间ID|名> <on|off>` — 将该房 jail 在其绑定目录,或解除(管理房)\n" +
+    "• `/pmctl guard <#别名|房间ID|名> <on|off>` — 将该房的工具调用限制在其绑定目录内,或解除(管理房)\n" +
     "• `/pmctl show|rm|mv|rename` — 项目详情/删除/迁移/重命名(rm 需二次确认,确认后停止进程并退出房间)\n" +
     "\n" +
     "**认证**: 首次私聊 bot → bot 终端与管理房间会显示 6 位验证码 → 在收到提示的那个聊天里输入验证码即成为信任用户(第一个信任用户 = 管理员)。群聊由信任用户在群里发 `/enable <模式>` 启用。",
@@ -578,7 +578,7 @@ const zh = {
     "• `/pmctl new <名称> [路径]` — 创建项目(自动建私有房间并拉你进入)\n" +
     "• `/pmctl list` — 项目列表\n" +
     "• `/pmctl bind <#别名|房间ID> <路径>` — 为该房开自己的 pi 进程,工作目录 = <路径>\n" +
-    "• `/pmctl guard <#别名|房间ID|名> <on|off>` — 将该房 jail 在其绑定目录,或解除(管理房)\n" +
+    "• `/pmctl guard <#别名|房间ID|名> <on|off>` — 将该房的工具调用限制在其绑定目录内,或解除(管理房)\n" +
     "• `/pmctl show|rm|mv|rename` — 项目详情/删除/迁移/重命名\n\n" +
     "⚡ **常用命令**\n" +
     "• `/stop` — 停止当前任务\n" +
@@ -641,8 +641,8 @@ const zh = {
   "pmctl.statusLazy": "⏸️ 未启动(lazy)",
   "pmctl.list": "**项目列表** ({count}):\n{lines}",
   "pmctl.show.usage": "用法: /pmctl show <项目名|房间ID>",
-  "pmctl.listGuarded": "🔒 已 jail",
-  "pmctl.rm.guarded": "❌ {name} 已 jail 在 {workdir} —— /pmctl rm 只会删掉记录,把那个目录留成没人护栏的孤儿。\n先 /pmctl guard {name} off,再用 /pmctl unbind 释放该房(回执会写明目录位置)。",
+  "pmctl.listGuarded": "🔒 已开护栏",
+  "pmctl.rm.guarded": "❌ {name} 已开启护栏: {workdir} —— /pmctl rm 只会删掉记录,把那个目录留成没人护栏的孤儿。\n先 /pmctl guard {name} off,再用 /pmctl unbind 释放该房(回执会写明目录位置)。",
 "pmctl.notFound": "❌ 未找到项目: {target}(用 /pmctl list 查看)",
   "pmctl.show.ok": "📁 项目: {name}\n• 房间: {room}\n• 工作目录: {workdir}\n• 状态: {status}\n• 会话: {session}\n• 预设: {presets}",
   "pmctl.show.noPresets": "未配置(跟随全局默认)",
@@ -661,7 +661,7 @@ const zh = {
   "pmctl.bind.moved": "✅ 已把 {roomId} 改绑到 {workdir}\n• 正在跑的进程已停;下一条消息在新目录开始\n• 路径护栏: {guard}",
   "pmctl.bind.guardOn": "已开 —— 伸出该目录的工具调用会被拒绝",
   "pmctl.bind.guardOff": "未开(只限定了目录 —— 独立 cwd 本身不是隔离)",
-  "pmctl.bind.guarded": "❌ {workdir} 已被护栏占用{name} —— 一个目录只能当一个房的 jail。请改指到子目录,或先 /pmctl guard 关掉那边。",
+  "pmctl.bind.guarded": "❌ {workdir} 已被护栏占用{name} —— 一个目录只能为一个房间开护栏。请改指到子目录,或先 /pmctl guard 关掉那边。",
   "pmctl.bind.unknownRoom": "❌ 找不到房间 {target} —— 请给房间 ID(!…)、服务器能解析的别名(#…),或已绑定的项目名。",
   "pmctl.bind.symlink": "❌ 拒绝守护 {path}:它是指向 {real} 符号链接。守护根目录必须本身是目录,一条路径对应一块受限区域——请绑定真实路径。",
   "pmctl.bind.bridgeState": "❌ 拒绝守护 {path}:它覆盖桥接器自身的配置、状态或凭据目录,守护就等于在被守护的东西里面执法。",
@@ -669,17 +669,17 @@ const zh = {
   "pmctl.bind.sharedInstance": "未开(只限定了目录 —— 单项目模式下该房间仍与其他房间共用同一个 pi 进程;/pmctl guard on 才会独立进程)",
   "pmctl.unbind.guarded": "❌ {name} 已开启守护,解绑会让正在运行的会话失去限制。请先执行 /pmctl guard {room} off——两种方式都不会动目录和文件。",
   "pmctl.guard.rootGone": "❌ {path} 已不能作为守护目录({why})。宁可不启动会话,而不是无守护启动它:/pmctl mv 换一个可用目录,或有意识地 /pmctl guard 关闭。",
-  "pmctl.bind.notAbsolute": "❌ jail 根目录必须是绝对路径: {path}",
-  "pmctl.bind.missing": "❌ 该目录还不存在: {path}\n请先自己建好 —— jail 应该套在你有意的目录上,而不是打错字打出来的。",
-  "pmctl.bind.tooBroad": "❌ 拒绝把 {path} 设为 jail:范围大到包含一切,等于没有隔离。",
-  "pmctl.bind.credentials": "❌ 拒绝把 {path} 设为 jail:它包含了你的 {what} 目录,拦不住任何值得提的东西。",
-  "pmctl.bind.containsBridge": "❌ 拒绝把 {path} 设为 jail:它包含了桥自身({bridge}),那样被隔离的会话就能改桥、改配置、拿密钥。",
+  "pmctl.bind.notAbsolute": "❌ 护栏根目录必须是绝对路径: {path}",
+  "pmctl.bind.missing": "❌ 该目录还不存在: {path}\n请先自己建好 —— 护栏应当指向你有意的目录,而不是打错字打出来的。",
+  "pmctl.bind.tooBroad": "❌ 拒绝把 {path} 设为 guard:范围大到包含一切,等于没有隔离。",
+  "pmctl.bind.credentials": "❌ 拒绝把 {path} 设为 guard:它包含了你的 {what} 目录,拦不住任何值得提的东西。",
+  "pmctl.bind.containsBridge": "❌ 拒绝把 {path} 设为 guard:它包含了桥自身({bridge}),那样被隔离的会话就能改桥、改配置、拿密钥。",
   "pmctl.unbind.usage": "用法: /pmctl unbind <#别名|房间ID|项目名>(目录与其中文件不动)",
   "pmctl.unbind.done": "✅ 已释放 {name} —— 自己的进程已停,该房回到默认进程\n• 目录保持原样: {workdir}",
   "pmctl.guard.win32": "❌ Windows 上没有可用的路径护栏。它的规则是 POSIX 路径规则(/usr、/etc、符号链接、$HOME),在这套文件系统上并不成立,此处开启只会报出并不存在的保护。需要在 Windows 上守护房间,请改用 Linux(含 WSL)运行桥接器。",
   "pmctl.guard.usage": "用法: /pmctl guard <#别名|房间ID|项目名> <on|off>",
-  "pmctl.guard.on": "🔒 {name} 已 jail 在 {workdir}\n• 从下一条消息起,伸出该目录的工具调用会被拒绝(AGENTS.md:{instructions});拒绝来自路径护栏,不是因为工作目录在那里",
-  "pmctl.guard.off": "🔓 {name} 已解除 jail(仍在 {workdir} 保留自己的进程)",
+  "pmctl.guard.on": "🔒 {name} 已开启护栏: {workdir}\n• 从下一条消息起,伸出该目录的工具调用会被拒绝(AGENTS.md:{instructions});拒绝来自路径护栏,不是因为工作目录在那里",
+  "pmctl.guard.off": "🔓 {name} 已关闭护栏(仍在 {workdir} 保留自己的进程)",
   "pmctl.pathEscape": "❌ 路径逃出工程根:{path}\n请用工程根内的名字;确实要指到别处,请给绝对路径或以 ~/ 开头的路径",
   "pmctl.mv.done": "🚚 项目「{name}」已迁移\n• 新工作目录: {workdir}\n• 会话将重新开始(旧会话保留在旧目录 {sessionDir})",
   "pmctl.rename.usage": "用法: /pmctl rename <项目名|房间ID> <新名称>",

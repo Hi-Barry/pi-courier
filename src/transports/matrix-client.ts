@@ -82,7 +82,7 @@ export interface MatrixClientPort {
    *  id passes through. Query member: an alias that does not resolve reports
    *  null instead of throwing. Used by admin commands that take a room
    *  argument, so a stored key is always the id an incoming event carries
-   *  (docs/specs/channel-jail.md). */
+   *  (docs/specs/path-guard.md). */
   resolveRoom(roomIdOrAlias: string): Promise<string>;
 
   // ── 出站 ──

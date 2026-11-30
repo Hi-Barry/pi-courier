@@ -524,20 +524,20 @@ describe("handleAdminCommand (pure in/out)", () => {
 });
 
 describe("/channels listing", () => {
-  // The listing is what an operator reads before jailing a room, so a jail it
+  // The listing is what an operator reads before guarding a room, so a guard it
   // does not mention is a listing that lies by omission.
-  it("shows the jail beside the room it belongs to", () => {
+  it("shows the guard beside the room it belongs to", () => {
     const { auth } = makeEngine({ "!room:server": { enabled: true, mode: "mentions-trusted" } });
     const result = handleAdminCommand(auth, {
       text: "/channels",
       userId: "@barry:server",
       transport: "matrix",
       chatId: "!dm:server",
-      channelStatus: (id) => (id === "!room:server" ? "🔒 jailed in /srv/jail/room" : undefined)
+      channelStatus: (id) => (id === "!room:server" ? "🔒 guarded in /srv/guard/room" : undefined)
     });
     expect(result.handled).toBe(true);
     expect(result.replies[0]).toContain("mentions-trusted");
-    expect(result.replies[0]).toContain("🔒 jailed in /srv/jail/room");
+    expect(result.replies[0]).toContain("🔒 guarded in /srv/guard/room");
   });
 
   it("marks an alias key as the dead entry it is", () => {
