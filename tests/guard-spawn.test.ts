@@ -176,7 +176,7 @@ describePosix("the environment of a guarded instance", () => {
         PI_BRIDGE_CONFIG: "/home/you/.config/pi-courier.json",
         PI_COURIER_GUARD_ROOT: "/somewhere/else"
       },
-      { home, agentDir: "/home/you/.pi/agent", room: "!room:s", bridgeUserId: "@bot:s", guardRoot: "/srv/guard/room" }
+      { home, allow: [], agentDir: "/home/you/.pi/agent" }
     );
     for (const key of ["PI_MATRIX_ACCESS_TOKEN", "MATRIX_ACCESS_TOKEN", "PI_MATRIX_BOT_ACCESS_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "PI_BRIDGE_CONFIG"]) {
       expect(out[key], `${key} must not reach a guarded instance`).toBe("");
@@ -192,7 +192,7 @@ describePosix("the environment of a guarded instance", () => {
   it("keeps the locale, terminal and proxy settings a tool needs", () => {
     const out = guardEnvironment(
       { PATH: "/usr/bin", LANG: "en_US.UTF-8", LC_ALL: "C", TERM: "xterm-256color", TZ: "UTC", HTTPS_PROXY: "http://proxy:3128", TMPDIR: "/tmp/x" },
-      { home, agentDir: "/a", room: "!r:s", bridgeUserId: "@b:s", guardRoot: "/srv" }
+      { home, allow: [], agentDir: "/a" }
     );
     expect(out.LANG).toBe("en_US.UTF-8");
     expect(out.LC_ALL).toBe("C");
