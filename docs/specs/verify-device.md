@@ -69,24 +69,36 @@ up uploads something a server accepts and no client trusts.
 ## What `--bootstrap` does
 
 ```
-pi-courier verify --bootstrap [--dry-run] [--device <id>] [--password-file <0600>] [--force]
+pi-courier verify --bootstrap [--dry-run] [--device <id>] [--password-file <0600>] [--force [--yes]]
 ```
 
 Five steps, in this order, because each one can stop: generate MSK/SSK/USK
 locally; self-check every signature against its own public key (nothing goes up
-that fails its own check); upload all three with `POST /keys/device_signing/upload`, falling
-back to PUT when the server only knows that verb; sign each of the
-account's own devices with the SSK and push it with `POST /keys/signatures/upload`
-(the stored device document goes back byte-for-byte with one signature added, its
-own self-signature included); write the private keys to
+that fails its own check); **write the private keys to
 `~/.local/state/pi-courier/cross-signing.json`, directory 0700, file 0600, via a
-temp file and rename.
+unique temp file, fsync and rename**; upload all three with
+`POST /keys/device_signing/upload`, falling back to PUT when the server only knows
+that verb; sign each of the account's own devices with the SSK and push it with
+`POST /keys/signatures/upload` (the stored device document goes back byte-for-byte
+with one signature added, its own self-signature included).
+
+The keys are on disk before the first byte leaves the machine, and that ordering is
+load-bearing rather than tidy: publishing first and saving later leaves a window in
+which an interrupted run produces an account with a published identity and no local
+private keys — and the next `--bootstrap` refuses, because an identity exists. If the
+bundle cannot be written, nothing has been uploaded and the command says so; if the
+upload fails afterwards, the bundle is kept and the recovery hint names the file.
 
 Refusals before any request goes out: a local bundle already exists (it would
-orphan the identity it describes), the account already published an identity
-(resetting an identity is a deliberate act, do it in the client you normally
-verify with), the requested `--device` is not on the account, or an uploaded
-public key collides with a device id (the server would answer `M_FORBIDDEN`).
+orphan the identity it describes), the account already published an identity, the
+requested `--device` is not on the account, or an uploaded public key collides with a
+device id (the server would answer `M_FORBIDDEN`).
+
+`--force` is a reset, not a bypass: it replaces a published identity, so every device
+that verified against it has to verify again. It therefore asks for a typed `yes`, or
+`--yes` when there is no terminal to ask in, and it keeps the previous bundle at
+`cross-signing.json.bak` (0600) before overwriting — refusing to continue if that copy
+cannot be made.
 
 `pi-courier verify --sign [device…]` is the second half of the same idea: it loads
 the self-signing key from the bundle and signs devices that do not carry its

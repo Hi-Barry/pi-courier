@@ -8,6 +8,7 @@
  * Matrix 房间(桥会把收到的消息原文写进 journald)。
  */
 import * as fs from "node:fs";
+import { errorMessage } from "../errors.js";
 import { t } from "../i18n/index.js";
 import {
   assertNoKeyIdCollision,
@@ -32,8 +33,12 @@ export interface BootstrapOptions {
   force: boolean;
   deviceFilter: string | null;
   passwordFile: string | null;
+  /** `--yes`:承认 `--force` 的后果,不再追问(无人值守用)。 */
+  assumeYes?: boolean;
   /** 覆盖提问方式(测试用)。返回 null 表示用户取消,空串表示「没有密码」。 */
   askSecret?: (prompt: string) => Promise<string | null>;
+  /** 明文提问(`--force` 的确认)。null = 用户取消。 */
+  askLine?: (prompt: string) => Promise<string | null>;
   log?: (line: string) => void;
   warn?: (line: string) => void;
 }
@@ -43,7 +48,8 @@ export async function runBootstrap(options: BootstrapOptions): Promise<number> {
   const log = options.log ?? ((line) => console.log(line));
   const warn = options.warn ?? ((line) => console.error(line));
 
-  if (fs.existsSync(options.bundlePath) && !options.force) {
+  const bundleExisted = fs.existsSync(options.bundlePath);
+  if (bundleExisted && !options.force) {
     warn(t("verify.bootstrap.bundleExists", { path: options.bundlePath }));
     return 1;
   }
@@ -97,6 +103,26 @@ export async function runBootstrap(options: BootstrapOptions): Promise<number> {
     return 0;
   }
 
+  // `--force` 不是一个「绕过检查」的开关,它是一次重置:服务端已发布的身份被换掉,
+  // 所有认过旧身份的设备都要重新验证。所以要么有人当面说 yes,要么显式 --yes。
+  if (options.force && (bundleExisted || existing) && !(await confirmReset(options, bundlePathBackup(options.bundlePath)))) {
+    return 1;
+  }
+
+  // 私钥先落盘,再上传。反过来做就是这次的事故窗口:身份已经发布、私钥还没写盘
+  // 时被打断,账号就带着一个本地无密的身份停在那里,而下次 --bootstrap 会因为
+  // 身份已存在而拒绝。落盘失败因此必须在碰服务端之前停下。
+  if (bundleExisted && !(await backupBundle(options, bundleExisted))) {
+    return 1;
+  }
+  try {
+    saveKeyBundle(options.bundlePath, bundle);
+  } catch (err) {
+    warn(t("verify.bootstrap.bundleWriteFailed", { path: options.bundlePath, error: errorMessage(err) }));
+    return 1;
+  }
+  log(t("verify.bootstrap.saved", { path: options.bundlePath }));
+
   // 先按 MSC3967 直接传:首次上传不要 UIA,不打扰任何人。要了再问密码。
   const request = { fetch: options.fetch, homeserver: options.homeserver, accessToken: options.accessToken, bundle };
   let uploaded = await uploadIdentity(request);
@@ -104,16 +130,19 @@ export async function runBootstrap(options: BootstrapOptions): Promise<number> {
     const password = await resolvePassword(options, report.userId);
     if (password === null) {
       warn(t("verify.bootstrap.cancelled"));
+      warn(t("verify.bootstrap.uploadFailedKept", { path: options.bundlePath }));
       return 1;
     }
     if (!password) {
       warn(t("verify.bootstrap.uiaaNeeded", { types: uploaded.uiaaTypes.join(", ") }));
+      warn(t("verify.bootstrap.uploadFailedKept", { path: options.bundlePath }));
       return 1;
     }
     uploaded = await uploadIdentity({ ...request, password });
   }
   if (!uploaded.ok) {
     warn(`❌ ${uploaded.error ?? t("verify.httpError", { status: String(uploaded.status) })}`);
+    warn(t("verify.bootstrap.uploadFailedKept", { path: options.bundlePath }));
     return 1;
   }
   log(t("verify.bootstrap.identityUploaded", { method: uploaded.method ?? "POST" }));
@@ -137,12 +166,78 @@ export async function runBootstrap(options: BootstrapOptions): Promise<number> {
     }
   }
 
-  saveKeyBundle(options.bundlePath, bundle);
-  log(t("verify.bootstrap.saved", { path: options.bundlePath }));
   if (signed === 0) return 1;
   log(t("verify.bootstrap.backUp"));
   log(t("verify.bootstrap.done", { }));
   return 0;
+}
+
+
+/** 旧密钥包的留底路径(`--force` 之前必读的那一份)。 */
+function bundlePathBackup(bundlePath: string): string {
+  return `${bundlePath}.bak`;
+}
+
+/**
+ * `--force` 的当面确认。
+ *
+ * 有 `--yes` 就跳过(无人值守);有终端就问一句;两者都没有则直接拒绝 ——
+ * 悄悄重置一个已发布的身份,是这条命令最不该发生的事。
+ */
+async function confirmReset(options: BootstrapOptions, backup: string): Promise<boolean> {
+  const log = options.log ?? ((line) => console.log(line));
+  const warn = options.warn ?? ((line) => console.error(line));
+  if (options.assumeYes) return true;
+  const ask = options.askLine ?? askVisibleLine;
+  const answer = await ask(t("verify.bootstrap.forcePrompt", { backup }));
+  if (answer === null) {
+    warn(t("verify.bootstrap.forceNotConfirmed"));
+    return false;
+  }
+  if (answer.trim().toLowerCase() !== "yes") {
+    log(t("verify.bootstrap.forceNotConfirmed"));
+    return false;
+  }
+  return true;
+}
+
+/** 覆盖前把旧包复制成 `.bak`(0600)。复制不动就什么都不做。 */
+async function backupBundle(options: BootstrapOptions, existed: boolean): Promise<boolean> {
+  const warn = options.warn ?? ((line) => console.error(line));
+  const log = options.log ?? ((line) => console.log(line));
+  if (!existed) return true;
+  const backup = bundlePathBackup(options.bundlePath);
+  try {
+    fs.copyFileSync(options.bundlePath, backup);
+    fs.chmodSync(backup, 0o600);
+  } catch (err) {
+    warn(t("verify.bootstrap.bundleBackupFailed", { path: options.bundlePath, backup, error: errorMessage(err) }));
+    return false;
+  }
+  log(t("verify.bootstrap.bundleBackup", { path: backup }));
+  return true;
+}
+
+/** 明文的读一行(确认用,不是密码)。无终端返回 null,让调用方去拒绝。 */
+async function askVisibleLine(prompt: string): Promise<string | null> {
+  const stdin = process.stdin;
+  if (!stdin.isTTY) return null;
+  process.stdout.write(prompt);
+  stdin.resume();
+  return new Promise<string | null>((resolve) => {
+    let buffer = "";
+    const onData = (chunk: Buffer): void => {
+      buffer += chunk.toString("utf8");
+      const done = (): void => {
+        stdin.off("data", onData);
+        stdin.pause();
+        process.stdout.write("\n");
+        resolve(buffer.replace(/\r?\n.*$/s, ""));
+      };
+      if (buffer.includes("\n") || buffer.includes("\r")) done();
+    };
+    stdin.on("data", onData);
+  });
 }
 
 /**

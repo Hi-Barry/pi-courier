@@ -668,8 +668,11 @@ pi-courier verify --sign ABCDEFG1        # …或只签这一台
 key 去签,绝不另起一份身份:`--sign` 只读包里的私钥、补上缺的签名,签过的不碰。
 
 `--device <id>` 只签指定那一台,默认签账号名下所有设备。本地已有密钥包时命令拒绝
-运行(`--force` 可越过),账号已有 cross-signing 身份时也拒绝 —— 重置身份是件需要
-想清楚的事,请在你平时做验证的客户端里做。emoji(SAS)验证在这层 crypto 上仍然
+运行,账号已有 cross-signing 身份时也拒绝 —— 重置身份是件需要想清楚的事。
+`--force` 可以越过这两道,但它是「重置」而不是「绕过检查」:所有验证过旧身份的
+设备都要重新验证,所以它会当面要一个 `yes`(没有终端可问时加 `--yes`),并在覆盖
+前把旧密钥包留底成 `cross-signing.json.bak`。私钥在任何字节离开本机之前就已落盘,
+因此跑到一半被打断,也不会留下「身份已发布、本地无私钥」的账号。emoji(SAS)验证在这层 crypto 上仍然
 做不到:没有任何已发布的 Node 绑定会说 `m.key.verification.*`。这背后的实测都记在
 `docs/specs/verify-device.md`。
 
