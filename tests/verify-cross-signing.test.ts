@@ -114,6 +114,22 @@ describe("readKeyQuery", () => {
     expect(signatureSummary(report.devices.find((entry) => entry.id === "PLAINDEV")!, report)).not.toContain("self_signing");
   });
 
+  // Not every server repeats the usage on the document — for the top-level
+  // master_keys / self_signing_keys maps the usage is decided by which map the
+  // document sits in. Reading it as an array unconditionally used to throw and
+  // take the whole report down.
+  it("reads a top-level identity document that carries no usage field", () => {
+    const report = readKeyQuery(USER, {
+      device_keys: { [USER]: { PICOURIER1: { keys: { "ed25519:PICOURIER1": fakeKey("d") }, signatures: {} } } },
+      master_keys: { [USER]: { user_id: USER, keys: { [`ed25519:${MSK}`]: MSK }, signatures: {} } },
+      self_signing_keys: { [USER]: { user_id: USER, keys: { [`ed25519:${SSK}`]: SSK }, signatures: {} } },
+      user_signing_keys: { [USER]: { user_id: USER, keys: { [`ed25519:${USK}`]: USK }, signatures: {} } },
+    });
+    expect(report.hasIdentity).toBe(true);
+    expect(report.crossSigning).toHaveLength(3);
+    expect(report.crossSigning.map((key) => (key.usage ?? []).join("+")).sort()).toEqual(["master", "self_signing", "user_signing"]);
+  });
+
   it("reports no identity for an account that published only devices", () => {
     const report = readKeyQuery(USER, {
       device_keys: { [USER]: { PICOURIER1: { keys: { "ed25519:PICOURIER1": fakeKey("d") }, signatures: {} } } },

@@ -731,7 +731,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
    */
   const TYPING_HEARTBEAT_MS = 7_000;
   const TYPING_HEARTBEAT_MAX_MS = 30 * 60_000;
-  const typingBeats = new Map<string, { transport: string; sinceMs: number }>();
+  // Each beat remembers which process armed it: a restart ends *that* process's
+  // turns, and clearing every room's indicator because one project restarted
+  // would be wrong for the rooms that are still working.
+  const typingBeats = new Map<string, { transport: string; sinceMs: number; rpc: PiRpc }>();
   let typingBeatTimer: ReturnType<typeof setInterval> | undefined;
 
   const stopTypingBeat = (chatId: string, announceStop = false): void => {
@@ -759,8 +762,8 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     }
   };
 
-  const startTypingBeat = (chatId: string, transport: string): void => {
-    typingBeats.set(chatId, { transport, sinceMs: Date.now() });
+  const startTypingBeat = (chatId: string, transport: string, rpc: PiRpc): void => {
+    typingBeats.set(chatId, { transport, sinceMs: Date.now(), rpc });
     if (typingBeatTimer === undefined) typingBeatTimer = setInterval(typingBeatTick, TYPING_HEARTBEAT_MS);
     // 心跳是附属信息,不该成为撑住事件循环的理由(CLI 退出等)。
     typingBeatTimer.unref?.();
@@ -1696,9 +1699,13 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       // 的降级链永久静默。键控 once(#354):同 rpc 只登记一次,子进程回来
       // 即 clear() 把重试标记与连败一并归零。
       restartHooks.once(rpc, "fallback-streak", () => fallbackStreak.clear(rpc));
-      // 会话重启 = 在途回合不会再有 turn_end:收摊全部 typing 心跳。
+      // 会话重启 = 在途回合不会再有 turn_end:收摊本进程各房的心跳,并真的把
+      // typing 关掉(announceStop)。只删表不发 `typing=false`,客户端就要一直
+      // 举着「正在输入…」到服务端 TTL 结束 —— 而重启后的会话可能根本不再说话。
       restartHooks.once(rpc, "typing-beat", () => {
-        for (const chatId of [...typingBeats.keys()]) stopTypingBeat(chatId);
+        for (const [chatId, beat] of [...typingBeats]) {
+          if (beat.rpc === rpc) stopTypingBeat(chatId, true);
+        }
       });
 
       // 票06(spec #299):工具流关闭的房间,回合期间以原生 typing 续期表活
@@ -1753,7 +1760,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           if (roomToolCallsMode(target.chatId) === "off") {
             sendTypingSafe(target.chatId, target.transport);
             lastTypingRenewalAt.set(target.chatId, Date.now());
-            startTypingBeat(target.chatId, target.transport);
+            startTypingBeat(target.chatId, target.transport, rpc);
           } else {
             lastTypingRenewalAt.delete(target.chatId);
             stopTypingBeat(target.chatId);

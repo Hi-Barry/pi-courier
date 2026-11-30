@@ -54,6 +54,8 @@ function makeFixtures(opts: { multiProject?: boolean; managementRoomAdoptionAllo
     newSession: vi.fn().mockResolvedValue({ cancelled: false }),
     requireClient: () => rpc,
     onEvent: vi.fn(),
+    // 重启钩子的登记缝:测试要能自己点火(restartHooks.once 经此登记)。
+    onRestarted: vi.fn().mockReturnValue(() => {}),
     // Small-command batch (issue #56 票5) — defaults overridden per test.
     getLastAssistantText: vi.fn().mockResolvedValue(null),
     cycleModel: vi.fn().mockResolvedValue(null),
@@ -406,6 +408,25 @@ describe("message-router multi-project routing", () => {
     router.handleEvent({ type: "turn_start" }, rpc);
     await new Promise((r) => setTimeout(r, 0));
     expect(sendTyping).toHaveBeenCalledWith("!dm:server", "matrix", true);
+  });
+
+  // The heartbeat is a promise that someone is still working. Dropping the
+  // timer without the matching typing=false leaves the client holding the
+  // indicator up until the server's own TTL expires — and after a restart the
+  // session may never speak again.
+  it("a restart sends typing=false for the room it was beating for", async () => {
+    const router = makeRouter();
+    await router.handleIncoming(makeMsg({ text: "hi" }));
+    router.handleEvent({ type: "turn_start" }, rpc);
+    await new Promise((r) => setTimeout(r, 0));
+    (sendTyping as ReturnType<typeof vi.fn>).mockClear();
+
+    // Fire every restart hook the router registered on this process.
+    for (const [handler] of (rpc.onRestarted as ReturnType<typeof vi.fn>).mock.calls) {
+      if (typeof handler === "function") (handler as () => void)();
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sendTyping).toHaveBeenCalledWith("!dm:server", "matrix", false);
   });
 
   it("a project-room prompt cannot misroute a DM reply (per-process bindings)", async () => {
