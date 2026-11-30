@@ -176,6 +176,12 @@ export function handleAdminCommand(auth: ChallengeAuth, input: AdminCommandInput
       if (mode === undefined) {
         return handled({ replies: [t("cmd.enable.usage")], notifications: [], effects: [] });
       }
+      // "all" makes the bridge answer every member of that room, so it is
+      // admin-only here too — the in-room `/enable <mode>` path already refuses
+      // it for trusted non-admins, and a DM was the way round that rule.
+      if (mode === "all" && !auth.isAdminUser(input.userId, input.transport)) {
+        return handled({ replies: [t("auth.enable.allAdminOnly")], notifications: [], effects: [] });
+      }
       auth.enableChannel(parts[1], mode);
       return handled({
         replies: [t("cmd.enable.ok", { chatId: parts[1], mode })],

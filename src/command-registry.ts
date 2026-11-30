@@ -90,6 +90,9 @@ export const COMMAND_REGISTRY: readonly CommandPolicy[] = [
   // 同样是全局显示/通知偏好(spec #364):它改变的是「谁被通知」,所以
   // 访客一样硬拦 —— 别人不能替房间打开对他的点名。
   { name: "/togglemention", guest: "blocked", stage: "adminCommands" },
+  // 同一开关的另一半:它把答案里点到的人真的 @ 出去(spec mention-handles.md)。
+  // 未登记的命令对访客是放行的,所以漏一行就等于给访客开了点名。
+  { name: "/toggletags", guest: "blocked", stage: "adminCommands" },
   // 已读回执同属这一族(spec:read-receipts.md):它说的是「谁的消息被读了」,
   // 同样轮不到访客来定。
   { name: "/togglereads", guest: "blocked", stage: "adminCommands" },

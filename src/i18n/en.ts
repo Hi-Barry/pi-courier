@@ -33,6 +33,7 @@ const en: Record<MessageKey, string> = {
   "recap.cc.prefix": "📋 {project} handoff card (project log)",
   // ── bridge admin command replies (admin-commands.ts; previously hardcoded
   //    English — the en strings keep the pre-i18n wording byte-identical) ──
+  "auth.enable.allAdminOnly": "❌ all mode is admin-only (a trusted user may set trusted-only, mentions or mentions-trusted)",
   "cmd.enable.usage": "Usage: /enable <chatId> <all|mentions|mentions-trusted|trusted-only>",
   "cmd.enable.ok": "✅ Channel {chatId} enabled (mode: {mode})",
   "cmd.enable.notify": "Channel {chatId} enabled ({mode})",

@@ -36,9 +36,9 @@ import {
   runtimeLayout,
 } from "../config.js";
 import { errorMessage } from "../errors.js";
+import { piAgentDir } from "../guard/spawn.js";
 import { t } from "../i18n/index.js";
 import { isCancelInput } from "../i18n/parse.js";
-import { piAgentDir } from "../guard/spawn.js";
 import { logger } from "../logger.js";
 import { normalizeLabelKey, projectLabelOf, validateProjectLabel } from "../project-labels.js";
 import { buildProjectWelcome, welcomeVersions } from "../project-welcome.js";

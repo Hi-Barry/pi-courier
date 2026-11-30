@@ -339,6 +339,11 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     roomOps,
     selfUserId: () => roomOps?.getBotUserId() ?? null
   });
+  // Who started the current turn (spec #364): `bindings` follows the latest
+  // prompter, which is right for routing a reply but wrong for naming the
+  // asker — a message that landed mid-turn used to move the tag to whoever
+  // interrupted. Recorded at `turn_start`, dropped when the answer is sent.
+  const turnAskers = new WeakMap<PiRpc, string>();
   const bindings = new WeakMap<PiRpc, RoomBinding>();
   const bindReplyTarget = (rpc: PiRpc, replyTarget: ReplyTarget, pinned: boolean): void => {
     bindings.set(rpc, { pinned, replyTarget });
@@ -1736,10 +1741,12 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       // 步骤的迟到写回。重启失效另由 onRestarted 订阅兜底。
       if (event.type === "agent_start") {
         toolCards.clear(rpc);
+        turnAskers.delete(rpc);
         return;
       }
 
       if (event.type === "turn_start") {
+        if (target?.userId && !turnAskers.has(rpc)) turnAskers.set(rpc, target.userId);
         if (target) {
           // 票06(spec #299):活卡与 typing 互补不同时开 —— 工具流开的房
           // 活卡表活(不加 typing,与 1.6.x 一致);关的房 typing 表活。
@@ -1892,7 +1899,9 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           // notification per person. Scanning the answer's own text (not the
           // footer) keeps the two features independent and keeps a disabled
           // bridge byte-identical to before.
-          const asker = !turn.pendingTools && store.get().mentionAsker ? target.userId : undefined;
+          const asker =
+            !turn.pendingTools && store.get().mentionAsker ? (turnAskers.get(rpc) ?? target.userId) : undefined;
+          if (!turn.pendingTools) turnAskers.delete(rpc);
           let mentionIds: string[] = asker ? [asker] : [];
           if (!turn.pendingTools && store.get().mentionHandles) {
             const answerText = typeof turn.fullText === "string" ? turn.fullText : "";
