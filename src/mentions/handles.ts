@@ -27,7 +27,15 @@ export const MAX_HANDLE_MENTIONS = 8;
  * The trailing class drops sentence punctuation: "ping @ada." must resolve
  * `ada`, not `ada.`.
  */
-const HANDLE_RE = /(?:^|[\s([<])@([a-z0-9._=+-]+(?::[a-z0-9.:-]+)?)(?=$|[\s)\].,;:!?"'`])/gi;
+const HANDLE_RE =
+  // A handle runs to the last character that can legally be in an MXID, and
+  // nothing more. The earlier form enumerated the characters a handle could be
+  // *followed* by, so a full-width bracket, a CJK full stop, a Markdown
+  // asterisk or a quote ended the match by failing it — `@ada:example.org。`
+  // backtracked the server away and matched `@ada`, truncating a handle that
+  // was written in full. Boundaries are now "not part of an MXID", which is
+  // the rule that was always meant.
+  /(?<![\p{L}\p{N}._%+-])@([\p{L}\p{N}._=+-]+(?::[\p{L}\p{N}.-]+(?::\p{N}+)?)?)(?![\p{L}\p{N}._/-])/gu;
 
 /** Code is not prose: `@Override`, `@0x1f`, `@keyframes` and every decorator
  *  live in code spans and fences, where no human is being addressed. */
@@ -46,7 +54,7 @@ export function extractHandles(text: string): string[] {
     // the period attached. Sentence punctuation is trimmed back; a handle that
     // genuinely ends in one of those is rare enough to trade against the far
     // more common case, and the worst outcome is nobody gets tagged.
-    const handle = match[1]!.replace(/[._=+-]+$/, "");
+    const handle = match[1]!.replace(/[:._=+-]+$/, "");
     if (!handle) continue;
     const key = handle.toLowerCase();
     if (seen.has(key)) continue;

@@ -38,7 +38,7 @@ Matrix 的读回执不是事件而是一条 EDU(`PUT /rooms/{roomId}/readreceipt
 
 - **落点在授权门之后、且只在它之后**:`authorization` 阶段的 `handle` 里
   `ctx.isAuthorized === true` 才发。这条判据就是「桥接下来真的要看这条」——
-  群聊里被 `mentions` / `mentions-trusted` / `trusted-only` 挡下的消息不发,
+  群聊里被 `mentions` / `trusted-only` 挡下的消息不发,
   因为那确实是「没读」;访客被命令面拦下的消息照发(消息本身被读了,拦的
   是那条命令)。
 - **顺序上先回执、再干活**:回执是一次独立 HTTP,排在 pi 的 prompt 之前发出,

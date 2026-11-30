@@ -26,6 +26,24 @@ describe("extractHandles", () => {
     expect(extractHandles("ping @ada. cc @bob:example.org! (see @cybertim)")).toEqual(["ada", "bob:example.org", "cybertim"]);
   });
 
+  // The old pattern enumerated which characters could *follow* a handle, so
+  // anything off that list — a full-width bracket, a CJK full stop, a Markdown
+  // asterisk — ended the match by failing it, and a fully qualified handle
+  // followed by one of them lost its server half.
+  it("reads handles through full-width, CJK and Markdown punctuation", () => {
+    expect(extractHandles("請 @ada:example.org 看一下")).toEqual(["ada:example.org"]);
+    expect(extractHandles("@ada。")).toEqual(["ada"]);
+    expect(extractHandles("（@ada:example.org）")).toEqual(["ada:example.org"]);
+    expect(extractHandles("「@ada」")).toEqual(["ada"]);
+    expect(extractHandles("**@ada** and *@bob:example.org*")).toEqual(["ada", "bob:example.org"]);
+    expect(extractHandles('quoted "@ada:example.org" here')).toEqual(["ada:example.org"]);
+  });
+
+  it("keeps a whole MXID, port and all, instead of truncating it", () => {
+    expect(extractHandles("ask @ada:example.org:8448 first")).toEqual(["ada:example.org:8448"]);
+    expect(extractHandles("@ada:example.org、@bob")).toEqual(["ada:example.org", "bob"]);
+  });
+
   it("ignores e-mail addresses, where the @ is not a handle", () => {
     expect(extractHandles("mail me at pico@example.org please")).toEqual([]);
   });

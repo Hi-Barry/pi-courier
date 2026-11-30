@@ -349,6 +349,38 @@ describe("handleAdminCommand (pure in/out)", () => {
     expect(auth.isChannelEnabled("!group:server")).toBe(true);
   });
 
+  // `all` makes the bridge answer every member of the room, so it is admin-only
+  // in a DM too — it used to be admin-only only on the in-room path, which made
+  // the DM the way round the rule for any trusted user.
+  it("/enable <room> all is admin-only in DMs as well", () => {
+    const { auth } = makeEngine();
+    const denied = handleAdminCommand(auth, {
+      text: "/enable !group:server all",
+      userId: "@carol:server",
+      transport: "matrix",
+    });
+    expect(denied.handled).toBe(true);
+    expect(denied.effects).toEqual([]);
+    expect(auth.isChannelEnabled("!group:server")).toBe(false);
+
+    const allowed = handleAdminCommand(auth, {
+      text: "/enable !group:server all",
+      userId: "@barry:server",
+      transport: "matrix",
+    });
+    expect(allowed.effects).toEqual([{ kind: "persistAuth" }]);
+    expect(auth.isChannelEnabled("!group:server")).toBe(true);
+
+    // The modes a trusted user may set stay reachable for them.
+    const other = handleAdminCommand(auth, {
+      text: "/enable !other:server mentions",
+      userId: "@carol:server",
+      transport: "matrix",
+    });
+    expect(other.effects).toEqual([{ kind: "persistAuth" }]);
+    expect(auth.isChannelEnabled("!other:server")).toBe(true);
+  });
+
   it("/toggletools returns the flipped value as an effect (caller owns the store)", () => {
     const { auth } = makeEngine();
     const hidden = handleAdminCommand(auth, {

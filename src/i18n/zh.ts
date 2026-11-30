@@ -37,6 +37,7 @@ const zh = {
   "recap.cc.prefix": "📋 {project} 交接卡(项目干活日志)",
   // ── 桥管理命令回复(admin-commands.ts,此前为硬编码英文的 i18n 缺口)──
   "cmd.enable.usage": "用法: /enable <chatId> <all|mentions|trusted-only>",
+  "auth.enable.allAdminOnly": "❌ all 模式仅管理员可用(受信用户可设 trusted-only 或 mentions)",
   "cmd.enable.ok": "✅ 频道 {chatId} 已启用(mode: {mode})",
   "cmd.enable.notify": "频道 {chatId} 已启用({mode})",
   "cmd.disable.usage": "用法: /disable <chatId>",

@@ -594,6 +594,61 @@ describe("message-router multi-project routing", () => {
     expect(chunks[1]!.mentionUserIds).toBeUndefined();
   });
 
+  // The tag belongs to whoever the answer is *for*. `bindings` follows the
+  // latest prompter because that is what routing a reply needs, so a message
+  // that landed mid-turn used to move the mention to the person who interrupted
+  // — the answer then thanked the wrong name in front of the whole room.
+  it("mentionAsker keeps the tag on who started the turn, not who interrupted", async () => {
+    const fx = makeFixtures({
+      multiProject: false,
+      mentionAsker: true,
+      channels: { "!group:server": { enabled: true, mode: "all" } }
+    });
+    const router = fx.makeRouter();
+    const inGroup = (overrides: Parameters<typeof makeMsg>[0] = {}) =>
+      makeMsg({ chatId: "!group:server", isGroupChat: true, ...overrides });
+
+    await router.handleIncoming(inGroup({ text: "what landed yesterday?" }));
+    router.handleEvent({ type: "agent_start" }, fx.rpc);
+    router.handleEvent({ type: "turn_start" }, fx.rpc);
+
+    // carol cuts in while the turn is still running.
+    await router.handleIncoming(inGroup({ userId: "@carol:server", username: "carol", text: "also: and today?" }));
+
+    router.handleEvent({ type: "turn_end", message: textMessage("the answer") }, fx.rpc);
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    const finalMessage = fx.replies.at(-1)!;
+    expect(finalMessage.text.startsWith("@barry:server\n")).toBe(true);
+    expect(finalMessage.mentionUserIds).toEqual(["@barry:server"]);
+  });
+
+  it("mentionAsker starts a fresh asker with each new agent run", async () => {
+    const fx = makeFixtures({
+      multiProject: false,
+      mentionAsker: true,
+      channels: { "!group:server": { enabled: true, mode: "all" } }
+    });
+    const router = fx.makeRouter();
+    const inGroup = (overrides: Parameters<typeof makeMsg>[0] = {}) =>
+      makeMsg({ chatId: "!group:server", isGroupChat: true, ...overrides });
+
+    await router.handleIncoming(inGroup({ userId: "@carol:server", username: "carol", text: "first" }));
+    router.handleEvent({ type: "agent_start" }, fx.rpc);
+    router.handleEvent({ type: "turn_start" }, fx.rpc);
+    router.handleEvent({ type: "turn_end", message: textMessage("answer one") }, fx.rpc);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fx.replies.at(-1)!.mentionUserIds).toEqual(["@carol:server"]);
+
+    await router.handleIncoming(inGroup({ text: "second" }));
+    router.handleEvent({ type: "agent_start" }, fx.rpc);
+    router.handleEvent({ type: "turn_start" }, fx.rpc);
+    router.handleEvent({ type: "turn_end", message: textMessage("answer two") }, fx.rpc);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fx.replies.at(-1)!.mentionUserIds).toEqual(["@barry:server"]);
+  });
+
   // Hand-written handles in the answer join the same first-chunk line
   // (docs/specs/mention-handles.md): asker first, then everyone the room
   // recognises, in one event with one notification list.

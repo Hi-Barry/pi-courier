@@ -51,6 +51,7 @@ describe("guest policy blocklist (issue #120)", () => {
         "/togglefooter",
         "/togglereads",
         "/togglemention",
+        "/toggletags",
         "/toggletools",
         "/trusted",
         "/update",

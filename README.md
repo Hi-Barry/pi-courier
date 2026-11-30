@@ -523,7 +523,6 @@ The mode decides what an enabled room picks up — and what it answers, always i
 | --- | --- |
 | `all` | every member's message (only the admin may enable this) |
 | `mentions` | only messages that mention the bot, from any member |
-| `mentions-trusted` | only messages that mention the bot **and** come from a trusted user — the intersection of `mentions` and `trusted-only`: strangers pinging the bot in a shared channel get nothing, your own people still have to ask explicitly |
 | `trusted-only` | every message from trusted users, no mention needed |
 
 Mention detection accepts the written form (`@bot`, `@bot:server`) **and** the client's structured `m.mentions` pill (MSC3089) — clicking the bot's name in Element/FluffyChat triggers even when the message body only carries the display name — and the mention itself is stripped from the text before pi sees it.

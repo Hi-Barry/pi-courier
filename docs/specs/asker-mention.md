@@ -82,7 +82,7 @@
   没有额外意义(与 `/togglefooter` 同理)。
 - 不做 thread 回复(`m.relates_to` in_reply_to)与 pill 富文本(matrix.to 锚点):
   点名要的是通知,不是排版。Element/FluffyChat 对正文里的 MXID 自己渲染点名牌。
-- 不改入站点名判定(spec #363 的 `m.mentions` 读侧)、不改 `/mentions-trusted`
+- 不改入站点名判定
   模式、不改活卡聚合与状态脚注的取数口径。
 - 非 Matrix 传输今天没有 `m.mentions` 这个概念,也就拿不到 `userId` 之外的
   点名语义:没有身份就没有点名,`sendReply` 的选项到 transport 为止被忽略。

@@ -34,6 +34,7 @@ const en: Record<MessageKey, string> = {
   // ── bridge admin command replies (admin-commands.ts; previously hardcoded
   //    English — the en strings keep the pre-i18n wording byte-identical) ──
   "cmd.enable.usage": "Usage: /enable <chatId> <all|mentions|trusted-only>",
+  "auth.enable.allAdminOnly": "❌ all mode is admin-only (a trusted user may set trusted-only or mentions)",
   "cmd.enable.ok": "✅ Channel {chatId} enabled (mode: {mode})",
   "cmd.enable.notify": "Channel {chatId} enabled ({mode})",
   "cmd.disable.usage": "Usage: /disable <chatId>",
