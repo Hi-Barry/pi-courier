@@ -40,7 +40,15 @@ async function load(env: Record<string, string>): Promise<FakePi> {
   return pi;
 }
 
-describe("the guard as loaded by pi", () => {
+// The path guard is declared POSIX-only: its rules are POSIX path rules (the
+// read-only set is /usr, /etc, /bin; the walk follows POSIX symlinks; the child
+// gets a POSIX-looking $HOME), and /pmctl guard refuses to arm one on Windows.
+// So these cases have no Windows meaning and are skipped there rather than
+// weakened here into saying something false about Windows.
+const posix = process.platform !== "win32";
+const describePosix = describe.skipIf(!posix);
+
+describePosix("the guard as loaded by pi", () => {
   it("refuses a read outside the root, with a reason that names the way back", async () => {
     const pi = await load({
       PI_COURIER_JAIL_ROOT: root,

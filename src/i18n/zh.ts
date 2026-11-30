@@ -676,6 +676,7 @@ const zh = {
   "pmctl.bind.containsBridge": "❌ 拒绝把 {path} 设为 jail:它包含了桥自身({bridge}),那样被隔离的会话就能改桥、改配置、拿密钥。",
   "pmctl.unbind.usage": "用法: /pmctl unbind <#别名|房间ID|项目名>(目录与其中文件不动)",
   "pmctl.unbind.done": "✅ 已释放 {name} —— 自己的进程已停,该房回到默认进程\n• 目录保持原样: {workdir}",
+  "pmctl.guard.win32": "❌ Windows 上没有可用的路径护栏。它的规则是 POSIX 路径规则(/usr、/etc、符号链接、$HOME),在这套文件系统上并不成立,此处开启只会报出并不存在的保护。需要在 Windows 上守护房间,请改用 Linux(含 WSL)运行桥接器。",
   "pmctl.guard.usage": "用法: /pmctl guard <#别名|房间ID|项目名> <on|off>",
   "pmctl.guard.on": "🔒 {name} 已 jail 在 {workdir}\n• 从下一条消息起,伸出该目录的工具调用会被拒绝(AGENTS.md:{instructions});拒绝来自路径护栏,不是因为工作目录在那里",
   "pmctl.guard.off": "🔓 {name} 已解除 jail(仍在 {workdir} 保留自己的进程)",

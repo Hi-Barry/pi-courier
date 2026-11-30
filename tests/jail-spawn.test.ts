@@ -19,6 +19,14 @@ import { guardExtensionPath, jailEnvironment, jailHomeDir, piAgentDir } from "..
 import type { RpcEventListener } from "@earendil-works/pi-coding-agent";
 import type { PiRpc, PiRpcOptions } from "../src/rpc/pi-rpc";
 
+// The path guard is declared POSIX-only: its rules are POSIX path rules (the
+// read-only set is /usr, /etc, /bin; the walk follows POSIX symlinks; the child
+// gets a POSIX-looking $HOME), and /pmctl guard refuses to arm one on Windows.
+// So these cases have no Windows meaning and are skipped there rather than
+// weakened here into saying something false about Windows.
+const posix = process.platform !== "win32";
+const describePosix = describe.skipIf(!posix);
+
 const LAYOUT = {
   stateDir: "/state",
   configDir: "/config",
@@ -70,7 +78,7 @@ afterEach(() => {
   while (roots.length > 0) rmSync(roots.pop()!, { recursive: true, force: true });
 });
 
-describe("guarding a room at spawn", () => {
+describePosix("guarding a room at spawn", () => {
   it("loads the guard, refuses project resources, and rewrites home", async () => {
     const root = realRoot("room");
     const { pm, spawned } = makePM({ "!jail:s": { workdir: root, guard: true } });
@@ -134,7 +142,7 @@ describe("guarding a room at spawn", () => {
   });
 });
 
-describe("guard extension path", () => {
+describePosix("guard extension path", () => {
   it("resolves to a file the loader can read", () => {
     const p = guardExtensionPath();
     expect(existsSync(p)).toBe(true);
@@ -152,7 +160,7 @@ describe("guard extension path", () => {
   });
 });
 
-describe("the environment of a guarded instance", () => {
+describePosix("the environment of a guarded instance", () => {
   const home = "/state/jails/abc/home";
 
   it("blanks the bridge's own secrets instead of inheriting them", () => {

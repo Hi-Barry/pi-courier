@@ -233,6 +233,13 @@ export class ProjectManager {
     // than run with the fence silently gone. The router already turns a throw
     // from here into a reply in that room.
     if (entry.guard) {
+      if (process.platform === "win32") {
+        // Declared POSIX-only, so a guarded binding that arrives here (armed on
+        // Linux, config copied over) must not start unconstrained on a platform
+        // where none of the rules describe the filesystem.
+        logger.withLabel(label).error("⛔ the path guard is POSIX-only; refusing to start a guarded room on win32");
+        throw new Error(t("pmctl.guard.win32"));
+      }
       const problem = guardRootProblem(entry.workdir);
       if (problem) {
         const why = SPAWN_GUARD_PROBLEMS[problem];

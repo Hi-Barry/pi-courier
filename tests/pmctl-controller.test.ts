@@ -582,6 +582,20 @@ describe("PmctlController", () => {
       platform,
     });
 
+  // The path guard is declared POSIX-only, so arming it on Windows is refused
+  // rather than silently reporting protection the platform cannot give. Off has
+  // to keep working: a binding made on Linux is cleaned up where it is found.
+  it("guard on is refused on win32, guard off is not", async () => {
+    const jail = mkdtempSync(join(tmpDir, "jail-"));
+    pm.registerProject("!room:server", resolve(jail), "proj");
+    controller = withPlatform("win32");
+    await handle("/pmctl guard !room:server on");
+    expect(pm.setProjectGuard).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("Windows");
+    await handle("/pmctl guard !room:server off");
+    expect(pm.setProjectGuard).toHaveBeenCalledWith("!room:server", false);
+  });
+
   it("new on win32: DOS reserved workdir refused before any side effect", async () => {
     controller = withPlatform("win32");
     await handle("/pmctl new myapp con");

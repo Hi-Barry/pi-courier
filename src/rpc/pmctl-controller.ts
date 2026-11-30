@@ -681,6 +681,16 @@ export class PmctlController {
       await reply(t("pmctl.guard.usage"));
       return;
     }
+    // The guard is declared POSIX-only. Its rules are POSIX path rules — the
+    // read-only set is /usr, /etc, /bin; the walk follows POSIX symlinks; the
+    // child is given a POSIX-looking $HOME — and on Windows those do not
+    // describe the filesystem pi runs on, so arming it there would report
+    // protection that is not there. Off always works, including to clean up a
+    // binding made on another machine.
+    if (state === "on" && (this.opts.platform ?? process.platform) === "win32") {
+      await reply(t("pmctl.guard.win32"));
+      return;
+    }
     // Same address space as bind: Element copies a `#alias:server`, and a room
     // can only be jailed by naming it the way the client names it.
     const resolved = await this.resolveTargetRoom(target, roomOps, reply);

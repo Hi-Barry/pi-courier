@@ -23,6 +23,14 @@ import {
   type JailPolicy
 } from "../src/jail/rules.js";
 
+// The path guard is declared POSIX-only: its rules are POSIX path rules (the
+// read-only set is /usr, /etc, /bin; the walk follows POSIX symlinks; the child
+// gets a POSIX-looking $HOME), and /pmctl guard refuses to arm one on Windows.
+// So these cases have no Windows meaning and are skipped there rather than
+// weakened here into saying something false about Windows.
+const posix = process.platform !== "win32";
+const describePosix = describe.skipIf(!posix);
+
 let tmp: string;
 let outside: string;
 let policy: JailPolicy;
@@ -47,7 +55,7 @@ afterEach(() => {
   rmSync(tmp, { recursive: true, force: true });
 });
 
-describe("classifyResolved", () => {
+describePosix("classifyResolved", () => {
   it("allows the jail root and everything below it", () => {
     expect(classifyResolved(join(policy.root, "src/index.ts"), policy).allowed).toBe(true);
     expect(classifyResolved(policy.root, policy).allowed).toBe(true);
@@ -87,7 +95,7 @@ describe("classifyResolved", () => {
   });
 });
 
-describe("isWritable", () => {
+describePosix("isWritable", () => {
   it("writes only where the jail lives", () => {
     expect(isWritable(join(policy.root, "a"), policy)).toBe(true);
     expect(isWritable(join(policy.home, "a"), policy)).toBe(true);
@@ -96,7 +104,7 @@ describe("isWritable", () => {
   });
 });
 
-describe("resolveCandidate", () => {
+describePosix("resolveCandidate", () => {
   it("expands ~ against the jail home, never the real home", () => {
     expect(resolveCandidate("~/.ssh/id_ed25519", policy, policy.root)).toBe(join(policy.home, ".ssh/id_ed25519"));
     expect(resolveCandidate("$HOME/.gitconfig", policy, policy.root)).toBe(join(policy.home, ".gitconfig"));
@@ -124,7 +132,7 @@ describe("resolveCandidate", () => {
   });
 });
 
-describe("pathsInCommand", () => {
+describePosix("pathsInCommand", () => {
   it("catches the shapes that carry a path", () => {
     expect(pathsInCommand("cat /etc/passwd")).toContain("/etc/passwd");
     expect(pathsInCommand("cat '~/.ssh/id_rsa'")).toContain("~/.ssh/id_rsa");
@@ -141,7 +149,7 @@ describe("pathsInCommand", () => {
   });
 });
 
-describe("decideToolCall", () => {
+describePosix("decideToolCall", () => {
   const read = (path: string) => decideToolCall("read", { path }, policy, policy.root, false);
 
   it("refuses a read outside the jail and allows one inside", () => {
@@ -174,7 +182,7 @@ describe("decideToolCall", () => {
   });
 });
 
-describe("jailHomeFor", () => {
+describePosix("jailHomeFor", () => {
   it("is stable per room and never inside the jail root", () => {
     const a = jailHomeFor("/state", "!abc:server");
     expect(a).toBe(jailHomeFor("/state", "!abc:server"));
@@ -183,7 +191,7 @@ describe("jailHomeFor", () => {
   });
 });
 
-describe("the escapes found in review of PR #365", () => {
+describePosix("the escapes found in review of PR #365", () => {
   /** The production allow list names the resources pi loads, never the agent
    *  directory that also holds auth.json, sessions/ and extensions/. */
   function productionPolicy(): JailPolicy {

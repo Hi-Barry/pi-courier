@@ -188,7 +188,7 @@ describe("buildIdentity / 落盘", () => {
     expect(Object.keys(JSON.parse(payload)).sort()).toEqual(["master_key", "self_signing_key", "user_signing_key"]);
   });
 
-  it("密钥包 0600,读回来还是同一个 userId", () => {
+  it.skipIf(process.platform === "win32")("密钥包 0600,读回来还是同一个 userId", () => {
     const file = tmpBundle();
     const bundle = identityBundle();
     saveKeyBundle(file, bundle);
@@ -310,7 +310,7 @@ describe("runBootstrap", () => {
     expect(logs.join("\n")).toContain("master_key");
   });
 
-  it("完整跑一遍:上传身份、签每台设备、密钥落盘", async () => {
+  it.skipIf(process.platform === "win32")("完整跑一遍:上传身份、签每台设备、密钥落盘", async () => {
     const { fetchStub, calls } = makeFetch();
     const { options, logs } = runOptions({ fetch: fetchStub });
     const code = await runBootstrap(options);

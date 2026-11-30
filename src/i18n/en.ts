@@ -710,6 +710,7 @@ const en: Record<MessageKey, string> = {
   "pmctl.bind.containsBridge": "❌ Refusing to jail {path}: it contains the bridge itself ({bridge}), which would let a jailed session edit the bridge, its config and its keys.",
   "pmctl.unbind.usage": "Usage: /pmctl unbind <#alias|room ID|project name> (the directory and its files are left alone)",
   "pmctl.unbind.done": "✅ Released {name} — its own process is stopped, the room is back on the default instance\n• directory left untouched: {workdir}",
+  "pmctl.guard.win32": "❌ No path guard is available on Windows. Its rules are POSIX path rules — /usr, /etc, symlinks, $HOME — and they do not describe this filesystem, so arming one here would report protection that is not there. Run the bridge under Linux (WSL counts) for a guarded room.",
   "pmctl.guard.usage": "Usage: /pmctl guard <#alias|room ID|project name> <on|off>",
   "pmctl.guard.on": "🔒 {name} is jailed in {workdir}\n• from the next message on, tool calls reaching outside that directory are refused (AGENTS.md: {instructions}); the guard lives in the instance, not in the working directory",
   "pmctl.guard.off": "🔓 {name} is no longer jailed (it keeps its own instance in {workdir})",
