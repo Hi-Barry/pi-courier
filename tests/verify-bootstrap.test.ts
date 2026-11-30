@@ -70,7 +70,7 @@ interface Call {
  * 假服务端:记录每次调用,按 url 尾巴决定回什么。`uiaa` 让写请求先要一次
  * user-interactive auth,`rejectSignatures` 让签名上传被拒。
  */
-function makeFetch(scenario: { uiaa?: boolean; signatureStatus?: number; deviceIds?: string[]; withIdentity?: boolean; signingStatusByMethod?: Record<string, number>; signDevicesWith?: string } = {}) {
+function makeFetch(scenario: { uiaa?: boolean; signatureStatus?: number; deviceIds?: string[]; withIdentity?: boolean; signingStatusByMethod?: Record<string, number>; signDevicesWith?: string; queryStatus?: number; bodylessSigning?: boolean; uiaaFlows?: string[][] } = {}) {
   const calls: Call[] = [];
   const fetchStub = (async (url: string, init?: RequestInit) => {
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
@@ -79,6 +79,9 @@ function makeFetch(scenario: { uiaa?: boolean; signatureStatus?: number; deviceI
       ({ ok: status >= 200 && status < 300, status, json: async () => payload }) as unknown as Response;
 
     if (String(url).endsWith("/account/whoami")) return respond(200, { user_id: USER });
+    if (String(url).endsWith("/keys/query") && scenario.queryStatus) {
+      return respond(scenario.queryStatus, { errcode: "M_UNKNOWN", error: "key storage is offline" });
+    }
     if (String(url).endsWith("/keys/query")) {
       const body2 = keyQueryBody(scenario.deviceIds ?? ["PICOURIERDEVAAAAAA"], scenario.withIdentity) as { device_keys: Record<string, Record<string, Record<string, unknown>>> };
       if (scenario.signDevicesWith) {
@@ -92,7 +95,13 @@ function makeFetch(scenario: { uiaa?: boolean; signatureStatus?: number; deviceI
     if (String(url).endsWith("/keys/device_signing/upload")) {
       const forced = scenario.signingStatusByMethod?.[(init?.method ?? "GET").toUpperCase()];
       if (forced && forced >= 300) {
+        // 裸 405(没有 body)是真实服务端的一种,而它正好是让 PUT 这条路走不通
+        // 的那种:判「换动词」的文案因此不能是唯一的依据。
+        if (scenario.bodylessSigning) return respond(forced, undefined);
         return respond(forced, { errcode: "M_UNRECOGNIZED", error: "Unrecognized request" });
+      }
+      if (scenario.uiaaFlows && !body?.auth) {
+        return respond(401, { errcode: "M_UNAUTHORIZED", session: "session-1", flows: scenario.uiaaFlows.map((stages) => ({ stages })) });
       }
       if (scenario.uiaa && !body?.auth) {
         return respond(401, { errcode: "M_UNAUTHORIZED", session: "session-1", flows: [{ stages: ["m.login.password"] }] });
@@ -254,6 +263,27 @@ describe("uploadIdentity", () => {
     expect(calls.map((call) => call.method)).toEqual(["POST", "PUT"]);
   });
 
+  // A server that answers 405 with no body at all still means "not this verb".
+  // The old check matched the human-readable error text, and that text is what
+  // this client invents for a bodiless response, so PUT was never reached.
+  it("裸 405(没有 body)也要换到 PUT", async () => {
+    const { fetchStub, calls } = makeFetch({ signingStatusByMethod: { POST: 405 }, bodylessSigning: true });
+    const outcome = await uploadIdentity({ fetch: fetchStub, homeserver: HS, accessToken: TOKEN, bundle: identityBundle() });
+    expect(outcome.ok).toBe(true);
+    expect(calls.map((call) => call.method)).toEqual(["POST", "PUT"]);
+  });
+
+  // UIA offers *flows*, and a stage taken from the wrong flow is a stage the
+  // server will refuse. With email first and password second, the password flow
+  // is the one this command can complete.
+  it("多条 UIA 流程时挑含 m.login.password 的那一条", async () => {
+    const { fetchStub, calls } = makeFetch({ uiaaFlows: [["m.login.email.identity"], ["m.login.password"]] });
+    const outcome = await uploadIdentity({ fetch: fetchStub, homeserver: HS, accessToken: TOKEN, bundle: identityBundle(), password: "hunter2" });
+    expect(outcome.ok).toBe(true);
+    const auth = calls[1]?.body?.auth as { type?: string } | undefined;
+    expect(auth?.type).toBe("m.login.password");
+  });
+
   it("两个动词都不认时把最后一次失败交回去,不再乱试", async () => {
     const { fetchStub, calls } = makeFetch({ signingStatusByMethod: { POST: 405, PUT: 404 } });
     const outcome = await uploadIdentity({ fetch: fetchStub, homeserver: HS, accessToken: TOKEN, bundle: identityBundle() });
@@ -296,6 +326,39 @@ describe("设备签名", () => {
     expect(Object.keys(devices)).toEqual(["PICOURIERDEVAAAAAA"]);
     // 请求体写成数组服务端不报错,只是什么都不回 —— 形状必须钉住。
     expect(calls[calls.length - 1].body).toEqual({ device_keys: { [USER]: [] } });
+  });
+});
+
+describe("device lookup failures", () => {
+  // A 5xx on /keys/query used to read as "this account has no devices": the
+  // signing step then did nothing and exited 1 with no word about the server.
+  it("设备清单读不到要说读不到,不是「没有设备」", async () => {
+    const { fetchStub } = makeFetch({ queryStatus: 503 });
+    const bundlePath = tmpBundle();
+    const { runBootstrap: rb } = await import("../src/verify/bootstrap-runner.js");
+    // 先造一个密钥包,让 --sign 走到查设备这一步
+    const ok = makeFetch();
+    expect(await rb({ ...runOptions({ fetch: ok.fetchStub }).options, bundlePath })).toBe(0);
+
+    const logs: string[] = [];
+    const warns: string[] = [];
+    const code = await runSignDevices({ fetch: fetchStub, homeserver: HS, accessToken: TOKEN, bundlePath, deviceIds: [], log: (l) => logs.push(l), warn: (l) => warns.push(l) });
+    expect(code).toBe(1);
+    expect(warns.join("\n")).toContain("503");
+    expect(warns.join("\n")).not.toContain("no device to sign");
+  });
+
+  it("账号一台设备都没有时把「什么都没做」说出来", async () => {
+    const bundlePath = tmpBundle();
+    const ok = makeFetch();
+    const { runBootstrap: rb } = await import("../src/verify/bootstrap-runner.js");
+    expect(await rb({ ...runOptions({ fetch: ok.fetchStub }).options, bundlePath })).toBe(0);
+
+    const empty = makeFetch({ deviceIds: [] });
+    const warns: string[] = [];
+    const code = await runSignDevices({ fetch: empty.fetchStub, homeserver: HS, accessToken: TOKEN, bundlePath, deviceIds: [], warn: (l) => warns.push(l) });
+    expect(code).toBe(1);
+    expect(warns.join("\n")).toContain("no device to sign");
   });
 });
 

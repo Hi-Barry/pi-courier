@@ -158,6 +158,10 @@ export interface UploadOutcome {
   /** 真正被接受的那个动词(试到第二个才成也要报出来)。 */
   method?: string;
   error?: string;
+  /** 服务端回裸 405/404(没有 body)时,`error` 是本机生成的通用句,判「换动词」
+   *  不能靠它 —— 机读的 errcode 与「到底有没有 body」另存两份。 */
+  errcode?: string;
+  hasBody?: boolean;
 }
 
 /**
@@ -168,10 +172,22 @@ export interface UploadOutcome {
  */
 export const DEVICE_SIGNING_METHODS = ["POST", "PUT"] as const;
 
+/**
+ * 挑一条能走的 UIA 流程。
+ *
+ * 早先是把所有 flow 的 stages 摊平取第一个 —— 服务端给
+ * `[[m.login.password]]` 与 `[[m.login.email.identity, m.login.password]]`
+ * 时,摊平后挑中的可能是另一条流程里的类型,带上去服务端不认。这里整条挑:
+ * 含 `m.login.password` 的那条优先,否则第一条非空的;报给用户的也是这一条
+ * 的阶段,因为那才是本命令真能补上的东西。
+ */
 function parseUiaa(body: unknown): { session: string; stages: string[] } | null {
   const value = body as { session?: string; flows?: { stages?: string[] }[] } | null;
   if (!value || typeof value.session !== "string" || !Array.isArray(value.flows)) return null;
-  return { session: value.session, stages: value.flows.flatMap((flow) => flow.stages ?? []) };
+  const flows = value.flows.map((flow) => (Array.isArray(flow?.stages) ? flow.stages : [])).filter((stages) => stages.length > 0);
+  if (flows.length === 0) return null;
+  const chosen = flows.find((stages) => stages.includes("m.login.password")) ?? flows[0]!;
+  return { session: value.session, stages: chosen };
 }
 
 /**
@@ -190,8 +206,16 @@ async function uiaaRequest(deps: {
   const first = await deps.fetch(deps.url, { method: deps.method, headers, body: JSON.stringify(deps.payload) });
   if (first.ok) return { ok: true, uiaaTypes: [], status: first.status };
   const body = (await first.json().catch(() => null)) as Record<string, unknown> | null;
+  const failure = {
+    ok: false as const,
+    uiaaTypes: [],
+    status: first.status,
+    error: errorOf(body, first.status),
+    errcode: typeof body?.errcode === "string" ? body.errcode : undefined,
+    hasBody: body != null,
+  };
   const prompt = parseUiaa(body);
-  if (!prompt) return { ok: false, uiaaTypes: [], status: first.status, error: errorOf(body, first.status) };
+  if (!prompt) return failure;
   if (!deps.password) return { ok: false, uiaaTypes: prompt.stages, status: first.status };
 
   const type = prompt.stages.includes("m.login.password") ? "m.login.password" : prompt.stages[0];
@@ -205,7 +229,14 @@ async function uiaaRequest(deps: {
   });
   if (retry.ok) return { ok: true, uiaaTypes: prompt.stages, status: retry.status };
   const again = (await retry.json().catch(() => null)) as Record<string, unknown> | null;
-  return { ok: false, uiaaTypes: prompt.stages, status: retry.status, error: errorOf(again, retry.status) };
+  return {
+    ok: false,
+    uiaaTypes: prompt.stages,
+    status: retry.status,
+    error: errorOf(again, retry.status),
+    errcode: typeof again?.errcode === "string" ? again.errcode : undefined,
+    hasBody: again != null,
+  };
 }
 
 function errorOf(body: Record<string, unknown> | null, status: number): string {
@@ -243,6 +274,10 @@ export async function uploadIdentity(deps: {
 /** 服务端说「这条路/这个动词不存在」—— 405 与 404 都见过。 */
 export function looksUnrecognized(outcome: UploadOutcome): boolean {
   if (outcome.status !== 404 && outcome.status !== 405) return false;
+  // 机读的 errcode 优先;裸 404/405(连 body 都没有)也只能按字面读:405 的意思
+  // 就是「这个动词不行」。老代码只拿文案匹配,而裸响应的文案是本机编的,于是
+  // PUT 这条路永远走不到 —— 正是这条规则要救的那个服务端。
+  if (outcome.errcode === "M_UNRECOGNIZED" || outcome.hasBody === false) return true;
   const text = outcome.error ?? "";
   return /unrecognized|unrecognised|M_UNRECOGNIZED|no such (path|route)/i.test(text) || text === "";
 }
@@ -301,6 +336,11 @@ export async function fetchOwnDevices(deps: {
     // 服务端不报错,只是什么都不回 —— 那条坑实测踩过。
     body: JSON.stringify({ device_keys: { [deps.userId]: [] } }),
   });
-  const body = (await response.json().catch(() => null)) as { device_keys?: Record<string, Record<string, Record<string, unknown>>> } | null;
+  const body = (await response.json().catch(() => null)) as { device_keys?: Record<string, Record<string, Record<string, unknown>>>; error?: string; errcode?: string } | null;
+  // 不查状态码的话,一条 5xx 就长成「这账号一台设备都没有」:签名那一步安静地
+  // 什么都不做,而读报告的那条命令说「没有设备要签」。失败要说失败。
+  if (!response.ok) {
+    throw new Error(t("verify.devices.queryFailed", { status: String(response.status), error: String(body?.error ?? t("verify.httpError", { status: String(response.status) })) }));
+  }
   return (body?.device_keys?.[deps.userId] ?? {}) as Record<string, Record<string, unknown>>;
 }
