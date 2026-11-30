@@ -8,7 +8,7 @@
  * byte-for-byte what it was before the feature existed.
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigStore } from "../src/config";
@@ -53,13 +53,27 @@ function makePM(projects: Record<string, { workdir: string; guard?: boolean }>) 
   return { pm, spawned };
 }
 
+/** A guard root the spawn will accept: it re-validates the directory, so an
+ *  invented path is refused the same way a moved or deleted one is. */
+const roots: string[] = [];
+function realRoot(name: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), `pi-guard-${name}-`)));
+  roots.push(dir);
+  return dir;
+}
+
 beforeEach(() => {
   setRuntimeLayoutForTests(LAYOUT);
 });
 
+afterEach(() => {
+  while (roots.length > 0) rmSync(roots.pop()!, { recursive: true, force: true });
+});
+
 describe("guarding a room at spawn", () => {
   it("loads the guard, refuses project resources, and rewrites home", async () => {
-    const { pm, spawned } = makePM({ "!jail:s": { workdir: "/srv/jail/room", guard: true } });
+    const root = realRoot("room");
+    const { pm, spawned } = makePM({ "!jail:s": { workdir: root, guard: true } });
     await pm.getRpcForRoom("!jail:s");
     const opts = spawned[0]!.opts;
     const args = opts.args ?? [];
@@ -69,7 +83,7 @@ describe("guarding a room at spawn", () => {
     // extension it wrote in its own workdir would otherwise load at the next
     // spawn, outside the guard.
     expect(args).toContain("--no-approve");
-    expect(opts.cwd).toBe("/srv/jail/room");
+    expect(opts.cwd).toBe(root);
     expect(opts.jail?.home.startsWith("/state/jails/")).toBe(true);
     expect(opts.jail?.home.endsWith("/home")).toBe(true);
     expect(opts.jail?.agentDir).toBe("/home/you/.pi/agent");
@@ -81,7 +95,7 @@ describe("guarding a room at spawn", () => {
       mkdirSync(join(agent, "prompts"), { recursive: true });
       writeFileSync(join(agent, "AGENTS.md"), "# global rules");
       writeFileSync(join(agent, "auth.json"), "{}");
-      const withAgent = makePM({ "!jail:s": { workdir: "/srv/jail/room", guard: true } });
+      const withAgent = makePM({ "!jail:s": { workdir: realRoot("agent"), guard: true } });
       process.env.PI_CODING_AGENT_DIR = agent;
       try {
         await withAgent.pm.getRpcForRoom("!jail:s");
@@ -109,8 +123,8 @@ describe("guarding a room at spawn", () => {
 
   it("gives each jailed room its own home", async () => {
     const { pm, spawned } = makePM({
-      "!a:s": { workdir: "/srv/a", guard: true },
-      "!b:s": { workdir: "/srv/b", guard: true }
+      "!a:s": { workdir: realRoot("a"), guard: true },
+      "!b:s": { workdir: realRoot("b"), guard: true }
     });
     await pm.getRpcForRoom("!a:s");
     await pm.getRpcForRoom("!b:s");

@@ -12,10 +12,10 @@
 import * as crypto from "node:crypto";
 import * as path from "node:path";
 import type { RpcClient, RpcEventListener } from "@earendil-works/pi-coding-agent";
-import { type ConfigStore, effectiveWorkdir, projectFallbackChain } from "../config.js";
+import { attachmentsDirectory, type ConfigStore, effectiveWorkdir, projectFallbackChain } from "../config.js";
 import { errorMessage } from "../errors.js";
 import { t } from "../i18n/index.js";
-import { guardExtensionPath, jailSpawnOptions } from "../jail/spawn.js";
+import { guardExtensionPath, guardRootProblem, jailSpawnOptions } from "../jail/spawn.js";
 import { logger } from "../logger.js";
 import { projectLabelOf } from "../project-labels.js";
 import type { ProjectConfig } from "../types.js";
@@ -87,6 +87,17 @@ export function projectSessionDirFor(
   }
   return path.join(entry.workdir, deriveSessionDirName(roomId));
 }
+
+/** Why a saved guard root stopped being usable, in the operator's words. */
+const SPAWN_GUARD_PROBLEMS: Record<string, string> = {
+  missing: "it does not exist",
+  notDirectory: "it is not a directory",
+  symlink: "it is a symlink, so the guard cannot say which directory it owns",
+  tooBroad: "it is too broad to confine anything",
+  credentials: "it covers a credential directory",
+  bridge: "it contains the bridge itself",
+  state: "it covers the bridge's own config, state or credentials"
+};
 
 export class ProjectManager {
   private defaultRpc: PiRpc;
@@ -216,7 +227,22 @@ export class ProjectManager {
     //                   session that can author `.pi/extensions/evil.ts` in the
     //                   directory it controls gets it executed at the next spawn
     //   jail env        $HOME, the agent-directory exception, and the roots
-    const jail = entry.guard ? jailSpawnOptions(entry.workdir, roomId) : undefined;
+    // Re-validate the guard here, not only when it was configured. A binding can
+    // rot — config edited by hand, directory moved, workdir symlinked elsewhere —
+    // and a room whose entry still says `guard: true` must fail loudly rather
+    // than run with the fence silently gone. The router already turns a throw
+    // from here into a reply in that room.
+    if (entry.guard) {
+      const problem = guardRootProblem(entry.workdir);
+      if (problem) {
+        const why = SPAWN_GUARD_PROBLEMS[problem];
+        logger.withLabel(label).error(`⛔ guard root unusable (${problem}): ${entry.workdir} — refusing to start unguarded`);
+        throw new Error(t("pmctl.guard.rootGone", { path: entry.workdir, why }));
+      }
+    }
+    const jail = entry.guard
+      ? jailSpawnOptions(entry.workdir, roomId, [this.attachmentReadRoot()].filter((x): x is string => x !== undefined))
+      : undefined;
     const rpc = this.newRpc({
       ...this.baseOptions,
       cwd: entry.workdir,
@@ -243,6 +269,18 @@ export class ProjectManager {
     await rpc.start();
     await this.applyPresets(roomId, rpc);
     return rpc;
+  }
+
+  /** The bridge's attachment directory, which a guarded session must still be
+   *  able to read: an image sent to the room is the thing the session is being
+   *  asked about, and refusing it would make attachments silently unusable in
+   *  guarded rooms. Read-only, added through the guard's allow list. */
+  private attachmentReadRoot(): string | undefined {
+    try {
+      return attachmentsDirectory(this.store.get());
+    } catch {
+      return undefined;
+    }
   }
 
   /** 项目房覆盖的降级链(issue #121,已归一):undefined = 未配置,用全局链。 */

@@ -126,8 +126,65 @@ export interface JailSpawnOptions {
   agentDir: string;
 }
 
-/** Everything the spawn needs to confine one room, given its bound directory. */
-export function jailSpawnOptions(_workdir: string, roomId: string): JailSpawnOptions {
+/** Why a directory cannot be a guard root, or null when it can.
+ *
+ * The command surface (`/pmctl bind`, `/pmctl guard`) checks this before saving,
+ * and the spawn checks it again. The second check is the load-bearing one: a
+ * binding can rot under the bridge — a config edited by hand, a directory moved,
+ * a checkout symlinked onto something else — and a room whose entry still says
+ * `guard: true` must then fail loudly rather than run with the fence quietly
+ * gone. Codes, not messages, so the caller can localise. */
+export function guardRootProblem(workdir: string): "missing" | "notDirectory" | "symlink" | "tooBroad" | "credentials" | "bridge" | "state" | null {
+  const home = runtimeHomedir();
+  const layout = runtimeLayout();
+  if (!path.isAbsolute(workdir)) return "missing";
+  let real: string;
+  try {
+    real = fs.realpathSync(workdir);
+  } catch {
+    return "missing";
+  }
+  if (!fs.statSync(real).isDirectory()) return "notDirectory";
+  // A symlinked root is refused outright: the guard decides with the root it was
+  // handed, so a root that is a link is a directory whose identity two callers
+  // disagree about — and two rooms can then share one real directory while each
+  // command surface sees its own spelling.
+  if (real !== path.resolve(workdir)) return "symlink";
+  if (real === path.parse(real).root || real === path.resolve(home)) return "tooBroad";
+  for (const sensitive of [path.join(home, ".ssh"), path.join(home, ".pi")]) {
+    if (overlaps(real, sensitive)) return "credentials";
+  }
+  for (const own of [layout.configDir, layout.stateDir, layout.dataDir, piAgentDir()]) {
+    if (overlaps(real, own)) return "state";
+  }
+  return null;
+}
+
+/** True when either path contains the other (they are equal too). */
+export function overlaps(a: string, b: string): boolean {
+  return insidePath(a, b) || insidePath(b, a);
+}
+
+function insidePath(child: string, root: string): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(child));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+/** Everything the spawn needs to confine one room, given its bound directory.
+ *  `extraAllow` is read-only: the bridge's own attachment directory belongs
+ *  there, since a picture the room sent has to stay readable by the session
+ *  that is being asked about it. */
+export function jailSpawnOptions(workdir: string, roomId: string, extraAllow: string[] = []): JailSpawnOptions {
   const agentDir = piAgentDir();
-  return { home: jailHomeDir(roomId), allow: guardReadOnlyPaths(agentDir), agentDir };
+  const home = jailHomeDir(roomId);
+  // The home is bridge-owned and has to sit outside the directory the session
+  // can write. Inside it, `~/.ssh/config` and `~/.gitconfig` are files the
+  // confined party authors, and every rule that resolves `~` judges a home the
+  // session controls. Reaching here means the state root was configured inside a
+  // bound directory, so say which two are in each other's way.
+  if (insidePath(home, path.resolve(workdir))) {
+    throw new Error(`guard home ${home} would live inside the guarded directory ${path.resolve(workdir)}`);
+  }
+  const allow = [...guardReadOnlyPaths(agentDir), ...extraAllow.filter((entry) => entry !== "" && fs.existsSync(entry))];
+  return { home, allow: [...new Set(allow)], agentDir };
 }

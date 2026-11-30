@@ -13,7 +13,7 @@
  */
 
 import * as fs from "node:fs";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ChallengeAuth } from "../auth/challenge-auth.js";
@@ -33,10 +33,12 @@ import {
   effectiveWorkdir,
   projectAvatarPath,
   projectFallbackChain,
+  runtimeLayout,
 } from "../config.js";
 import { errorMessage } from "../errors.js";
 import { t } from "../i18n/index.js";
 import { isCancelInput } from "../i18n/parse.js";
+import { piAgentDir } from "../jail/spawn.js";
 import { logger } from "../logger.js";
 import { normalizeLabelKey, projectLabelOf, validateProjectLabel } from "../project-labels.js";
 import { buildProjectWelcome, welcomeVersions } from "../project-welcome.js";
@@ -623,11 +625,20 @@ export class PmctlController {
       this.opts.projectManager.registerProject(roomId, workdir, label);
     }
     const nowGuarded = this.opts.projectManager.listProjects().find(([id]) => id === roomId)?.[1]?.guard;
+    // Say what the room actually got. In single-project mode an unguarded
+    // binding changes a working directory and nothing else — no process of its
+    // own — and promising one here is how an operator ends up believing a room
+    // is confined when it is only relocated.
+    const guardText = nowGuarded
+      ? t("pmctl.bind.guardOn")
+      : this.opts.projectManager.isMultiProject
+        ? t("pmctl.bind.guardOff")
+        : t("pmctl.bind.sharedInstance");
     await reply(
       t(existing ? "pmctl.bind.moved" : "pmctl.bind.done", {
         roomId,
         workdir,
-        guard: nowGuarded ? t("pmctl.bind.guardOn") : t("pmctl.bind.guardOff")
+        guard: guardText
       })
     );
   }
@@ -648,6 +659,14 @@ export class PmctlController {
       return;
     }
     const [roomId, entry] = found;
+    // A guard is a promise about where a session may reach. Unbinding deletes the
+    // binding the promise is written on, so it must be a second, deliberate
+    // step: one mistyped room address should not be able to take the fence away
+    // from a session that is running right now.
+    if (entry.guard) {
+      await reply(t("pmctl.unbind.guarded", { name: projectLabelOf(entry), room: roomId }));
+      return;
+    }
     await this.opts.projectManager.removeProject(roomId);
     await reply(t("pmctl.unbind.done", { name: projectLabelOf(entry), workdir: entry.workdir }));
   }
@@ -683,6 +702,11 @@ export class PmctlController {
         .find(([id, p]) => id !== roomId && p.guard && sameWorkdir(p.workdir, entry.workdir));
       if (clash) {
         await reply(t("pmctl.bind.guarded", { name: projectLabelOf(clash[1]), workdir: entry.workdir }));
+        return;
+      }
+      const nested = this.nestedGuardProblem(roomId, entry.workdir);
+      if (nested) {
+        await reply(nested);
         return;
       }
     }
@@ -747,7 +771,37 @@ export class PmctlController {
     // edit the bridge, its config and its access token. The opposite direction —
     // a jail inside the bridge's tree — is fine and is where jails usually live.
     if (inside(bridgeRoot, workdir)) return t("pmctl.bind.containsBridge", { path: workdir, bridge: bridgeRoot });
+    // The bridge's own config, state and credential directories, and pi's agent
+    // directory: a guard rooted there is enforced from inside the area it
+    // confines, and the session can rewrite the rules it is judged by.
+    const layout = runtimeLayout();
+    for (const own of [layout.configDir, layout.stateDir, layout.dataDir, piAgentDir()]) {
+      if (inside(workdir, own) || inside(own, workdir)) {
+        return t("pmctl.bind.bridgeState", { path: workdir });
+      }
+    }
     if (!existsSync(workdir)) return t("pmctl.bind.missing", { path: workdir });
+    // A root that is a link is a directory two callers disagree about: the guard
+    // decides with the path it was handed, the kernel walks somewhere else, and
+    // two rooms can share one real directory behind two different spellings.
+    const real = realpathSync(workdir);
+    if (real !== path.resolve(workdir)) {
+      return t("pmctl.bind.symlink", { path: workdir, real });
+    }
+    return null;
+  }
+
+  /** One guarded directory, one room — including the nesting the exact-equality
+   *  check cannot see. `/srv/jail` guarded and `/srv/jail/room` guarded is one
+   *  area with two fences: the outer session writes the inner one's root, its
+   *  AGENTS.md, anything. */
+  private nestedGuardProblem(roomId: string, workdir: string): string | null {
+    for (const [id, entry] of this.opts.projectManager.listProjects()) {
+      if (id === roomId || !entry.guard) continue;
+      if (inside(workdir, entry.workdir) || inside(entry.workdir, workdir)) {
+        return t("pmctl.bind.nested", { workdir, name: projectLabelOf(entry) });
+      }
+    }
     return null;
   }
 
@@ -768,6 +822,28 @@ export class PmctlController {
       return;
     }
     const [roomId, entry] = found;
+    // A guarded binding carries a promise about its directory, so moving it is
+    // the place the rules have to be re-checked: `bind` refusing /srv and `mv`
+    // accepting it a minute later is a rule with a door in it.
+    if (entry.guard) {
+      const problem = this.jailPathProblem(resolvedWorkdir);
+      if (problem) {
+        await reply(problem);
+        return;
+      }
+      const clash = this.opts.projectManager
+        .listProjects()
+        .find(([id, p]) => id !== roomId && p.guard && sameWorkdir(p.workdir, resolvedWorkdir));
+      if (clash) {
+        await reply(t("pmctl.bind.guarded", { name: projectLabelOf(clash[1]), workdir: resolvedWorkdir }));
+        return;
+      }
+      const nested = this.nestedGuardProblem(roomId, resolvedWorkdir);
+      if (nested) {
+        await reply(nested);
+        return;
+      }
+    }
     // win32-only: hostability + duplicate check against OTHER projects (the
     // project's own current workdir is not a clash) — issue #190.
     const pathError = this.win32WorkdirError(resolvedWorkdir, roomId);
