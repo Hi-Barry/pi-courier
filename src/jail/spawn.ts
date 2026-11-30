@@ -47,14 +47,77 @@ export function piAgentDir(): string {
 }
 
 /**
- * Read-only exceptions besides the agent directory: user-level resource roots
- * that live outside it. `~/.agents` (where skills are kept on hosts that use it)
- * is the one this project meets in practice; a session that cannot read skills
- * is a worse agent, and reading them is not what the jail is for.
+ * What a guarded session may read outside its own directory.
+ *
+ * The resources pi loads on the user's behalf: skills, prompts, the shared
+ * AGENTS.md, and the user-level resource root where some hosts keep skills.
+ * That is the list, and it is deliberately not the agent directory.
+ *
+ * The agent directory also holds `auth.json` (provider keys), `mcp-auth.json`,
+ * `sessions/` (the transcripts of every other room and project) and
+ * `extensions/` (code the host pi executes). pi itself reads those through its
+ * own filesystem access, which a tool-call guard neither can nor should mediate
+ * — but a *tool* being handed the whole directory is a credential read and an
+ * extension install, which is exactly what the read-only promise was for.
  */
-function extraResourceRoots(): string[] {
+export function guardReadOnlyPaths(agentDir: string): string[] {
   const home = runtimeHomedir();
-  return [path.join(home, ".agents")].filter((dir) => fs.existsSync(dir));
+  const wanted = [
+    path.join(agentDir, "skills"),
+    path.join(agentDir, "prompts"),
+    path.join(agentDir, "AGENTS.md"),
+    path.join(home, ".agents")
+  ];
+  return wanted.filter((entry) => fs.existsSync(entry));
+}
+
+/** Environment keys a jailed child keeps from the bridge.
+ *
+ * An allow list, not a deny list: the bridge's process environment is where its
+ * Matrix access token would be if it were passed by environment instead of in
+ * the config file, and "everything except what pi needs to start" is the only
+ * rule that stays correct when a new secret is added upstream. Provider keys are
+ * not here on purpose — pi reads them from `PI_CODING_AGENT_DIR/auth.json`, not
+ * from the environment, so a jailed session has no reason to see them. */
+export const JAIL_ENV_KEYS = [
+  "PATH",
+  "HOME",
+  "TERM",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TMPDIR",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "NO_PROXY",
+  "http_proxy",
+  "https_proxy",
+  "no_proxy"
+];
+
+/**
+ * The environment for one guarded spawn.
+ *
+ * pi's `RpcClient` composes `{ ...process.env, ...options.env }`, so the bridge
+ * cannot withhold a key by leaving it out — the child would inherit it from the
+ * bridge either way. Every key the bridge holds that is not on the allow list is
+ * therefore passed as the empty string, which is how "not present" is spelled
+ * through a merge that cannot express absence.
+ */
+export function jailEnvironment(env: NodeJS.ProcessEnv, jail: JailSpawnOptions): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of Object.keys(env)) out[key] = "";
+  for (const key of JAIL_ENV_KEYS) {
+    const value = env[key];
+    if (value !== undefined) out[key] = value;
+  }
+  out.HOME = jail.home;
+  out.PI_CODING_AGENT_DIR = jail.agentDir;
+  return out;
 }
 
 export interface JailSpawnOptions {
@@ -66,6 +129,5 @@ export interface JailSpawnOptions {
 /** Everything the spawn needs to confine one room, given its bound directory. */
 export function jailSpawnOptions(_workdir: string, roomId: string): JailSpawnOptions {
   const agentDir = piAgentDir();
-  const allow = [agentDir, ...extraResourceRoots().filter((dir) => dir !== agentDir)];
-  return { home: jailHomeDir(roomId), allow, agentDir };
+  return { home: jailHomeDir(roomId), allow: guardReadOnlyPaths(agentDir), agentDir };
 }

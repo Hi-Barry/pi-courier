@@ -34,6 +34,47 @@ export interface JailPolicy {
   /** Read-only system paths tools fall apart without (name resolution,
    *  certificates, /dev/null). Writes there are refused. */
   system: string[];
+  /** Shell variables whose value the guard knows, so `$PI_CODING_AGENT_DIR/…`
+   *  is judged against the directory it names instead of being waved through as
+   *  an unexpanded word. Optional so a test policy can leave it out. */
+  vars?: Record<string, string>;
+}
+
+/**
+ * Spellings pi resolves but a naive string check does not.
+ *
+ * `@` is pi's own convention for a path argument (`resolveToCwd(..., {
+ * stripAtPrefix: true })` in every built-in file tool), and a `file://` URL is
+ * turned into an absolute path before use. A guard that judges `@/home/x` as a
+ * relative name inside the root while pi writes it to `/home/x` is not stricter
+ * than pi — it is exactly as leaky as ignoring the rule.
+ */
+function stripSpelling(text: string): string {
+  let out = text.replace(/[\u200b-\u200f\ufeff]/g, "").trim();
+  const url = /^file:\/\/(\/[^\s]*)$/i.exec(out);
+  if (url) return url[1]!;
+  // `@` is dropped because pi resolves it itself, and `file://` because a local
+  // URL is just a path with a prefix on it. `~` is NOT dropped: resolveCandidate
+  // expands it against the real home, and stripping it here would turn
+  // `~/.ssh/id_rsa` into `<jail>/.ssh/id_rsa` and hand out a false allow.
+  if (out.startsWith("@") && out.length > 1) return out.slice(1);
+  return out;
+}
+
+/**
+ * Does this spelling name a read-only system entry directly?
+ *
+ * The guard walks paths before judging them, which is the right way to catch a
+ * symlinked `..`, and the same walk turns a distribution symlink
+ * (`/etc/resolv.conf` to `/run/systemd/...`) into a refusal. This is the narrow
+ * exception: the caller named an entry from the shipped read-only set itself, so
+ * the file it reaches is the file the set already allows.
+ */
+function readsSystemEntry(spelling: string, policy: JailPolicy, cwd: string): boolean {
+  const text = stripSpelling(spelling);
+  if (text === "" || text.startsWith("~")) return false;
+  const lexical = path.isAbsolute(text) ? path.normalize(text) : path.resolve(cwd, text);
+  return policy.system.some((entry) => under(lexical, entry));
 }
 
 export type Verdict = { allowed: true } | { allowed: false; path: string; reason: string };
@@ -97,7 +138,7 @@ export function jailHomeFor(stateDir: string, roomId: string): string {
  * remaining components cannot.
  */
 export function resolveCandidate(raw: string, policy: JailPolicy, cwd: string): string {
-  let text = raw.trim();
+  let text = stripSpelling(raw);
   // The braced spelling of $HOME is matched as text, never interpolated, which is
   // exactly what the lint rule about template curly braces warns about.
   // biome-ignore lint/suspicious/noTemplateCurlyInString: a shell variable is matched literally here
@@ -107,35 +148,95 @@ export function resolveCandidate(raw: string, policy: JailPolicy, cwd: string): 
   }
   if (text.startsWith("~/")) {
     text = path.join(policy.home, text.slice(2));
+  } else if (text.startsWith("~") && text !== "~") {
+    // `~barry/x` is another user's home, not this home plus a directory called
+    // barry. Expanding it is what makes the judgement name the real file. A user
+    // this host does not have must not fall through to a path *inside* the root:
+    // resolving `~barry/x` relative to the working directory would hand out
+    // `<root>/~barry/x` as if the expansion had been harmless, so the miss is
+    // parked outside the root and refused.
+    const expanded = expandUserHome(text, policy);
+    if (!expanded) return path.resolve(path.dirname(policy.home), "unknown-user-home", text);
+    text = expanded;
+  } else if (text.startsWith("$") && !text.startsWith("$HOME") && !text.startsWith(bracedHome)) {
+    text = expandKnownVar(text, policy) ?? text;
   } else if (text.startsWith("$HOME/") || text.startsWith(bracedHome)) {
     // The variable form is what a shell command carries literally; expanding it
     // against the JAIL home is what makes `cat ~/.ssh/id_ed25519` a miss instead
     // of a handover.
     text = path.join(policy.home, text.slice(text.startsWith("$HOME/") ? 6 : bracedHome.length));
   } else if (!path.isAbsolute(text)) {
-    text = path.resolve(cwd, text);
+    // Glued together, never resolved: `path.resolve(cwd, "link/../x")` and
+    // `path.join` both cancel the `..` before any symlink is consulted, which is
+    // the exact miss the walk below exists to prevent. The walk applies `..` to
+    // each directory it has actually reached.
+    const base = path.resolve(cwd);
+    text = text.startsWith(path.sep) ? base + text : `${base}${path.sep}${text}`;
   } else {
     text = path.resolve(text);
   }
   return realish(text);
 }
 
-/** `realpath` on the longest existing prefix, keeping the rest joined on. */
-function realish(absolute: string): string {
-  let current = absolute;
-  const tail: string[] = [];
-  for (let guard = 0; guard < 64; guard += 1) {
-    try {
-      const real = fs.realpathSync(current);
-      return tail.length === 0 ? real : path.join(real, ...tail.reverse());
-    } catch {
-      const parent = path.dirname(current);
-      if (parent === current) return absolute;
-      tail.push(path.basename(current));
-      current = parent;
-    }
+/** `~user` against the homes this host actually has. */
+function expandUserHome(text: string, policy: JailPolicy): string | undefined {
+  const m = /^~([^/]+)(\/.*)?$/.exec(text);
+  if (!m) return undefined;
+  const user = m[1]!;
+  const rest = m[2] ?? "";
+  const home = process.env.HOME ?? process.env.USERPROFILE;
+  if (home && path.basename(path.resolve(home)) === user) return home + rest;
+  const roots = (policy.vars?.USER_HOME_ROOTS ?? "/home:/Users").split(path.delimiter);
+  if (user === "root" && fs.existsSync("/root")) return "/root" + rest;
+  for (const base of roots) {
+    const candidate = path.join(base, user);
+    if (fs.existsSync(candidate)) return candidate + rest;
   }
-  return absolute;
+  return undefined;
+}
+
+/** `$PI_CODING_AGENT_DIR/auth.json` against the directory the variable names. */
+function expandKnownVar(text: string, policy: JailPolicy): string | undefined {
+  const m = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?(\/.*)?$/.exec(text);
+  if (!m) return undefined;
+  const value = policy.vars?.[m[1]!];
+  if (!value) return undefined;
+  return value + (m[2] ?? "");
+}
+
+/**
+ * Resolve a path the way the kernel walks one: follow each component's symlink,
+ * and only then apply `..`.
+ *
+ * Collapsing `..` lexically first is the classic miss — with `root/usr` a symlink
+ * to `/usr`, `usr/../etc/hostname` *looks* like `root/etc/hostname` while the
+ * kernel reads `/etc/hostname`. The previous implementation used `path.resolve`
+ * plus a realpath of the longest existing prefix, which does exactly that. Walking
+ * component by component costs a stat per component and cannot be argued out of
+ * the truth.
+ */
+function realish(absolute: string): string {
+  const root = path.parse(absolute).root || path.sep;
+  let current = root;
+  for (const component of absolute.slice(root.length).split(path.sep)) {
+    if (component === "" || component === ".") continue;
+    if (component === "..") {
+      const real = readReal(current);
+      current = path.dirname(real ?? current);
+      continue;
+    }
+    const next = path.join(current, component);
+    current = readReal(next) ?? next;
+  }
+  return path.resolve(current);
+}
+
+function readReal(target: string): string | undefined {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return undefined;
+  }
 }
 
 /** Where a resolved path stands relative to the jail. */
@@ -177,21 +278,160 @@ export function pathsInCommand(command: string): string[] {
   for (const raw of tokenize(command)) {
     const token = raw.replace(/^["']+|["']+$/g, "");
     if (!token) continue;
-    // URLs, e-mail, and scp-style remotes name a host, not a local path.
-    if (/^[a-z][a-z0-9+.-]*:\/\//i.test(token) || /^[A-Za-z0-9._-]+:[^\s/]*$/.test(token)) continue;
-    if (
-      token.startsWith("/") ||
-      token === "~" ||
-      token.startsWith("~/") ||
-      token.startsWith("$HOME") ||
-      token === ".." ||
-      token.startsWith("../") ||
-      token.includes("/../")
-    ) {
-      out.push(token);
-    }
+    // A `file://` URL names a local file (pi resolves it as one), so it stays a
+    // candidate; only remote schemes and scp-style remotes name a host.
+    if (/^(https?|ssh|git|ftp|s3|gs|npm|github):\/\//i.test(token)) continue;
+    if (/^[A-Za-z0-9._-]+:[^\s/]*$/.test(token) && !token.startsWith("file:")) continue;
+    if (isPathShaped(token)) out.push(token);
   }
   return out;
+}
+
+/** Absolute, `@`/`file://` spelled, home- or variable-rooted, or traversing. */
+export function isPathShaped(token: string): boolean {
+  return (
+    token.startsWith("/") ||
+    token.startsWith("@/") ||
+    token.startsWith("file://") ||
+    token === "~" ||
+    token.startsWith("~/") ||
+    /^~[^/]+[/$]/.test(token) ||
+    token.startsWith("$") ||
+    token === ".." ||
+    token.startsWith("../") ||
+    token.includes("/../") ||
+    /^[A-Za-z]:[\\/]/.test(token) ||
+    token.startsWith("\\\\")
+  );
+}
+
+/**
+ * Where a shell command wants to write.
+ *
+ * A command is not one path decision: `echo key >> ~/.pi/agent/x` reads nothing
+ * and writes the one file that must stay closed. Judging bash as a reader was the
+ * mistake — it let `rm -rf <agentDir>/extensions` through a rule whose whole
+ * purpose was that a jailed session cannot install code the host pi loads.
+ *
+ * Redirects are write targets whatever the command is. For write-shaped commands
+ * the operands are write targets too; `cp`/`mv`/`ln`/`install`/`rsync` also name a
+ * source, so only their last operand is held to the writable rule, while
+ * `rm`/`touch`/`mkdir`/`chmod`/`tee`/`sed -i` have every operand held.
+ */
+export function writeTargetsInCommand(command: string): string[] {
+  const out: string[] = [];
+  const tokens = tokenizeRaw(command);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    // `> f`, `>> f`, `2> f`, `&> f`, `>| f` — the target is the next token, or
+    // stuck to the operator (`>f`).
+    const redirect = /^\d?&?>>?\|?(.*)$/.exec(token);
+    if (redirect) {
+      const stuck = redirect[1]?.replace(/^["']+|["']+$/g, "");
+      if (stuck) out.push(stuck);
+      else {
+        const next = tokens[i + 1]?.replace(/^["']+|["']+$/g, "");
+        if (next) out.push(next);
+      }
+      continue;
+    }
+    const dd = /^of=(.+)$/.exec(token);
+    if (dd?.[1]) out.push(dd[1].replace(/^["']+|["']+$/g, ""));
+  }
+  const verb = commandName(tokens);
+  if (!verb || verb === "dd") return [...new Set(out)];
+  const operands = operandPaths(tokens);
+  if (verb === "rm" || verb === "rmdir" || verb === "mkdir" || verb === "touch" || verb === "truncate" || verb === "chmod" || verb === "chown" || verb === "chgrp" || verb === "tee") {
+    out.push(...operands);
+    return [...new Set(out)];
+  }
+  if (verb === "sed") {
+    // Only `sed -i` writes; `sed 's/a/b/' file` is a read.
+    if (tokens.some((t) => /^-[a-z]*i/.test(t))) out.push(...operands);
+    return [...new Set(out)];
+  }
+  if (verb === "cp" || verb === "mv" || verb === "install" || verb === "ln" || verb === "rsync") {
+    const last = operands.at(-1);
+    if (last) out.push(last);
+    return [...new Set(out)];
+  }
+  return [...new Set(out)];
+}
+
+/** The command word of a simple command (env assignments and `sudo` skipped).
+ *  Pipelines are judged on their first word; every segment's redirects are still
+ *  collected above, which is where most shell writes actually land. */
+function commandName(tokens: string[]): string | undefined {
+  for (const token of tokens) {
+    if (/^\d?&?>>?\|?/.test(token)) continue;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
+    if (token === "sudo" || token === "env" || token === "time" || token === "command" || token === "npx") continue;
+    if (token.startsWith("-")) continue;
+    return path.basename(token);
+  }
+  return undefined;
+}
+
+/** Operands that look like paths, skipping flags and assignments. */
+function operandPaths(tokens: string[]): string[] {
+  const out: string[] = [];
+  for (const token of tokens) {
+    if (token.startsWith("-")) continue;
+    if (/^\d?&?>>?\|?/.test(token)) continue;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
+    const clean = token.replace(/^["']+|["']+$/g, "");
+    if (isPathShaped(clean)) out.push(clean);
+  }
+  return out;
+}
+
+/** Like `tokenize`, but keeps redirect operators as their own tokens. */
+function tokenizeRaw(command: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  const flush = () => {
+    if (current) tokens.push(current);
+    current = "";
+  };
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ">" || ch === "<") {
+      flush();
+      let op = ch;
+      while (i + 1 < command.length && "=><|&".includes(command[i + 1]!)) {
+        op += command[i + 1];
+        i += 1;
+      }
+      tokens.push(op);
+      continue;
+    }
+    // `=` stays inside a token: `dd of=/a/b` and `FOO=bar` are one word to the
+    // shell for our purposes, and splitting them would hide the write target.
+    if (/\s/.test(ch) || ";|&()`".includes(ch) || ch === "|") {
+      flush();
+      continue;
+    }
+    current += ch;
+  }
+  flush();
+  return tokens;
+}
+
+/** Brace expansion, the one shell feature that hides a whole path set: `cat
+ * {/home/barry,/etc}/passwd` is two reads and no token scan sees either. The
+ * guard refuses the command rather than pretend it checked nothing. */
+export function braceExpanded(command: string): boolean {
+  return /\{[^{}\s]*,[^{}\s]*\}/.test(command);
 }
 
 /** Split on whitespace and shell operators, honouring single/double quotes. */
@@ -259,30 +499,84 @@ export function decideToolCall(
   const checked: string[] = [];
   const candidates: string[] = [];
   const keys = PATH_KEYS[toolName];
+  /** Resolved paths this call intends to modify. */
+  const writes = new Set<string>();
   if (keys && input) {
     for (const key of keys) {
       const value = input[key];
       if (typeof value === "string" && value.trim() !== "") candidates.push(value);
     }
-  } else if (toolName === "bash" && input && typeof input.command === "string") {
-    candidates.push(...pathsInCommand(input.command));
-  } else if (input) {
-    // Unknown tool: scan every string value that looks like a path.
-    for (const value of Object.values(input)) {
-      if (typeof value === "string" && /^(~|\$HOME|\.\.|\/)/.test(value.trim())) candidates.push(value);
+    for (const key of WRITING_PATH_KEYS[toolName] ?? []) {
+      const value = input[key];
+      if (typeof value === "string" && value.trim() !== "") writes.add(resolveCandidate(value, policy, cwd));
     }
+  } else if (toolName === "bash" && input && typeof input.command === "string") {
+    const command = input.command;
+    if (braceExpanded(command)) {
+      return {
+        block: { reason: "brace expansion hides the paths a command touches; spell each path out" },
+        checked
+      };
+    }
+    candidates.push(...pathsInCommand(command));
+    for (const target of writeTargetsInCommand(command)) writes.add(resolveCandidate(target, policy, cwd));
+  } else if (input) {
+    // Unknown tool (MCP, extension): every string at any depth, because a tool
+    // that takes `{paths:["/etc/passwd"]}` or `{opts:{file:"/etc/passwd"}}` is
+    // not invisible just because its argument tree is nested. Nothing is known
+    // about such a tool, so any path it carries is judged as a write.
+    for (const value of stringsIn(input)) {
+      if (isPathShaped(value.trim())) candidates.push(value);
+    }
+    writing = true;
   }
 
+  // `~` names the home this process was given. The bridge rewrites HOME to the
+  // jail home, so the two agree in a guarded session; judging the real HOME as
+  // well is what keeps the rule honest if that rewrite ever stops happening,
+  // when `~/.ssh` would otherwise pass as a file inside the jail home.
+  const homeSpelling = (candidate: string): string | undefined => {
+    const home = policy.vars?.HOME;
+    if (!home || !/^~(?![A-Za-z0-9._-])([\\/]|$)/.test(candidate)) return undefined;
+    return home + candidate.slice(1);
+  };
+
   for (const candidate of candidates) {
-    const resolved = resolveCandidate(candidate, policy, cwd);
-    checked.push(resolved);
-    const verdict = classifyResolved(resolved, policy);
-    if (!verdict.allowed) {
-      return { block: { reason: `${candidate} is ${verdict.reason} (${resolved})` }, checked };
-    }
-    if (writing && !isWritable(resolved, policy)) {
-      return { block: { reason: `${resolved} is read-only inside the jail` }, checked };
+    const spellings = [candidate, homeSpelling(candidate)].filter((x): x is string => x !== undefined);
+    for (const spelling of spellings) {
+      const resolved = resolveCandidate(spelling, policy, cwd);
+      checked.push(resolved);
+      const verdict = classifyResolved(resolved, policy);
+      if (!verdict.allowed) {
+        // A read-only system entry that is a symlink is read through the spelling
+        // the caller used: `/etc/resolv.conf` is `/run/systemd/resolve/...` on a
+        // systemd-resolved host, and refusing that would cost every tool its
+        // name resolution while protecting nothing. Only reads of an entry named
+        // literally are excused, never a write and never a traversal through it.
+        if (readsSystemEntry(spelling, policy, cwd) && !writing && !writes.has(resolved)) continue;
+        return { block: { reason: `${candidate} is ${verdict.reason} (${resolved})` }, checked };
+      }
+      if ((writing || writes.has(resolved)) && !isWritable(resolved, policy)) {
+        return { block: { reason: `${resolved} is read-only inside the jail` }, checked };
+      }
     }
   }
   return { checked };
+}
+
+/** Tool keys that name the file a call changes, not merely opens. */
+const WRITING_PATH_KEYS: Record<string, string[]> = {
+  write: ["path"],
+  edit: ["path", "file_path"]
+};
+
+/** Every string in a nested argument tree, to a sane depth. */
+function stringsIn(value: unknown, depth = 0): string[] {
+  if (depth > 6) return [];
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap((entry) => stringsIn(entry, depth + 1));
+  if (value && typeof value === "object") {
+    return Object.values(value as Record<string, unknown>).flatMap((entry) => stringsIn(entry, depth + 1));
+  }
+  return [];
 }

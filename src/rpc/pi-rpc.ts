@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 import type { CompactionResult, RpcClient, RpcEventListener } from "@earendil-works/pi-coding-agent";
 import { BASH_TIMEOUT_MINUTES_DEFAULT, loadConfig } from "../config.js";
 import { errorMessage } from "../errors.js";
+import { jailEnvironment } from "../jail/spawn.js";
 import { logger } from "../logger.js";
 import {
   type ProxyConfigInput,
@@ -428,16 +429,17 @@ export class PiRpc {
 
     // Jail environment, computed once per spawn because the roots must not move
     // underneath a running session. The jail home is 0700 and bridge-owned; the
-    // agent directory is passed as a read-only exception (the guard refuses
-    // writes to it) because pi cannot start without its own settings, skills and
-    // credentials.
+    // read-only exceptions are the resources pi loads (skills, prompts,
+    // AGENTS.md), never the agent directory itself — that holds the provider
+    // keys, the other rooms' sessions and the extensions the host executes.
+    // Everything the bridge has in its environment that pi does not need to
+    // start is blanked here, so a jailed `env` cannot read the deployment.
     const jailEnv = this.options.jail
       ? {
-          HOME: this.options.jail.home,
+          ...jailEnvironment(process.env, this.options.jail),
           PI_COURIER_JAIL_HOME: this.options.jail.home,
           PI_COURIER_JAIL_ROOT: this.options.cwd ?? process.cwd(),
-          PI_COURIER_JAIL_ALLOW: this.options.jail.allow.join(path.delimiter),
-          PI_CODING_AGENT_DIR: this.options.jail.agentDir
+          PI_COURIER_JAIL_ALLOW: this.options.jail.allow.join(path.delimiter)
         }
       : undefined;
     if (this.options.jail) {

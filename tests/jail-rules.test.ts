@@ -11,12 +11,15 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
+  braceExpanded,
   classifyResolved,
   decideToolCall,
   isWritable,
   jailHomeFor,
   pathsInCommand,
   resolveCandidate,
+  SYSTEM_READ_PATHS,
+  writeTargetsInCommand,
   type JailPolicy
 } from "../src/jail/rules.js";
 
@@ -35,7 +38,8 @@ beforeEach(() => {
     root: realpathSync(join(tmp, "jail")),
     home: realpathSync(join(tmp, "home")),
     allow: [realpathSync(join(tmp, "agent"))],
-    system: ["/etc/resolv.conf", "/usr"]
+    // The production read-only set, exactly as the guard ships it.
+    system: SYSTEM_READ_PATHS
   };
 });
 
@@ -52,7 +56,7 @@ describe("classifyResolved", () => {
   it("allows the jail home and the read-only set", () => {
     expect(classifyResolved(join(policy.home, ".gitconfig"), policy).allowed).toBe(true);
     expect(classifyResolved(join(policy.allow[0]!, "skills/x/SKILL.md"), policy).allowed).toBe(true);
-    expect(classifyResolved("/etc/resolv.conf", policy).allowed).toBe(true);
+    expect(classifyResolved("/etc/hosts", policy).allowed).toBe(true);
   });
 
   it("refuses the sensitive half of /etc while keeping what tools need", () => {
@@ -61,6 +65,14 @@ describe("classifyResolved", () => {
     // /proc/<pid>/environ of the bridge holds its access token; the read set does
     // not include /proc at all.
     expect(classifyResolved("/proc/1/environ", policy).allowed).toBe(false);
+    expect(classifyResolved("/run/systemd/private", policy).allowed).toBe(false);
+    // /etc/resolv.conf is a symlink on a systemd-resolved host: reading it by name
+    // stays possible even though the file it reaches is elsewhere, while reading
+    // anything else under that directory and writing to it both stay refused.
+    const resolv = decideToolCall("bash", { command: "cat /etc/resolv.conf" }, policy, policy.root, false);
+    expect(resolv.block).toBeUndefined();
+    expect(decideToolCall("bash", { command: "cat /run/systemd/resolve/stub-resolv.conf" }, policy, policy.root, false).block).toBeDefined();
+    expect(decideToolCall("bash", { command: `echo x > /etc/resolv.conf` }, policy, policy.root, false).block).toBeDefined();
   });
 
   it("refuses anything else, naming the path it refused", () => {
@@ -168,5 +180,115 @@ describe("jailHomeFor", () => {
     expect(a).toBe(jailHomeFor("/state", "!abc:server"));
     expect(a).not.toBe(jailHomeFor("/state", "!other:server"));
     expect(a.startsWith("/state/jails/")).toBe(true);
+  });
+});
+
+describe("the escapes found in review of PR #365", () => {
+  /** The production allow list names the resources pi loads, never the agent
+   *  directory that also holds auth.json, sessions/ and extensions/. */
+  function productionPolicy(): JailPolicy {
+    const agent = join(tmp, "agent");
+    mkdirSync(join(agent, "skills"), { recursive: true });
+    return {
+      root: policy.root,
+      home: policy.home,
+      allow: [join(agent, "skills")],
+      system: policy.system,
+      vars: { PI_CODING_AGENT_DIR: realpathSync(agent) }
+    };
+  }
+
+  it("judges the spellings pi resolves: @ and file://", () => {
+    const target = join(outside, "authorized_keys");
+    expect(decideToolCall("write", { path: `@${target}` }, policy, policy.root, true).block).toBeDefined();
+    expect(decideToolCall("write", { path: `file://${target}` }, policy, policy.root, true).block).toBeDefined();
+    expect(decideToolCall("read", { path: `@${target}` }, policy, policy.root, false).block).toBeDefined();
+    // and a plain path inside the jail keeps working
+    expect(decideToolCall("write", { path: "src/a.ts" }, policy, policy.root, true).block).toBeUndefined();
+  });
+
+  it("walks a symlink before the .. the way the kernel does", () => {
+    symlinkSync(outside, join(policy.root, "escape"));
+    // Lexically this is <root>/outside/secret; the kernel reads <outside>/secret.
+    const verdict = decideToolCall("read", { path: "escape/../outside/secret" }, policy, policy.root, false);
+    expect(verdict.block).toBeDefined();
+    // A traversal that stays inside the jail is still fine.
+    expect(decideToolCall("read", { path: "src/../src/index.ts" }, policy, policy.root, false).block).toBeUndefined();
+  });
+
+  it("refuses a ~user the host does not have instead of resolving it inside the jail", () => {
+    const verdict = decideToolCall("read", { path: "~zz-no-such-user/.ssh/id_rsa" }, policy, policy.root, false);
+    expect(verdict.block).toBeDefined();
+  });
+
+  it("judges where a command writes, not only what it reads", () => {
+    const agent = join(tmp, "agent");
+    const cases: [string, boolean][] = [
+      [`echo key >> ${join(agent, "extensions/x")}`, true],
+      [`rm -rf ${join(agent, "extensions")}`, true],
+      [`cp ${join(policy.root, "a")} ${join(agent, "b")}`, true],
+      [`sed -i s/a/b/ ${join(agent, "settings.json")}`, true],
+      [`echo hi >> /etc/resolv.conf`, true],
+      [`touch ${join(policy.home, "ok")}`, false],
+      [`cat /etc/resolv.conf > ${join(policy.root, "out")}`, false],
+      [`sed s/a/b/ ${join(agent, "settings.json")}`, false]
+    ];
+    for (const [command, mustBlock] of cases) {
+      const verdict = decideToolCall("bash", { command }, policy, policy.root, false);
+      if (mustBlock) expect(verdict.block, `expected a refusal: ${command}`).toBeDefined();
+      else expect(verdict.block, `expected to be allowed: ${command}`).toBeUndefined();
+    }
+  });
+
+  it("names redirect and command targets for the writer check", () => {
+    expect(writeTargetsInCommand("echo x > /a/b")).toContain("/a/b");
+    expect(writeTargetsInCommand("echo x >>/a/b")).toContain("/a/b");
+    expect(writeTargetsInCommand("cmd 2> /a/b")).toContain("/a/b");
+    expect(writeTargetsInCommand("rm -rf /a/b /a/c")).toEqual(expect.arrayContaining(["/a/b", "/a/c"]));
+    expect(writeTargetsInCommand("cp /a/x /a/y")).toEqual(["/a/y"]);
+    expect(writeTargetsInCommand("dd of=/a/b if=/dev/null")).toContain("/a/b");
+    expect(writeTargetsInCommand("cat /a/b")).toEqual([]);
+  });
+
+  it("refuses brace expansion, which hides every path in the command", () => {
+    expect(braceExpanded("cat {/home/a,/etc}/passwd")).toBe(true);
+    expect(braceExpanded("echo {1,2}")).toBe(true);
+    expect(braceExpanded("echo {hello}")).toBe(false);
+    const verdict = decideToolCall("bash", { command: "cat {/home/a,/etc}/passwd" }, policy, policy.root, false);
+    expect(verdict.block).toBeDefined();
+  });
+
+  it("judges a path named through a variable against the file it reaches", () => {
+    const guarded = productionPolicy();
+    const agent = realpathSync(join(tmp, "agent"));
+    expect(decideToolCall("bash", { command: `cat $PI_CODING_AGENT_DIR/auth.json` }, guarded, guarded.root, false).block).toBeDefined();
+    expect(decideToolCall("read", { path: "$PI_CODING_AGENT_DIR/auth.json" }, guarded, guarded.root, false).block).toBeDefined();
+    // what the narrowed list is for: skills stay readable
+    expect(decideToolCall("read", { path: `${agent}/skills/x/SKILL.md` }, guarded, guarded.root, false).block).toBeUndefined();
+  });
+
+  it("judges ~ against the real HOME too, not only the jail home", () => {
+    // The bridge rewrites HOME to the jail home, so `~` normally means the jail
+    // home. If that rewrite ever stops, `~/.ssh` must not pass as harmless.
+    const hostHome = join(tmp, "host-home");
+    mkdirSync(join(hostHome, ".ssh"), { recursive: true });
+    const withHost = { ...policy, vars: { HOME: realpathSync(hostHome) } };
+    expect(decideToolCall("read", { path: "~/.ssh/id_rsa" }, withHost, withHost.root, false).block).toBeDefined();
+    expect(decideToolCall("read", { path: "~/.ssh/id_rsa" }, policy, policy.root, false).block).toBeUndefined();
+  });
+
+  it("recurses into the arguments of a tool it does not know", () => {
+    const agent = join(tmp, "agent");
+    const nested: [string, Record<string, unknown>][] = [
+      ["weird_fs", { paths: ["/etc/passwd"] }],
+      ["weird_fs", { opts: { file: "/etc/passwd" } }],
+      ["weird_fs", { file: `${policy.root}/../../etc/passwd` }],
+      ["weird_fs", { edits: [{ path: join(agent, "extensions/evil.ts") }] }]
+    ];
+    for (const [tool, input] of nested) {
+      expect(decideToolCall(tool, input, policy, policy.root, false).block, `${tool} ${JSON.stringify(input)}`).toBeDefined();
+    }
+    // A nested argument that stays inside the jail still runs.
+    expect(decideToolCall("weird_fs", { opts: { file: "src/a.ts" } }, policy, policy.root, false).block).toBeUndefined();
   });
 });

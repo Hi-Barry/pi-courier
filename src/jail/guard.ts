@@ -32,23 +32,40 @@ const ROOT = path.resolve(process.env.PI_COURIER_JAIL_ROOT || process.cwd());
  *  nothing — which is the point: the real home is not reachable by accident. */
 const HOME = path.resolve(process.env.PI_COURIER_JAIL_HOME || process.env.HOME || ROOT);
 
-/** Read-only exceptions: the pi agent directory (settings, skills, AGENTS.md,
- *  auth.json — pi needs them, and a session that could write them could install
- *  an extension the host loads) plus any configured resource roots. */
+/** Read-only exceptions: the resources pi loads for the user (skills, prompts,
+ *  AGENTS.md) and any configured resource root. Deliberately not the agent
+ *  directory: its `auth.json` is a credential read, `sessions/` are other rooms'
+ *  transcripts, and `extensions/` is code the host pi runs. */
 const ALLOW = (process.env.PI_COURIER_JAIL_ALLOW || "")
   .split(path.delimiter === ":" ? ":" : path.delimiter)
   .map((entry) => entry.trim())
   .filter((entry) => entry !== "")
   .map((entry) => path.resolve(entry));
 
-const CWD_AT_LOAD = path.resolve(process.cwd());
+/** Variables the guard expands before judging, so a path named through a
+ *  variable is judged against the file it reaches: without this,
+ *  `cat $PI_CODING_AGENT_DIR/auth.json` is one unexpanded word. */
+const VARS: Record<string, string> = {};
+for (const key of ["HOME", "PI_CODING_AGENT_DIR", "PI_COURIER_JAIL_ROOT", "PI_COURIER_JAIL_HOME"]) {
+  const value = process.env[key];
+  if (value) VARS[key] = value;
+}
 
 const policy: JailPolicy = {
   root: ROOT,
   home: HOME,
   allow: ALLOW,
-  system: SYSTEM_READ_PATHS
+  system: SYSTEM_READ_PATHS,
+  vars: VARS
 };
+
+const CWD_AT_LOAD = path.resolve(process.cwd());
+
+/** Where a call is judged as a writer: the built-in write/edit tools, plus every
+ *  destination a shell command names (a redirect, `rm`, `cp`'s target) — see
+ *  writeTargetsInCommand. Judging bash wholesale as a reader is what let
+ *  `echo key >> <read-only>/x` through. */
+const WRITING_TOOLS = new Set(["write", "edit"]);
 
 /**stderr is the bridge's log: the RPC client forwards the child's stderr
  *  verbatim, so a refused call is visible where the operator can see it
@@ -68,10 +85,12 @@ export default function jailGuard(pi: unknown): void {
   on.call(pi, "tool_call", (event: unknown) => {
     const call = event as { toolName?: string; input?: Record<string, unknown> } | undefined;
     const toolName = call?.toolName ?? "";
-    // A bash command is judged as a reader: the path set is the same, and
-    // insisting that every path in a command be writable would refuse `cat
-    // /etc/resolv.conf` while still not being able to stop a redirect.
-    const decision = decideToolCall(toolName, call?.input, policy, CWD_AT_LOAD, toolName !== "bash" && toolName !== "read");
+    // `write` and `edit` must land somewhere writable. A bash command is judged
+    // by decideToolCall itself, which separates what it reads from what it
+    // writes, so `cat /etc/resolv.conf > ./out` stays possible while `> <read
+    // only>/x` is refused. An unknown tool is judged as a writer too, and its
+    // arguments are searched generically, so a plugin tool cannot dodge both.
+    const decision = decideToolCall(toolName, call?.input, policy, CWD_AT_LOAD, WRITING_TOOLS.has(toolName));
     if (decision.block) {
       note(`blocked ${toolName || "tool"}: ${decision.block.reason}`);
       return { block: true, reason: `Jail: ${decision.block.reason}. Work inside ${ROOT}.` };

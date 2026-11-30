@@ -7,14 +7,15 @@
  * rewritten — and, just as importantly, that an unguarded room's spawn is
  * byte-for-byte what it was before the feature existed.
  */
-import { beforeEach, describe, expect, it } from "vitest";
-import { existsSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigStore } from "../src/config";
 import { setRuntimeLayoutForTests } from "../src/config";
 import type { Layout } from "../src/paths";
 import { ProjectManager } from "../src/rpc/project-manager";
-import { guardExtensionPath, jailHomeDir, piAgentDir } from "../src/jail/spawn";
+import { guardExtensionPath, jailEnvironment, jailHomeDir, piAgentDir } from "../src/jail/spawn";
 import type { RpcEventListener } from "@earendil-works/pi-coding-agent";
 import type { PiRpc, PiRpcOptions } from "../src/rpc/pi-rpc";
 
@@ -72,8 +73,30 @@ describe("guarding a room at spawn", () => {
     expect(opts.jail?.home.startsWith("/state/jails/")).toBe(true);
     expect(opts.jail?.home.endsWith("/home")).toBe(true);
     expect(opts.jail?.agentDir).toBe("/home/you/.pi/agent");
-    // The agent directory is the read-only exception pi needs to start at all.
-    expect(opts.jail?.allow).toContain("/home/you/.pi/agent");
+    // pi needs to start, but the agent directory also holds auth.json, sessions/
+    // and extensions/. Only the resources pi loads may be read (review #9).
+    const agent = mkdtempSync(join(tmpdir(), "pi-agent-"));
+    try {
+      mkdirSync(join(agent, "skills", "x"), { recursive: true });
+      mkdirSync(join(agent, "prompts"), { recursive: true });
+      writeFileSync(join(agent, "AGENTS.md"), "# global rules");
+      writeFileSync(join(agent, "auth.json"), "{}");
+      const withAgent = makePM({ "!jail:s": { workdir: "/srv/jail/room", guard: true } });
+      process.env.PI_CODING_AGENT_DIR = agent;
+      try {
+        await withAgent.pm.getRpcForRoom("!jail:s");
+        const allow = withAgent.spawned[0]!.opts.jail?.allow ?? [];
+        expect(allow).toEqual(expect.arrayContaining([join(agent, "skills"), join(agent, "prompts"), join(agent, "AGENTS.md")]));
+        expect(allow).not.toContain(agent);
+        expect(allow.some((entry) => entry.includes("auth.json"))).toBe(false);
+        expect(allow.some((entry) => entry.includes(join(agent, "sessions")))).toBe(false);
+        expect(allow.some((entry) => entry.includes(join(agent, "extensions")))).toBe(false);
+      } finally {
+        delete process.env.PI_CODING_AGENT_DIR;
+      }
+    } finally {
+      rmSync(agent, { recursive: true, force: true });
+    }
   });
 
   it("leaves an unguarded room exactly as it was", async () => {
@@ -112,5 +135,48 @@ describe("guard extension path", () => {
 
   it("points pi at the agent directory it must keep reading", () => {
     expect(piAgentDir()).toBe("/home/you/.pi/agent");
+  });
+});
+
+describe("the environment of a guarded instance", () => {
+  const home = "/state/jails/abc/home";
+
+  it("blanks the bridge's own secrets instead of inheriting them", () => {
+    const out = jailEnvironment(
+      {
+        PATH: "/usr/bin",
+        HOME: "/home/you",
+        PI_MATRIX_ACCESS_TOKEN: "syt_secret",
+        MATRIX_ACCESS_TOKEN: "syt_secret",
+        PI_MATRIX_BOT_ACCESS_TOKEN: "syt_secret",
+        OPENAI_API_KEY: "sk-secret",
+        ANTHROPIC_API_KEY: "sk-ant-secret",
+        PI_BRIDGE_CONFIG: "/home/you/.config/pi-courier.json",
+        PI_COURIER_JAIL_ROOT: "/somewhere/else"
+      },
+      { home, agentDir: "/home/you/.pi/agent", room: "!room:s", bridgeUserId: "@bot:s", jailRoot: "/srv/jail/room" }
+    );
+    for (const key of ["PI_MATRIX_ACCESS_TOKEN", "MATRIX_ACCESS_TOKEN", "PI_MATRIX_BOT_ACCESS_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "PI_BRIDGE_CONFIG"]) {
+      expect(out[key], `${key} must not reach a guarded instance`).toBe("");
+    }
+    expect(out.PATH).toBe("/usr/bin");
+    expect(out.HOME).toBe(home);
+    expect(out.PI_CODING_AGENT_DIR).toBe("/home/you/.pi/agent");
+    // An inherited root is dropped here; the spawner re-adds the real one, so the
+    // guard can never be pointed at a directory the bridge did not choose.
+    expect(out.PI_COURIER_JAIL_ROOT).toBe("");
+  });
+
+  it("keeps the locale, terminal and proxy settings a tool needs", () => {
+    const out = jailEnvironment(
+      { PATH: "/usr/bin", LANG: "en_US.UTF-8", LC_ALL: "C", TERM: "xterm-256color", TZ: "UTC", HTTPS_PROXY: "http://proxy:3128", TMPDIR: "/tmp/x" },
+      { home, agentDir: "/a", room: "!r:s", bridgeUserId: "@b:s", jailRoot: "/srv" }
+    );
+    expect(out.LANG).toBe("en_US.UTF-8");
+    expect(out.LC_ALL).toBe("C");
+    expect(out.TERM).toBe("xterm-256color");
+    expect(out.TZ).toBe("UTC");
+    expect(out.HTTPS_PROXY).toBe("http://proxy:3128");
+    expect(out.TMPDIR).toBe("/tmp/x");
   });
 });
