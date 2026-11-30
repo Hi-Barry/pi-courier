@@ -42,7 +42,7 @@ import { beginManualStopIntent, type ManualStopIntent } from "./resilience/manua
 import { busFailureHint, dirOwnerUid, serviceManagementSupported } from "./systemd-hint.js";
 import { WINDOWS_TASK_NAME, windowsRestartCommand } from "./update/updater.js";
 import { detectInstalledViaNpm, runUpgrade } from "./update/upgrade.js";
-import { positionalAfterSign, unknownVerifyFlags } from "./verify/cli-flags.js";
+import { parseVerifyArgs } from "./verify/cli-flags.js";
 import { readBridgeVersion } from "./version.js";
 import { suppressKnownWarnings } from "./warnings.js";
 
@@ -406,37 +406,43 @@ async function cmdVerify(args: string[]): Promise<void> {
     process.exitCode = 1;
     return;
   }
-  const unknown = unknownVerifyFlags(args);
-  if (unknown) {
-    console.error(t("verify.usage.badFlag", { flag: unknown }));
+  // Parsed once, and every flag has to be consumed by the parse: `--sign=ID`
+  // used to pass validation while the dispatcher tested `args.includes("--sign")`
+  // and dropped the id, so the command printed the read-only report and exited 0
+  // as though it had signed something.
+  const parsed = parseVerifyArgs(args);
+  if (!parsed.ok) {
+    console.error(t(parsed.error.key, parsed.error as unknown as Record<string, string>));
     process.exitCode = 2;
     return;
   }
+  const flags = parsed.args;
   const { fetchKeyReport, keyBundleStatus, statusLines } = await import("./verify/cross-signing.js");
   const bundlePath = path.join(LAYOUT.stateDir, "cross-signing.json");
-  if (args.includes("--sign")) {
+  if (flags.sign) {
     const { runSignDevices } = await import("./verify/bootstrap-runner.js");
-    process.exitCode = await runSignDevices({ fetch, homeserver, accessToken, bundlePath, deviceIds: positionalAfterSign(args) });
+    process.exitCode = await runSignDevices({ fetch, homeserver, accessToken, bundlePath, deviceIds: flags.deviceIds });
     return;
   }
-  if (args.includes("--bootstrap")) {
+  if (flags.bootstrap) {
     const { runBootstrap } = await import("./verify/bootstrap-runner.js");
     process.exitCode = await runBootstrap({
       fetch,
       homeserver,
       accessToken,
       bundlePath,
-      dryRun: args.includes("--dry-run"),
-      force: args.includes("--force"),
-      deviceFilter: readOptionValue(args, "--device"),
-      passwordFile: readOptionValue(args, "--password-file"),
+      dryRun: flags.dryRun,
+      force: flags.force,
+      assumeYes: flags.yes,
+      deviceFilter: flags.device,
+      passwordFile: flags.passwordFile
     });
     return;
   }
   try {
     const report = await fetchKeyReport({ fetch, homeserver, accessToken });
     const bundle = keyBundleStatus(bundlePath);
-    if (args.includes("--json")) {
+    if (flags.json) {
       console.log(JSON.stringify({ ...report, bundle }, null, 2));
       return;
     }
@@ -445,14 +451,6 @@ async function cmdVerify(args: string[]): Promise<void> {
     console.error(t("verify.status.failed", { message: errorMessage(err) }));
     process.exitCode = 1;
   }
-}
-
-/** `--device X` / `--device=X`; null when the flag is absent. */
-function readOptionValue(args: string[], flag: string): string | null {
-  const index = args.indexOf(flag);
-  if (index >= 0 && index + 1 < args.length) return args[index + 1];
-  const inline = args.find((a) => a.startsWith(`${flag}=`));
-  return inline ? inline.slice(flag.length + 1) : null;
 }
 
 // ===========================================================================

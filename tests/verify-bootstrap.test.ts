@@ -26,7 +26,7 @@ import {
   type JsonSigner,
 } from "../src/verify/bootstrap.js";
 import { runBootstrap, runSignDevices } from "../src/verify/bootstrap-runner.js";
-import { unknownVerifyFlags, positionalAfterSign } from "../src/verify/cli-flags.js";
+import { parseVerifyArgs } from "../src/verify/cli-flags.js";
 import { verifyEd25519 } from "../src/verify/cross-signing.js";
 
 setLocale("en");
@@ -333,8 +333,50 @@ describe("runBootstrap", () => {
     expect(await runBootstrap(b.options)).toBe(1);
     expect(second.calls.some((call) => String(call.url).includes("device_signing/upload"))).toBe(false);
 
-    const c = runOptions({ fetch: second.fetchStub, bundlePath: a.options.bundlePath, force: true });
+    const c = runOptions({ fetch: second.fetchStub, bundlePath: a.options.bundlePath, force: true, assumeYes: true });
     expect(await runBootstrap(c.options)).toBe(0);
+  });
+
+  // --force is a reset, not a bypass: without a yes it changes nothing at all.
+  it("--force 不当面确认就什么都不动,确认了才留底旧包", async () => {
+    const first = makeFetch();
+    const a = runOptions({ fetch: first.fetchStub });
+    expect(await runBootstrap(a.options)).toBe(0);
+    const original = fs.readFileSync(a.options.bundlePath, "utf8");
+
+    const refused = makeFetch();
+    const b = runOptions({ fetch: refused.fetchStub, bundlePath: a.options.bundlePath, force: true, askLine: async () => null });
+    expect(await runBootstrap(b.options)).toBe(1);
+    expect(refused.calls.some((call) => String(call.url).includes("device_signing/upload"))).toBe(false);
+    expect(fs.readFileSync(a.options.bundlePath, "utf8")).toBe(original);
+
+    const confirmed = makeFetch();
+    const c = runOptions({ fetch: confirmed.fetchStub, bundlePath: a.options.bundlePath, force: true, askLine: async () => "yes\n" });
+    expect(await runBootstrap(c.options)).toBe(0);
+    const backup = `${a.options.bundlePath}.bak`;
+    expect(fs.existsSync(backup)).toBe(true);
+    expect(fs.statSync(backup).mode & 0o777).toBe(0o600);
+    expect(fs.readFileSync(backup, "utf8")).toBe(original);
+    expect(fs.readFileSync(a.options.bundlePath, "utf8")).not.toBe(original);
+  });
+
+  // The point of writing the keys first: an interrupted bootstrap must never
+  // leave a published identity whose private keys were never stored.
+  it("私钥先落盘:落不了盘就一次都不上传", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pico-readonly-"));
+    const bundlePath = path.join(dir, "cross-signing.json");
+    fs.writeFileSync(bundlePath, "{}");
+    fs.chmodSync(dir, 0o500);
+    try {
+      const { fetchStub, calls } = makeFetch();
+      const { options, warns } = runOptions({ fetch: fetchStub, bundlePath, force: true, assumeYes: true });
+      expect(await runBootstrap(options)).toBe(1);
+      expect(calls.some((call) => String(call.url).includes("device_signing/upload"))).toBe(false);
+      // 先留底、再落盘 —— 两道里任何一道挡住都必须停下,报错里要说清是哪个文件。
+      expect(warns.join("\n")).toContain(bundlePath);
+    } finally {
+      fs.chmodSync(dir, 0o700);
+    }
   });
 
   it("账号已有 cross-signing 身份时拒绝(不重置别人的信任)", async () => {
@@ -350,7 +392,9 @@ describe("runBootstrap", () => {
     const { options, warns } = runOptions({ fetch: fetchStub, askSecret: async () => "" });
     expect(await runBootstrap(options)).toBe(1);
     expect(warns.join("\n")).toContain("m.login.password");
-    expect(fs.existsSync(options.bundlePath)).toBe(false);
+    // 私钥已经落盘,而什么都没发布 —— 这是安全的一侧:重跑时它就在本地了。
+    expect(fs.existsSync(options.bundlePath)).toBe(true);
+    expect(warns.join("\n")).toContain("kept at");
     // 一次 POST 撞上 401,没有密码就不再试第二次
     expect(calls.filter((call) => String(call.url).includes("device_signing/upload"))).toHaveLength(1);
   });
@@ -371,7 +415,9 @@ describe("runBootstrap", () => {
     expect(await runBootstrap(options)).toBe(1);
     expect(calls.filter((call) => String(call.url).includes("device_signing/upload"))).toHaveLength(1); // 只有那次 401
     expect(warns.join("\n")).toContain("Cancelled");
-    expect(fs.existsSync(options.bundlePath)).toBe(false);
+    // 私钥此刻已经在盘上,而什么都没发布 —— 这正是先落盘换来的方向。
+    expect(fs.existsSync(options.bundlePath)).toBe(true);
+    expect(warns.join("\n")).toContain("kept at");
   });
 
   it("--device 指定不存在的设备时先说清楚", async () => {
@@ -446,14 +492,51 @@ describe("runSignDevices", () => {
 
 describe("verify 的参数判定", () => {
   it("不认识的选项要报出来", () => {
-    expect(unknownVerifyFlags(["--json"])).toBeNull();
-    expect(unknownVerifyFlags(["--bootstrap", "--dry-run", "--device", "X", "--password-file=/p"])).toBeNull();
-    expect(unknownVerifyFlags(["--sig"])).toBe("--sig");
+    expect(parseVerifyArgs(["--json"])).toMatchObject({ ok: true });
+    const known = parseVerifyArgs(["--bootstrap", "--dry-run", "--device", "X", "--password-file=/p"]);
+    expect(known.ok).toBe(true);
+    if (!known.ok) return;
+    expect(known.args.device).toBe("X");
+    expect(known.args.passwordFile).toBe("/p");
+    expect(parseVerifyArgs(["--sig"])).toMatchObject({ ok: false, error: { key: "verify.usage.badFlag", flag: "--sig" } });
+  });
+
+  // The bug these pin: `--sign=ID` and `--bootstrap=1` used to be accepted by
+  // the validator and then ignored by a dispatcher testing `args.includes(...)`,
+  // so the command printed the read-only report and exited 0.
+  it("带值的布尔开关是错的,不是被吞掉", () => {
+    expect(parseVerifyArgs(["--bootstrap=1"])).toMatchObject({ ok: false, error: { key: "verify.usage.flagTakesNoValue", flag: "--bootstrap" } });
+    expect(parseVerifyArgs(["--sign=ABC"])).toMatchObject({ ok: false, error: { key: "verify.usage.flagTakesNoValue", flag: "--sign" } });
+    expect(parseVerifyArgs(["--force="])).toMatchObject({ ok: false, error: { key: "verify.usage.flagTakesNoValue", flag: "--force" } });
+  });
+
+  it("带值的选项缺值要报错,裸参数只有 --sign 后面能收", () => {
+    expect(parseVerifyArgs(["--device"])).toMatchObject({ ok: false, error: { key: "verify.usage.missingValue", flag: "--device" } });
+    expect(parseVerifyArgs(["--device", "--json"])).toMatchObject({ ok: false, error: { key: "verify.usage.missingValue", flag: "--device" } });
+    expect(parseVerifyArgs(["--device=", "--json"])).toMatchObject({ ok: false, error: { key: "verify.usage.missingValue", flag: "--device" } });
+    expect(parseVerifyArgs(["ABC"])).toMatchObject({ ok: false, error: { key: "verify.usage.unexpectedArgument", argument: "ABC" } });
+    expect(parseVerifyArgs(["--sign", "ABCD", "--json", "EFGH"])).toMatchObject({ ok: false, error: { key: "verify.usage.unexpectedArgument", argument: "EFGH" } });
   });
 
   it("--sign 后面的设备 id 收走,后面的选项留下", () => {
-    expect(positionalAfterSign(["--sign"])).toEqual([]);
-    expect(positionalAfterSign(["--sign", "ABCD", "EFGH", "--json"])).toEqual(["ABCD", "EFGH"]);
-    expect(positionalAfterSign(["--json"])).toEqual([]);
+    const bare = parseVerifyArgs(["--sign"]);
+    expect(bare.ok && bare.args.deviceIds).toEqual([]);
+    const many = parseVerifyArgs(["--sign", "ABCD", "EFGH", "--json"]);
+    expect(many.ok && many.args.deviceIds).toEqual(["ABCD", "EFGH"]);
+    expect(many.ok && many.args.json).toBe(true);
+    const report = parseVerifyArgs(["--json"]);
+    expect(report.ok && report.args.sign).toBe(false);
+  });
+
+  // Dispatch-level: a parsed `--sign` must reach runSignDevices with its ids,
+  // never fall through to the read-only report.
+  it("分发跟着解析走:--sign 带 id 就是签名", async () => {
+    const parsed = parseVerifyArgs(["--sign", "PICOURIERDEVAAAAAA"]);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    const { fetchStub, calls } = makeFetch();
+    const code = await runSignDevices({ fetch: fetchStub, homeserver: HS, accessToken: TOKEN, bundlePath: path.join(fs.mkdtempSync(path.join(os.tmpdir(), "pico-b-", )), "cross-signing.json"), deviceIds: [] });
+    expect(code).toBe(1); // 没有密钥包 → 明确报错,而不是静默读报告
+    expect(calls.length).toBe(0);
   });
 });

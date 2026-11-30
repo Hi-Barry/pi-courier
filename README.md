@@ -734,9 +734,13 @@ with the key from that bundle, never by a fresh identity: `--sign` loads the sto
 self-signing key, pushes the missing signatures and leaves the rest alone.
 
 `--device <id>` signs one device instead of all of the account's devices. The
-command refuses to run when a local bundle already exists (`--force` overrides) or
-when the account already published an identity — resetting an identity is a
-deliberate act, do it in the client you normally verify with. Emoji (SAS)
+command refuses to run when a local bundle already exists, or when the account already
+published an identity. `--force` overrides both, and it is a reset rather than a
+bypass — every device that verified against the old identity has to verify again — so
+it asks for a typed `yes` (or `--yes`, when there is no terminal to ask in) and keeps
+the previous bundle at `cross-signing.json.bak` before overwriting. Private keys are
+written before anything is uploaded, so an interrupted run cannot leave a published
+identity with no keys behind. Emoji (SAS)
 verification stays impossible on this crypto layer: no published Node binding
 speaks `m.key.verification.*`. `docs/specs/verify-device.md` records the
 measurements behind all of this.
