@@ -6,8 +6,24 @@
  * 像是执行了签名 —— 所以每个 `--…` 都要被真正解析:认识、带对值、并被消费。
  */
 
-/** 布尔开关:`--flag=value` 是错的,不是「等于号后面也算值」。 */
-const VERIFY_BOOLEAN_FLAGS = new Set(["--json", "--bootstrap", "--dry-run", "--force", "--yes", "--sign"]);
+/**
+ * 布尔开关 → 它们要写的字段。
+ *
+ * 这是一张表而不是 `name.slice(2)`:后者把 `--dry-run` 写进 `args["dry-run"]`,
+ * `args.dryRun` 保持 false,于是 `verify --bootstrap --dry-run` 做的是**真的**
+ * bootstrap —— 文档写着「什么都不上传」,账号却把身份发布出去了。表加
+ * `satisfies` 之后,一个映射不到已声明字段的开关在编译期就过不去。
+ */
+const VERIFY_BOOLEAN_FLAGS = {
+  "--json": "json",
+  "--bootstrap": "bootstrap",
+  "--dry-run": "dryRun",
+  "--force": "force",
+  "--yes": "yes",
+  "--sign": "sign"
+} as const satisfies Record<string, keyof VerifyArgs>;
+/** `--sign` 特殊:它还要吞掉后面的设备 id。 */
+const SIGN_FLAG = "--sign";
 /** 带值的选项:值可以为空吗?都不行 —— 空值就是打漏了。 */
 const VERIFY_VALUE_FLAGS = new Set(["--device", "--password-file"]);
 
@@ -63,16 +79,18 @@ export function parseVerifyArgs(argv: string[]): VerifyParse {
     const eq = arg.indexOf("=");
     const name = eq < 0 ? arg : arg.slice(0, eq);
     const inline = eq < 0 ? null : arg.slice(eq + 1);
-    if (VERIFY_BOOLEAN_FLAGS.has(name)) {
+    const booleanKey: keyof VerifyArgs | undefined = VERIFY_BOOLEAN_FLAGS[name as keyof typeof VERIFY_BOOLEAN_FLAGS];
+    if (booleanKey !== undefined) {
       if (inline !== null) return { ok: false, error: { key: "verify.usage.flagTakesNoValue", flag: name } };
-      if (name === "--sign") {
+      if (name === SIGN_FLAG) {
         args.sign = true;
         // Device ids are positional, so they belong to `--sign` until the next
         // flag arrives.
         while (i + 1 < argv.length && !argv[i + 1]!.startsWith("--")) args.deviceIds.push(argv[++i]!);
         continue;
       }
-      args[name.slice(2) as "json" | "bootstrap" | "dryRun" | "force" | "yes"] = true;
+      // 布尔开关的值类型都是 boolean,所以这一处窄化是这张表唯一需要的。
+      (args[booleanKey] as boolean) = true;
       continue;
     }
     if (VERIFY_VALUE_FLAGS.has(name)) {
