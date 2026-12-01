@@ -220,6 +220,59 @@ describePosix("a repo that contains an outside-pointing link (PR #365)", () => {
   });
 });
 
+describePosix("cd, embedded code and prose (PR #365 second round)", () => {
+  let victim: string;
+
+  beforeEach(() => {
+    victim = join(tmp, "victim");
+    mkdirSync(victim, { recursive: true });
+    writeFileSync(join(victim, "secret.txt"), "OUTSIDE-SECRET");
+    symlinkSync(victim, join(policy.root, "preexisting"));
+    mkdirSync(join(policy.root, "build"), { recursive: true });
+    writeFileSync(join(policy.root, "plain.txt"), "ok\n");
+  });
+
+  it("judges a cd, because it moves the base of every later relative path", () => {
+    // Measured before the fix: ALLOW, and the shell really read and wrote outside.
+    for (const command of [
+      "cd preexisting && cat secret.txt",
+      "cd preexisting && echo CHAINED > written.txt",
+      "cd ../outside && echo X > loot.txt"
+    ]) {
+      expect(decideToolCall("bash", { command }, policy, policy.root, false).block, command).toBeDefined();
+    }
+  });
+
+  it("refuses a cd to a directory that is merely readable, since a cwd is writable", () => {
+    // `/tmp` passes as a read and must not pass as a base: `cd /tmp && echo x > f`
+    // writes /tmp/f while the guard would be judging ./f inside the project.
+    const command = "cd /tmp && echo X > loot.txt";
+    expect(decideToolCall("bash", { command }, policy, policy.root, false).block).toBeDefined();
+    expect(decideToolCall("bash", { command: "cd build && make" }, policy, policy.root, false).block).toBeUndefined();
+    expect(decideToolCall("bash", { command: "cd build" }, policy, policy.root, false).block).toBeUndefined();
+  });
+
+  it("sees a `..`-rooted path inside embedded code", () => {
+    for (const command of [
+      `node -e 'console.log(require("fs").readFileSync("../outside/secret.txt","utf8"))'`,
+      `python3 -c 'print(open("../outside/secret.txt").read())'`,
+      `node -e 'require("fs").symlinkSync("../outside","rel-link")'`
+    ]) {
+      expect(decideToolCall("bash", { command }, policy, policy.root, false).block, command).toBeDefined();
+    }
+  });
+
+  it("does not refuse prose that merely mentions an absolute path", () => {
+    // Deliberate boundary: a path a program is told to *open* is an instruction, a
+    // path inside a commit message is a sentence. Reported as a false positive the
+    // round the wrapper rule landed, so the difference is now the rule.
+    const command = `git commit -m "see ${outside} for logs"`;
+    expect(decideToolCall("bash", { command }, policy, policy.root, false).block).toBeUndefined();
+    // and the same text where it *is* code still blocks
+    expect(decideToolCall("bash", { command: `bash -c 'cat ${outside}/secret.txt'` }, policy, policy.root, false).block).toBeDefined();
+  });
+});
+
 describePosix("decideToolCall", () => {
   const read = (path: string) => decideToolCall("read", { path }, policy, policy.root, false);
 

@@ -280,7 +280,9 @@ export function pathsInCommand(command: string): string[] {
   const out: string[] = [];
   // Tokens, with quotes respected enough that "echo '/etc/passwd'" still shows
   // the path and a URL does not.
-  for (const raw of tokenize(command)) {
+  const tokens = tokenize(command);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const raw = tokens[i]!;
     const token = raw.replace(/^["']+|["']+$/g, "");
     if (!token) continue;
     // A token that still contains whitespace can only have come out of quotes —
@@ -288,7 +290,13 @@ export function pathsInCommand(command: string): string[] {
     // before this rule: `cat /etc/shadow` blocked, while `bash -c 'cat /etc/shadow'`
     // and `python -c 'print(open("/etc/shadow").read())'` were allowed.
     if (/\s/.test(token)) {
-      out.push(...pathsInCommand(token));
+      // Not every quoted string is a program, though. `git commit -m "see /tmp/foo
+      // for logs"` is prose the VCS stores and never executes, and refusing it was
+      // reported as a false positive the moment the wrapper rule landed. So the
+      // wrapper is opened when it holds code, or when the flag in front of it says
+      // "this argument is a program".
+      const previous = i > 0 ? tokens[i - 1]!.replace(/^["']+|["']+$/g, "") : "";
+      if (looksLikeCode(token) || INTERPRETER_FLAG.test(previous)) out.push(...pathsInCommand(token));
       continue;
     }
     // A `file://` URL names a local file (pi resolves it as one), so it stays a
@@ -301,12 +309,29 @@ export function pathsInCommand(command: string): string[] {
   // `python -c 'print(open("/etc/shadow").read())'` has no whitespace-separated
   // path at all. Absolute paths only — a relative fragment inside a string is
   // usually prose, and an absolute path almost never is.
-  for (const match of command.matchAll(ABSOLUTE_IN_TEXT)) {
-    const found = match[1];
-    if (found && !out.includes(found)) out.push(found);
+  for (const pattern of [ABSOLUTE_IN_TEXT, RELATIVE_UP_IN_TEXT]) {
+    for (const match of command.matchAll(pattern)) {
+      const found = match[1];
+      if (found && !out.includes(found)) out.push(found);
+    }
   }
   return out;
 }
+
+/**
+ * Text a program is asked to run, as opposed to text it is asked to print.
+ *
+ * The difference decides whether a path inside the text is an instruction:
+ * `python3 -c 'open("/etc/shadow")'` opens that file, `git commit -m "see
+ * /tmp/foo"` records a sentence. Code punctuation is the signal, plus the handful
+ * of words that only appear inside a program.
+ */
+function looksLikeCode(text: string): boolean {
+  return /[()<>|;&$`{}\\]/.test(text) || /\b(require|import|open|print|exec|system|spawn|readFileSync|writeFileSync|subprocess|lambda|function)\b/.test(text);
+}
+
+/** Flags whose argument is a program: `sh -c`, `python -c`, `node -e`, `find -exec`. */
+const INTERPRETER_FLAG = /^(?:-c|-e|--eval|-exec|--exec|--command|-cmd|-E)$/;
 
 /**
  * An absolute path embedded in anything: quotes, parentheses, an argument string.
@@ -314,8 +339,37 @@ export function pathsInCommand(command: string): string[] {
  * `https://host/etc/passwd` and `s3://bucket/key` name a remote, `1.2.3.4:/x` names
  * a host — so a scheme or a colon disqualifies the match.
  */
+// The character in front has to be code punctuation, not a space: that is what
+// separates `open("/etc/shadow")` from a commit message that mentions a directory.
 const ABSOLUTE_IN_TEXT =
-  /(?:^|[\s"'`>=({[(,;])(\/(?:[^\s"'`)\]},;:|&<>]|(?<=\\)\/)+)/g;
+  /(?:^|["'`>=({[,,;])\s*(\/(?:[^\s"'`)\]},;:|&<>]|(?<=\\)\/)+)/g;
+// A `..`-rooted fragment, same reasoning. `../../.ssh/id_rsa` inside `node -e` is
+// the same credential read as the absolute spelling, and measured before this rule
+// it was allowed: no whitespace token there is a path, so nothing was collected.
+const RELATIVE_UP_IN_TEXT =
+  /(?:^|["'`>=({[,;])\s*(\.\.(?:\/[^\s"'`)\]},;:|&<>]+)+)/g;
+
+/**
+ * Where a command leaves its working directory.
+ *
+ * `cd` redefines every relative path that follows it in the same command, and a
+ * bare `cd preexisting` argument is not path-shaped, so it used to be judged by
+ * nothing: `cd preexisting && cat secret.txt` was allowed and printed the file
+ * outside, while the same read without the `cd` was refused. Rather than track a
+ * shell's cwd, the operand is judged as a path: a `cd` whose target resolves
+ * outside the guard is refused, which is the smaller change and cannot drift.
+ */
+export function cdTargetsInCommand(command: string): string[] {
+  const out: string[] = [];
+  const tokens = tokenizeRaw(command);
+  for (let i = 0; i < tokens.length; i += 1) {
+    if (tokens[i] !== "cd") continue;
+    const next = tokens[i + 1];
+    if (!next || next.startsWith("-")) continue; // `cd` alone is $HOME, which is inside.
+    out.push(next.replace(/^["']+|["']+$/g, ""));
+  }
+  return out;
+}
 
 /**
  * Absolute, `@`/`file://` spelled, home- or variable-rooted, traversing — or
@@ -589,6 +643,18 @@ export function decideToolCall(
       };
     }
     candidates.push(...pathsInCommand(command));
+    // A `cd` moves the base of every relative path that follows it, so its target
+    // is judged even though a bare `cd build` is not path-shaped. It is held to a
+    // stricter rule than a read: `/tmp` is a legal *read* and an illegal *cwd*,
+    // because `cd /tmp && echo x > loot.txt` writes to `/tmp/loot.txt` while the
+    // guard reads `loot.txt` as a file in the project.
+    for (const target of cdTargetsInCommand(command)) {
+      const resolved = resolveCandidate(target, policy, cwd);
+      checked.push(resolved);
+      if (!under(resolved, policy.root) && !under(resolved, policy.home)) {
+        return { block: { reason: `cd leaves the guard (${resolved}); every relative path after it would be read from there` }, checked };
+      }
+    }
     for (const target of writeTargetsInCommand(command)) writes.add(resolveCandidate(target, policy, cwd));
   } else if (input) {
     // Unknown tool (MCP, extension): every string at any depth, because a tool
