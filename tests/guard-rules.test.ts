@@ -149,6 +149,77 @@ describePosix("pathsInCommand", () => {
   });
 });
 
+describePosix("a repo that contains an outside-pointing link (PR #365)", () => {
+  // A bound repository can already ship `data/ -> /srv/store` or a workspace
+  // `node_modules`, so the attack does not need the session to create anything.
+  let link: string;
+  let secrets: string;
+
+  beforeEach(() => {
+    link = join(policy.root, "data");
+    secrets = join(policy.root, "secrets");
+    mkdirSync(outside, { recursive: true });
+    symlinkSync(outside, link);
+    symlinkSync("/etc", secrets);
+    // The workspace case the reviewer named: a linked dependency store.
+    symlinkSync(outside, join(policy.root, "node_modules"));
+  });
+
+  it("refuses a copy whose destination leaves the guard through that link", () => {
+    // Measured before the fix: ALLOW, and a real shell then wrote outside/.
+    for (const command of [
+      "cp source.txt data/copied.txt",
+      "mv source.txt data/moved.txt",
+      "tee data/tee.txt",
+      "rm data/to-delete.txt",
+      "echo ONE > data/one.txt",
+      "ln -s /etc link"
+    ]) {
+      expect(decideToolCall("bash", { command }, policy, policy.root, false).block, command).toBeDefined();
+    }
+  });
+
+  it("reads through a relative link the same way an absolute path would", () => {
+    for (const command of ["cat secrets/shadow", "cat node_modules/left-pad/index.js"]) {
+      expect(decideToolCall("bash", { command }, policy, policy.root, false).block, command).toBeDefined();
+    }
+  });
+
+  it("an absolute or `~`-rooted `..` after a link is still the link's target", () => {
+    // resolveCandidate used to call path.resolve / path.join first, which cancels
+    // the `..` before any symlink is read — only the relative spelling was fixed.
+    const victimDir = join(outside, "victim");
+    mkdirSync(join(victimDir, ".ssh"), { recursive: true });
+    writeFileSync(join(victimDir, ".ssh", "authorized_keys"), "ssh-key\n");
+    const usrlink = join(policy.root, "usrlink");
+    symlinkSync(outside, usrlink);
+    const homeLink = join(policy.home, "link");
+    mkdirSync(policy.home, { recursive: true });
+    symlinkSync(outside, homeLink);
+    for (const command of [
+      `echo pwn > ${usrlink}/../victim/.ssh/authorized_keys`,
+      `cat ${usrlink}/../victim/.ssh/authorized_keys`,
+      "echo pwn > ~/link/../victim/.ssh/authorized_keys"
+    ]) {
+      expect(decideToolCall("bash", { command }, policy, policy.root, false).block, command).toBeDefined();
+    }
+  });
+
+  it("a quoted command is judged on what is inside the quotes", () => {
+    // `bash -c 'cat /etc/shadow'` is the same literal path with quotes around it.
+    for (const command of [`bash -c 'cat /etc/shadow'`, `python -c 'print(open("/etc/shadow").read())'`]) {
+      expect(decideToolCall("bash", { command }, policy, policy.root, false).block, command).toBeDefined();
+    }
+  });
+
+  it("still allows the ordinary in-root relative case", () => {
+    mkdirSync(join(policy.root, "src"), { recursive: true });
+    expect(decideToolCall("bash", { command: "cat src/index.ts" }, policy, policy.root, false).block).toBeUndefined();
+    expect(decideToolCall("bash", { command: "cp src/a.ts src/b.ts" }, policy, policy.root, false).block).toBeUndefined();
+    expect(decideToolCall("read", { path: "src/index.ts" }, policy, policy.root, false).block).toBeUndefined();
+  });
+});
+
 describePosix("decideToolCall", () => {
   const read = (path: string) => decideToolCall("read", { path }, policy, policy.root, false);
 

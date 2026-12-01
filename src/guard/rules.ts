@@ -147,7 +147,10 @@ export function resolveCandidate(raw: string, policy: GuardPolicy, cwd: string):
     return policy.home;
   }
   if (text.startsWith("~/")) {
-    text = path.join(policy.home, text.slice(2));
+    // Glued, not joined: `path.join` cancels `..` before any symlink is read, and
+    // `<home>/link/../victim/.ssh/authorized_keys` is a symlink spelling whose
+    // `..` only means anything once the link has been followed.
+    text = `${policy.home}/${text.slice(2)}`;
   } else if (text.startsWith("~") && text !== "~") {
     // `~barry/x` is another user's home, not this home plus a directory called
     // barry. Expanding it is what makes the judgement name the real file. A user
@@ -164,7 +167,7 @@ export function resolveCandidate(raw: string, policy: GuardPolicy, cwd: string):
     // The variable form is what a shell command carries literally; expanding it
     // against the JAIL home is what makes `cat ~/.ssh/id_ed25519` a miss instead
     // of a handover.
-    text = path.join(policy.home, text.slice(text.startsWith("$HOME/") ? 6 : bracedHome.length));
+    text = `${policy.home}/${text.slice(text.startsWith("$HOME/") ? 6 : bracedHome.length)}`;
   } else if (!path.isAbsolute(text)) {
     // Glued together, never resolved: `path.resolve(cwd, "link/../x")` and
     // `path.join` both cancel the `..` before any symlink is consulted, which is
@@ -173,7 +176,9 @@ export function resolveCandidate(raw: string, policy: GuardPolicy, cwd: string):
     const base = path.resolve(cwd);
     text = text.startsWith(path.sep) ? base + text : `${base}${path.sep}${text}`;
   } else {
-    text = path.resolve(text);
+    // Absolute: passed through. `path.resolve` would cancel `usrlink/../victim`,
+    // and the walk below is what gives `..` its meaning.
+    text = text.replace(/\/\/+/g, path.sep);
   }
   return realish(text);
 }
@@ -278,18 +283,61 @@ export function pathsInCommand(command: string): string[] {
   for (const raw of tokenize(command)) {
     const token = raw.replace(/^["']+|["']+$/g, "");
     if (!token) continue;
+    // A token that still contains whitespace can only have come out of quotes —
+    // and quoted shell text is the same instruction with a wrapper on it. Measured
+    // before this rule: `cat /etc/shadow` blocked, while `bash -c 'cat /etc/shadow'`
+    // and `python -c 'print(open("/etc/shadow").read())'` were allowed.
+    if (/\s/.test(token)) {
+      out.push(...pathsInCommand(token));
+      continue;
+    }
     // A `file://` URL names a local file (pi resolves it as one), so it stays a
     // candidate; only remote schemes and scp-style remotes name a host.
     if (/^(https?|ssh|git|ftp|s3|gs|npm|github):\/\//i.test(token)) continue;
     if (/^[A-Za-z0-9._-]+:[^\s/]*$/.test(token) && !token.startsWith("file:")) continue;
     if (isPathShaped(token)) out.push(token);
   }
+  // Then the raw text, because a path can sit inside code rather than in a token:
+  // `python -c 'print(open("/etc/shadow").read())'` has no whitespace-separated
+  // path at all. Absolute paths only — a relative fragment inside a string is
+  // usually prose, and an absolute path almost never is.
+  for (const match of command.matchAll(ABSOLUTE_IN_TEXT)) {
+    const found = match[1];
+    if (found && !out.includes(found)) out.push(found);
+  }
   return out;
 }
 
-/** Absolute, `@`/`file://` spelled, home- or variable-rooted, or traversing. */
+/**
+ * An absolute path embedded in anything: quotes, parentheses, an argument string.
+ * The character before it may not be one that makes it part of a larger token —
+ * `https://host/etc/passwd` and `s3://bucket/key` name a remote, `1.2.3.4:/x` names
+ * a host — so a scheme or a colon disqualifies the match.
+ */
+const ABSOLUTE_IN_TEXT =
+  /(?:^|[\s"'`>=({[(,;])(\/(?:[^\s"'`)\]},;:|&<>]|(?<=\\)\/)+)/g;
+
+/**
+ * Absolute, `@`/`file://` spelled, home- or variable-rooted, traversing — or
+ * simply a path with a separator in it.
+ *
+ * The separator case is not optional. A repo may ship a `data/` or `node_modules`
+ * entry that points outside itself, and `cat secrets/shadow` through such a link
+ * is the same read as `cat /etc/shadow`. Measured before this rule existed:
+ * `cp source.txt data/copied.txt` was ALLOW and wrote a real file outside the
+ * root, because a relative operand was never collected, so nothing judged it.
+ * Judging every separator token is cheap — one that resolves inside the root is
+ * allowed on the spot.
+ */
 export function isPathShaped(token: string): boolean {
+  // A URL or an scp-style remote names somewhere else, not a file: judging
+  // `https://example.com/etc/passwd` as a local path would resolve it under the
+  // root and hide the fact that nothing local is touched. `@/abs` is NOT such a
+  // spelling — a leading `@` is how tools prefix a path, and it stays judged.
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(token)) return false;
+  if (/^[^/@:]+@[^/@:]+:/.test(token)) return false;
   return (
+    token.includes("/") ||
     token.startsWith("/") ||
     token.startsWith("@/") ||
     token.startsWith("file://") ||
@@ -320,7 +368,10 @@ export function isPathShaped(token: string): boolean {
  */
 export function writeTargetsInCommand(command: string): string[] {
   const out: string[] = [];
-  const tokens = tokenizeRaw(command);
+  // Quoted text is walked too: `bash -c 'echo key > ~/.ssh/authorized_keys'`
+  // carries its redirect inside the quotes, and one level of wrapper is exactly
+  // what `sh -c`, `bash -c`, `python -c` and `find -exec` use.
+  const tokens = expandQuoted(tokenizeRaw(command), command);
   for (let i = 0; i < tokens.length; i += 1) {
     const token = tokens[i]!;
     // `> f`, `>> f`, `2> f`, `&> f`, `>| f` — the target is the next token, or
@@ -381,6 +432,25 @@ function operandPaths(tokens: string[]): string[] {
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
     const clean = token.replace(/^["']+|["']+$/g, "");
     if (isPathShaped(clean)) out.push(clean);
+  }
+  return out;
+}
+
+/**
+ * Tokens of quoted text, added to the tokens of the command around them.
+ *
+ * A token that contains whitespace survived quote-stripping, so it was quoted, so
+ * it is a program's argument — and `sh -c`, `python -c` and `find -exec` carry a
+ * whole command in there. Re-tokenizing it is what makes a redirect or an operand
+ * inside the quotes visible.
+ */
+function expandQuoted(tokens: string[], command: string): string[] {
+  const out = [...tokens];
+  for (const token of tokens) {
+    const inner = token.replace(/^["']+|["']+$/g, "");
+    if (inner === token || !/\s/.test(inner)) continue;
+    if (command.split(inner).length < 2) continue;
+    out.push(...tokenizeRaw(inner));
   }
   return out;
 }
@@ -559,6 +629,22 @@ export function decideToolCall(
       if ((writing || writes.has(resolved)) && !isWritable(resolved, policy)) {
         return { block: { reason: `${resolved} is read-only inside the guard` }, checked };
       }
+    }
+  }
+
+  // A write target is judged on its own, not only when it also happens to appear
+  // among the candidates. `cp source.txt data/copied.txt` reads a file inside the
+  // root and writes through a link that leaves it: reading the source says
+  // nothing about where the copy lands.
+  for (const target of writes) {
+    if (checked.includes(target)) continue;
+    checked.push(target);
+    const verdict = classifyResolved(target, policy);
+    if (!verdict.allowed) {
+      return { block: { reason: `${target} is ${verdict.reason} (${target})` }, checked };
+    }
+    if (!isWritable(target, policy)) {
+      return { block: { reason: `${target} is read-only inside the guard` }, checked };
     }
   }
   return { checked };
