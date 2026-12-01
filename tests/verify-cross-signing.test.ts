@@ -160,12 +160,22 @@ describe("statusLines", () => {
 });
 
 describe("key bundle files", () => {
-  it("writes 0600 and reports it, and flags a loose mode", () => {
+  it("writes the bundle and reads it back", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-courier-verify-"));
+    const bundle = path.join(dir, "cross-signing.json");
+    writeKeyBundle(bundle, { master_key: { private: "secret" } });
+    expect(keyBundleStatus(bundle).exists).toBe(true);
+    expect(readKeyBundle(bundle)).toEqual({ master_key: { private: "secret" } });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  // Mode bits are POSIX: on Windows `stat.mode` reports 0o666 for a file written
+  // with 0o600, so asserting them there would test the runner, not the code.
+  it.skipIf(process.platform === "win32")("writes 0600 and reports it, and flags a loose mode", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-courier-verify-"));
     const bundle = path.join(dir, "cross-signing.json");
     writeKeyBundle(bundle, { master_key: { private: "secret" } });
     expect(keyBundleStatus(bundle)).toMatchObject({ exists: true, mode: "600", worldReadable: false });
-    expect(readKeyBundle(bundle)).toEqual({ master_key: { private: "secret" } });
     fs.chmodSync(bundle, 0o644);
     expect(keyBundleStatus(bundle).worldReadable).toBe(true);
     fs.rmSync(dir, { recursive: true, force: true });

@@ -37,7 +37,8 @@ function fakePresetRpc(
 function makePM(
   projects: Record<string, ProjectConfig>,
   multiProject = true,
-  presetFace?: { setModel: ReturnType<typeof vi.fn>; setThinkingLevel: ReturnType<typeof vi.fn>; models: Array<{ provider: string; id: string }> }
+  presetFace?: { setModel: ReturnType<typeof vi.fn>; setThinkingLevel: ReturnType<typeof vi.fn>; models: Array<{ provider: string; id: string }> },
+  platform: NodeJS.Platform = "linux"
 ) {
   const rpcs: ReturnType<typeof fakeRpc>[] = [];
   const spawnOpts: Array<{ cwd?: string; args?: string[]; label?: string }> = [];
@@ -58,6 +59,10 @@ function makePM(
       return r as unknown as PiRpc;
     }) as unknown as NonNullable<ConstructorParameters<typeof ProjectManager>[0]["rpcFactory"]>,
     notifyRoom: (roomId, text) => notices.push({ roomId, text }),
+    // The path guard is POSIX-only, so the guard tests have to pin the platform
+    // they describe: inheriting the host would make the same file assert two
+    // different things on the two CI legs.
+    platform,
   });
   return { pm, rpcs, defaultRpc, store, notices, spawnOpts };
 }
@@ -122,6 +127,23 @@ describe("ProjectManager.getRpcForRoom and the path guard", () => {
     store.update({ projects: { "!a:s": { name: "guard", workdir: gone, guard: true } } });
     await expect(pm.getRpcForRoom("!a:s")).rejects.toThrow(/guard|守护/);
     expect(rpcs).toHaveLength(0);
+  });
+
+  // The refusal to arm a guard on Windows is half the POSIX-only declaration, and
+  // until the platform was injectable it was the one rule in this file that no
+  // test could reach from a Linux runner.
+  it("refuses to start a guarded room on win32 instead of running it unguarded", async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "pm-guard-")));
+    const { pm, rpcs, store } = makePM({ "!a:s": { name: "guard", workdir: root } }, false, undefined, "win32");
+    store.update({ projects: { "!a:s": { name: "guard", workdir: root, guard: true } } });
+    await expect(pm.getRpcForRoom("!a:s")).rejects.toThrow(/Windows|POSIX/);
+    expect(rpcs).toHaveLength(0);
+  });
+
+  it("an unguarded room still starts on win32 (the guard is opt-in)", async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "pm-guard-")));
+    const { pm, defaultRpc, store } = makePM({ "!a:s": { name: "plain", workdir: root } }, false, undefined, "win32");
+    expect(await pm.getRpcForRoom("!a:s")).toBe(defaultRpc);
   });
 
   it("starts the same room unguarded once the guard is switched off", async () => {

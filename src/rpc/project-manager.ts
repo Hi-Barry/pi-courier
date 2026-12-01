@@ -42,6 +42,10 @@ export interface ProjectManagerOptions {
   /** 项目房单行提示(issue #119:预设应用/失败回执)。组合根接线到
    *  sendReply;缺省 = 静默(测试与无传输部署)。 */
   notifyRoom?: (roomId: string, text: string) => void;
+  /** Platform seam for the guard's POSIX-only rule (tests pin it; production
+   *  leaves it undefined and gets `process.platform`). Without it the rule that
+   *  exists for Windows could only ever be executed on Windows. */
+  platform?: NodeJS.Platform;
 }
 
 /** 项目会话目录的固定缺省名(单一持有:派生名与回退路径都从它拼 —— 审计工程批 票19)。 */
@@ -107,6 +111,7 @@ export class ProjectManager {
   private store: ConfigStore;
   private newRpc: (options: PiRpcOptions) => PiRpc;
   private notifyRoom: (roomId: string, text: string) => void;
+  private platform: NodeJS.Platform;
   /** roomId -> PiRpc for project rooms (lazily started). */
   private projectRpcs = new Map<string, PiRpc>();
 
@@ -118,6 +123,7 @@ export class ProjectManager {
     this.store = opts.store;
     this.newRpc = opts.rpcFactory ?? ((options) => new PiRpc(options));
     this.notifyRoom = opts.notifyRoom ?? (() => {});
+    this.platform = opts.platform ?? process.platform;
   }
 
   /** Current projects mapping (roomId -> entry) — in-memory, no disk read. */
@@ -233,7 +239,7 @@ export class ProjectManager {
     // than run with the fence silently gone. The router already turns a throw
     // from here into a reply in that room.
     if (entry.guard) {
-      if (process.platform === "win32") {
+      if (this.platform === "win32") {
         // Declared POSIX-only, so a guarded binding that arrives here (armed on
         // Linux, config copied over) must not start unconstrained on a platform
         // where none of the rules describe the filesystem.

@@ -1169,6 +1169,9 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
     // is written and would (rightly) refuse an invented one first.
     const guardDir = mkdtempSync(join(tmpDir, "guard-"));
     pm.registerProject("!resolved:server", resolve(guardDir), "proj");
+    // Platform pinned: on a Windows runner arming a guard is correctly refused,
+    // and this test is about which name the room was found under.
+    controller = withPlatform("linux");
     await handle("/pmctl guard #smaltino:server on");
     expect(roomOps.resolveRoomId).toHaveBeenCalledWith("#smaltino:server");
     expect(pm.setProjectGuard).toHaveBeenCalledWith("!resolved:server", true);
@@ -1182,6 +1185,7 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
 
   it("names the alias it could not resolve instead of guarding nothing", async () => {
     (roomOps.resolveRoomId as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
+    controller = withPlatform("linux");
     await handle("/pmctl guard #ghost:server on");
     expect(pm.setProjectGuard).not.toHaveBeenCalled();
     expect(replies.at(-1)).toContain("找不到房间");
@@ -1244,6 +1248,7 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
   it("guard on flips the flag and writes a starting AGENTS.md", async () => {
     const guardDir = mkdtempSync(join(tmpDir, "guard-"));
     pm.registerProject("!room:server", resolve(guardDir), "proj");
+    controller = withPlatform("linux");
     await handle("/pmctl guard !room:server on");
     expect(pm.setProjectGuard).toHaveBeenCalledWith("!room:server", true);
     expect(replies.at(-1)).toContain("已开启护栏");
