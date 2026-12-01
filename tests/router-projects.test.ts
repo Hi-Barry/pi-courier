@@ -99,7 +99,13 @@ function makeFixtures(opts: { multiProject?: boolean; managementRoomAdoptionAllo
   const roomOps = {
     // Aliases reach the bridge whenever Element copies a room link; the fake has
     // to answer like the transport does or the alias tests below assert nothing.
-    resolveRoomId: vi.fn(async (idOrAlias: string) => (idOrAlias.startsWith("#") ? "!group:server" : idOrAlias)),
+    // A transport method reads `this`, so the fake does too. It used to be a bare
+    // arrow, which is why the router passing it unbound — losing the receiver,
+    // swallowing the TypeError, storing the alias verbatim — passed CI.
+    resolveRoomPrefix: "!",
+    resolveRoomId: vi.fn(async function (this: { resolveRoomPrefix: string }, idOrAlias: string) {
+      return idOrAlias.startsWith("#") ? `${this.resolveRoomPrefix}group:server` : idOrAlias;
+    }),
     createRoom: vi.fn().mockResolvedValue("!newroom:server"),
     createProjectRoom: vi.fn().mockResolvedValue("!newproj:server"),
     createSpace: vi.fn().mockResolvedValue("!space:server"),

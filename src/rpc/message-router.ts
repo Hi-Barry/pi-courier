@@ -965,7 +965,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         // key matches the events it governs.
         const commandText =
           roomOps?.resolveRoomId && /^\/(enable|disable)(\s|$)/.test(text)
-            ? await normalizeChannelArgument(text, roomOps.resolveRoomId)
+            ? // Bound, not bare: resolveRoomId is a method, and passing it unbound
+            // loses `this`; the TypeError is swallowed downstream and the alias
+            // is stored verbatim, which is the bug this line exists to fix.
+            await normalizeChannelArgument(text, roomOps.resolveRoomId.bind(roomOps))
             : text;
         const result = handleAdminCommand(auth, {
           text: commandText,
