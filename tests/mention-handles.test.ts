@@ -39,6 +39,15 @@ describe("extractHandles", () => {
     expect(extractHandles('quoted "@ada:example.org" here')).toEqual(["ada:example.org"]);
   });
 
+  it("finds a handle written inside Chinese with no spaces at all (PR #365)", () => {
+    // The boundary classes used to be \p{L}, so a CJK letter next to the handle
+    // ended the match by failing it. A test written with one space — 「請 @ada」 —
+    // passed while the sentence the reviewer wrote found nobody.
+    expect(extractHandles("请@ada看一下")).toEqual(["ada"]);
+    expect(extractHandles("你好@bob")).toEqual(["bob"]);
+    expect(extractHandles("**@ada** 来了")).toEqual(["ada"]);
+  });
+
   it("keeps a whole MXID, port and all, instead of truncating it", () => {
     expect(extractHandles("ask @ada:example.org:8448 first")).toEqual(["ada:example.org:8448"]);
     expect(extractHandles("@ada:example.org、@bob")).toEqual(["ada:example.org", "bob"]);

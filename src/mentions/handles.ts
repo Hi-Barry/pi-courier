@@ -35,7 +35,13 @@ const HANDLE_RE =
   // backtracked the server away and matched `@ada`, truncating a handle that
   // was written in full. Boundaries are now "not part of an MXID", which is
   // the rule that was always meant.
-  /(?<![\p{L}\p{N}._%+-])@([\p{L}\p{N}._=+-]+(?::[\p{L}\p{N}.-]+(?::\p{N}+)?)?)(?![\p{L}\p{N}._/-])/gu;
+  //
+  // "Not part of an MXID" is spelled in ASCII, and that is the whole fix for
+  // Chinese without a space: 请@ada看一下 has a letter on each side of the handle,
+  // and a CJK sentence has no spaces to lean on. Matrix localparts are ASCII, so
+  // a CJK letter was never part of a handle anyway — and it still keeps an
+  // e-mail's localpart out, which is what the lookbehind was for.
+  /(?<![A-Za-z0-9._%+-])@([A-Za-z0-9._=+-]+(?::[A-Za-z0-9.-]+(?::\d+)?)?)(?![A-Za-z0-9._/-])/g;
 
 /** Code is not prose: `@Override`, `@0x1f`, `@keyframes` and every decorator
  *  live in code spans and fences, where no human is being addressed. */
