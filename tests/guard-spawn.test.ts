@@ -10,12 +10,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { ConfigStore } from "../src/config";
 import { setRuntimeLayoutForTests } from "../src/config";
 import type { Layout } from "../src/paths";
 import { ProjectManager } from "../src/rpc/project-manager";
-import { guardExtensionPath, guardEnvironment, guardHomeDir, piAgentDir } from "../src/guard/spawn";
+import { guardExtensionPath, guardEnvironment, guardHomeDir, guardRootProblem, piAgentDir } from "../src/guard/spawn";
 import type { RpcEventListener } from "@earendil-works/pi-coding-agent";
 import type { PiRpc, PiRpcOptions } from "../src/rpc/pi-rpc";
 
@@ -79,6 +80,11 @@ afterEach(() => {
 });
 
 describePosix("guarding a room at spawn", () => {
+  it("refuses a root that contains the bridge's own tree", () => {
+    const repoRoot = fileURLToPath(new URL("..", import.meta.url));
+    expect(guardRootProblem(resolve(repoRoot))).toBe("bridge");
+  });
+
   it("loads the guard, refuses project resources, and rewrites home", async () => {
     const root = realRoot("room");
     const { pm, spawned } = makePM({ "!guard:s": { workdir: root, guard: true } });

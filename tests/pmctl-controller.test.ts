@@ -1206,6 +1206,14 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
     expect(replies.at(-1)).toContain("该目录还不存在");
   });
 
+  it("refuses a regular file, not only a missing directory", async () => {
+    const file = join(tmpDir, "not-a-directory.txt");
+    writeFileSync(file, "x");
+    await handle("/pmctl bind !room:server " + file);
+    expect(pm.registerProject).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("不是一个目录");
+  });
+
   // A guard containing the bridge is the bridge guarded inside itself: from there
   // a session can edit the bridge, its config and its access token.
   it("refuses a root that contains the bridge itself", async () => {

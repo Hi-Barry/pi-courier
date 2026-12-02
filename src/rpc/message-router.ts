@@ -25,7 +25,6 @@ import {
   extractTextFromMessage,
   formatToolCalls,
   hasToolCalls,
-  partitionToolCalls,
   splitMessage,
   truncate,
   truncateLine,
@@ -47,7 +46,8 @@ import { workflowCardLabels } from "../workflow/render.js";
 import type { PersistedAttachmentEntry } from "./attachment-ledger.js";
 import { AttachmentLedger } from "./attachment-ledger.js";
 import { BacklogInbox } from "./backlog-inbox.js";
-import { ToolTurnCards, WorkflowProgressCards } from "./card-session.js";
+import { CHAT_MESSAGE_SPLIT_LIMIT } from "./card-limits.js";
+import { WorkflowProgressCards } from "./card-session.js";
 import { handleLoginFamily, handlePmctlFamily, normalizeDetailLine } from "./command-dispatch.js";
 import {
   type BashTracker,
@@ -71,6 +71,7 @@ import type { QueueSnapshotStore } from "./queue-snapshots.js";
 import { RECAP_MIN_TURNS, RecapBusyError, RecapEmptyError, RecapLedger, recapCardTitle, recapCcPrefix, renderRecapCard } from "./recap.js";
 import { RpcRestartHooks } from "./restart-hooks.js";
 import { RpcTransientState } from "./rpc-transient-state.js";
+import { RunTimeline } from "./run-timeline.js";
 import { extractUserText, type MirroredEntry, MirrorManager } from "./session-mirror.js";
 import { appendStatusFooter, collectStatusFooter } from "./status-footer.js";
 
@@ -449,18 +450,24 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   const recapLedger = new RecapLedger();
 
   // ── 卡片机件(#354,评审卡2:机件沉到编辑缝下)────────────────────────
-  // 工具循环活卡与工作流进度卡的两台状态机整体迁入 card-session.ts:机件
-  // 单点(代次捕获/在途写回作废/重启失效,此前复制两份;活卡 bug 曾连续
-  // 三条 spec 回炉),策略各自成类(降级直发 vs 放大间隔重试、FIFO 出站链
-  // vs fire-and-forget、节流/终态仅工作流有)。router 只剩编排:轮次边界
-  // 清卡、段落派发喂卡、快照喂工作流账本。
-  const toolCards = new ToolTurnCards({
-    ...(deps.editReply !== undefined && deps.sendLiveCard !== undefined
-      ? { seam: { editReply: deps.editReply, sendLiveCard: deps.sendLiveCard } }
-      : {}),
-    sendReply,
-    restart: restartHooks,
-  });
+  // 工作流进度卡仍在 card-session;工具时间线换 run 级 RunTimeline(spec #366
+  // 票3):一个 run 一张卡,router 只负责把 turn_end 翻译成 append/finalize。
+  const timelines = new WeakMap<PiRpc, RunTimeline>();
+  const timelineFor = (rpc: PiRpc): RunTimeline | undefined => {
+    const { sendLiveCard, editReply } = deps;
+    if (sendLiveCard === undefined || editReply === undefined) return undefined;
+    let timeline = timelines.get(rpc);
+    if (!timeline) {
+      const created = new RunTimeline({
+        port: { sendLiveCard, editReply, sendReply },
+        throttleMs: () => workflowCardThrottleMs(store.get()),
+      });
+      timeline = created;
+      timelines.set(rpc, created);
+      restartHooks.once(rpc, "run-timeline", () => created.restart());
+    }
+    return timeline;
+  };
   const workflowCards = new WorkflowProgressCards({
     ...(deps.editReply !== undefined && deps.sendLiveCard !== undefined
       ? { seam: { editReply: deps.editReply, sendLiveCard: deps.sendLiveCard } }
@@ -473,33 +480,105 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     restart: restartHooks,
   });
 
-  /** 聚合启用 = 配置开(缺省 true)+ 编辑缝双双注入 + hideToolCalls 关闭。
-   *  配置现读现判:运行时改配置(手编 + 重启,或 / 系命令写路径)即时生效。 */
-  const liveCardAggregation = (): boolean =>
-    aggregateToolTurns(store.get())
-    && !store.get().hideToolCalls
-    && deps.editReply !== undefined
-    && deps.sendLiveCard !== undefined;
+  type RoomToolPolicy = {
+    grouping: "card" | "stream";
+    groupingReason: "card" | "config-off" | "no-seam";
+    visibility: "show" | "hide";
+    visibilityReason: "global-hide" | "room-off" | "room-on" | "guest" | "peer-bot" | "owner";
+  };
 
-  // 票06(spec #299):房间级工具流三态(auto/on/off)解析单点。显式 on/off
-  // 覆盖一切 —— 但 "on" 仍需活卡缝齐备且全局 hideToolCalls 未开(全局开关
-  // 保留为 kill-switch,评审整改:不再绕过),否则降级 off 防工具行无声丢失。
-  // auto:协作房关(本房绑定为 guest,或登记簿已见对端 bot —— 决定11
-  // "含客座的协作房=关"对 owner 侧同样成立);owner 单 bot 房跟随全局现状。
-  // 活卡与 typing 互补不同时开:工具流开的房活卡表活,关的房 typing 表活
-  // (活卡房 turn_start 不再发 typing,系本票有意变化,替代 1.6.x 的无条件首拍)。
-  const roomToolCallsMode = (roomId: string): "on" | "off" => {
-    // 读侧意图方法(#356):房间设置与 guest 模式都经 ProjectManager 的
-    // 意图方法取 —— projectMap 返回形状不再外泄,可选链退役。
-    const setting = projectManager.showToolCallsForRoom(roomId);
-    if (setting === "off") return "off";
-    if (setting === "on") {
-      return deps.sendLiveCard !== undefined && deps.editReply !== undefined && !store.get().hideToolCalls
-        ? "on"
-        : "off";
+  type AutoVisibility = Pick<RoomToolPolicy, "visibility" | "visibilityReason"> & { roomId: string };
+
+  /** 分组只看全局聚合开关 + 编辑缝,与可见性彻底分开(spec #366 票2)。 */
+  const resolveGrouping = (): Pick<RoomToolPolicy, "grouping" | "groupingReason"> => {
+    if (!aggregateToolTurns(store.get())) return { grouping: "stream", groupingReason: "config-off" };
+    if (deps.editReply === undefined || deps.sendLiveCard === undefined) {
+      return { grouping: "stream", groupingReason: "no-seam" };
     }
-    const collabRoom = projectManager.isGuestRoom(roomId) || (botRegistry.cached(roomId)?.size ?? 0) > 0;
-    return collabRoom ? "off" : liveCardAggregation() ? "on" : "off";
+    return { grouping: "card", groupingReason: "card" };
+  };
+
+  /** auto 判定:guest 优先;登记簿必须排除机器人自己(spec #366 修 #299 回归)。 */
+  const resolveAutoVisibility = (
+    roomId: string,
+    bots: ReadonlySet<string>
+  ): Pick<RoomToolPolicy, "visibility" | "visibilityReason"> => {
+    if (projectManager.isGuestRoom(roomId)) return { visibility: "hide", visibilityReason: "guest" };
+    const selfId = roomOps?.getBotUserId?.();
+    const hasPeer = [...bots].some((id) => id !== selfId);
+    return hasPeer
+      ? { visibility: "hide", visibilityReason: "peer-bot" }
+      : { visibility: "show", visibilityReason: "owner" };
+  };
+
+  /** run 起点冻结的 auto 判定;必须带 roomId —— 共享默认 rpc 可在 run 中途
+   *  改绑房间,不记房间会把旧房的判定套到新房(评审整改)。 */
+  const autoVisibility = new WeakMap<PiRpc, AutoVisibility>();
+  /** run 起点冻结的分组模式:mid-run 改 aggregateToolTurns 只影响下一 run。 */
+  const groupingSnapshot = new WeakMap<PiRpc, Pick<RoomToolPolicy, "grouping" | "groupingReason">>();
+  const autoFor = (
+    rpc: PiRpc,
+    roomId: string
+  ): Pick<RoomToolPolicy, "visibility" | "visibilityReason"> | undefined => {
+    const snap = autoVisibility.get(rpc);
+    return snap?.roomId === roomId ? snap : undefined;
+  };
+
+  const needsTyping = (policy: RoomToolPolicy): boolean =>
+    policy.visibility === "hide" || policy.grouping === "stream";
+
+  // 票06(spec #299)三态 + spec #366 分离:显式 off=隐藏、on=显示;auto 只看
+  // guest/对端 bot。kill-switch(全局 hideToolCalls)优先级最高,立即生效。
+  const resolveRoomToolPolicy = (
+    roomId: string,
+    autoOverride?: Pick<RoomToolPolicy, "visibility" | "visibilityReason">,
+    groupingOverride?: Pick<RoomToolPolicy, "grouping" | "groupingReason">
+  ): RoomToolPolicy => {
+    const grouping = groupingOverride ?? resolveGrouping();
+    if (store.get().hideToolCalls) {
+      return { ...grouping, visibility: "hide", visibilityReason: "global-hide" };
+    }
+    const setting = projectManager.showToolCallsForRoom(roomId);
+    if (setting === "off") return { ...grouping, visibility: "hide", visibilityReason: "room-off" };
+    if (setting === "on") return { ...grouping, visibility: "show", visibilityReason: "room-on" };
+    const auto = autoOverride ?? resolveAutoVisibility(roomId, botRegistry.lastKnown(roomId) ?? new Set());
+    return { ...grouping, ...auto };
+  };
+
+  /** 命令/status 用:主动刷新登记簿后再判 auto(不受 60s TTL 影响)。 */
+  const resolveAutoVisibilityFresh = async (
+    roomId: string
+  ): Promise<Pick<RoomToolPolicy, "visibility" | "visibilityReason">> =>
+    resolveAutoVisibility(roomId, await botRegistry.botsOf(roomId));
+
+  const visibilityLabel = (visibility: RoomToolPolicy["visibility"]): string =>
+    t(visibility === "show" ? "collab.tools.visibility.shown" : "collab.tools.visibility.hidden");
+
+  const groupingLabel = (policy: Pick<RoomToolPolicy, "grouping" | "groupingReason">): string => {
+    if (policy.grouping === "card") return t("collab.tools.grouping.card");
+    const label = t("collab.tools.grouping.stream");
+    const reason =
+      policy.groupingReason === "config-off"
+        ? t("collab.tools.grouping.configOff")
+        : t("collab.tools.grouping.noSeam");
+    return `${label}(${reason})`;
+  };
+
+  const visibilityReasonLabel = (reason: RoomToolPolicy["visibilityReason"]): string => {
+    switch (reason) {
+      case "global-hide":
+        return t("collab.tools.reason.globalHide");
+      case "room-off":
+        return t("collab.tools.reason.roomOff");
+      case "room-on":
+        return t("collab.tools.reason.roomOn");
+      case "guest":
+        return t("collab.tools.reason.guest");
+      case "peer-bot":
+        return t("collab.tools.reason.peerBot");
+      case "owner":
+        return t("collab.tools.reason.owner");
+    }
   };
 
 
@@ -507,6 +586,8 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   /** 卡片投递:当前房间必发;多工程下有管理房且不同于本房间时抄送一份
    *  「📋 <项目名> 交接卡」,沉淀为该项目的干活日志时间线。 */
   const deliverRecapCard = async (rpc: PiRpc, body: string, origin: { chatId: string; transport: string }): Promise<void> => {
+    // 交接卡投递前先结算时间线:迟到工具行必须先落卡,不能排在交接卡之后。
+    await timelineFor(rpc)?.finalize();
     let context: string | null = null;
     try {
       context = (await collectStatusFooter(rpc)).context;
@@ -525,13 +606,13 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     // 卡片按普通回复同款分片:模型超字数(200 字是纪律不是硬约束)时,
     // 超长单条会撞 Matrix 事件大小上限 —— 分片保证卡片一定送达。
     const ccPrefix = project ? `${recapCcPrefix(project)}\n\n` : "";
-    for (const chunk of splitMessage(card, 4000)) {
+    for (const chunk of splitMessage(card, CHAT_MESSAGE_SPLIT_LIMIT)) {
       await sendReply(origin.chatId, origin.transport, chunk);
     }
     const managementRoom = managementRoomId(store.get());
     if (managementRoom && managementRoom !== origin.chatId) {
       const ccBody = `${ccPrefix}${card}`;
-      for (const chunk of splitMessage(ccBody, 4000)) {
+      for (const chunk of splitMessage(ccBody, CHAT_MESSAGE_SPLIT_LIMIT)) {
         await sendReply(managementRoom, origin.transport, chunk);
       }
     }
@@ -752,7 +833,9 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     for (const [chatId, room] of [...typingBeats]) {
       if (Date.now() - room.sinceMs > TYPING_HEARTBEAT_MAX_MS) {
         stopTypingBeat(chatId, true);
-      } else if (roomToolCallsMode(chatId) === "off") {
+      } else if (
+        needsTyping(resolveRoomToolPolicy(chatId, autoFor(room.rpc, chatId), groupingSnapshot.get(room.rpc)))
+      ) {
         lastTypingRenewalAt.set(chatId, Date.now());
         sendTypingSafe(chatId, room.transport);
       } else {
@@ -956,10 +1039,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         const { msg, text } = ctx;
         if (msg.isGroupChat || (!text.startsWith("/") && !/^\d{6}$/.test(text))) return false;
         const cmdName = text.split(/\s+/)[0].toLowerCase();
-        // Help names are listings, not admin surface: `/help` is also swallowed by
+// Help names are listings, not admin surface: `/help` is also swallowed by
         // Element's composer, which is why `/commands` and `/pi-help` exist.
         if (text.startsWith("/") && ["/help", "/commands", "/pi-help"].includes(cmdName)) return false;
-        // `/enable #alias:server all` used to store the alias verbatim, and an
+// `/enable #alias:server all` used to store the alias verbatim, and an
         // alias key can never be hit by an exact room-id lookup — the room stayed
         // disabled while the config said enabled. Resolve before writing, so the
         // key matches the events it governs.
@@ -970,6 +1053,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
             // is stored verbatim, which is the bug this line exists to fix.
             await normalizeChannelArgument(text, roomOps.resolveRoomId.bind(roomOps))
             : text;
+        const toolGrouping = resolveGrouping();
         const result = handleAdminCommand(auth, {
           text: commandText,
           userId: msg.userId,
@@ -982,7 +1066,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           // 缺省未写 = 开,所以这里传**生效值**而非原始字段:否则新鲜配置上第一次
           // 翻转会从「(未写)开」翻成「显式开」—— 看起来像命令没反应。
           readReceipts: store.get().readReceipts !== false,
-          // /channels is a DM command, so the operator reads it to decide what a
+// /channels is a DM command, so the operator reads it to decide what a
           // room is. Two facts the channel entry cannot answer on its own:
           // whether that room is guarded (it lives on the project binding) and
           // whether the key itself can ever match an event (alias keys are
@@ -995,6 +1079,8 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
               ? t("router.channels.guarded", { workdir: bound.workdir })
               : t("router.channels.bound", { workdir: bound.workdir });
           },
+          toolGrouping: toolGrouping.grouping,
+          toolGroupingReason: toolGrouping.groupingReason,
         });
         if (!result.handled) return false;
         // 审计(issue #124):纯模块裁决事件名,router 落账 —— 认证与信任
@@ -1105,12 +1191,39 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           return true;
         }
         const arg = text.split(/\s+/)[1]?.toLowerCase() ?? "";
+        if (arg === "status") {
+          // 只有 auto 需要刷新登记簿;显式 on/off 的生效原因不依赖它,
+          // 不额外打一次房间状态/改缓存。
+          const setting = projectManager.showToolCallsForRoom(msg.chatId);
+          const auto = setting === "auto" ? await resolveAutoVisibilityFresh(msg.chatId) : undefined;
+          const mode = resolveRoomToolPolicy(msg.chatId, auto);
+          await sendReply(
+            msg.chatId,
+            msg.transport,
+            t("collab.tools.status", {
+              visibility: visibilityLabel(mode.visibility),
+              reason: visibilityReasonLabel(mode.visibilityReason),
+              grouping: groupingLabel(mode),
+            })
+          );
+          return true;
+        }
         if (arg !== "auto" && arg !== "on" && arg !== "off") {
           await sendReply(msg.chatId, msg.transport, t("collab.tools.usage"));
           return true;
         }
         projectManager.setRoomShowToolCalls(msg.chatId, arg);
-        await sendReply(msg.chatId, msg.transport, t("collab.tools.ok", { mode: arg }));
+        const auto = arg === "auto" ? await resolveAutoVisibilityFresh(msg.chatId) : undefined;
+        const mode = resolveRoomToolPolicy(msg.chatId, auto);
+        await sendReply(
+          msg.chatId,
+          msg.transport,
+          t("collab.tools.ok", {
+            mode: arg,
+            visibility: visibilityLabel(mode.visibility),
+            reason: visibilityReasonLabel(mode.visibilityReason),
+          })
+        );
         return true;
       },
     },
@@ -1711,6 +1824,31 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         }
       });
 
+      // spec #366 票2:auto 判定在 run 起点冻结(带 roomId,共享默认 rpc 中途
+      // 改绑房间时作废旧快照)。必须早于 typing 续期块,否则 agent_start 这
+      // 一拍会读到上一 run 的旧判定。
+      if (event.type === "agent_start") {
+        if (target) {
+          autoVisibility.set(rpc, {
+            roomId: target.chatId,
+            ...resolveAutoVisibility(target.chatId, botRegistry.lastKnown(target.chatId) ?? new Set()),
+          });
+          groupingSnapshot.set(rpc, resolveGrouping());
+          const policy = resolveRoomToolPolicy(
+            target.chatId,
+            autoVisibility.get(rpc),
+            groupingSnapshot.get(rpc)
+          );
+          log.info(
+            `[tool-timeline] run grouping=${policy.grouping} visibility=${policy.visibility} reason=${policy.visibilityReason}` +
+              (policy.grouping === "stream" ? ` groupingReason=${policy.groupingReason}` : "")
+          );
+        } else {
+          autoVisibility.delete(rpc);
+          groupingSnapshot.delete(rpc);
+        }
+      }
+
       // 票06(spec #299):工具流关闭的房间,回合期间以原生 typing 续期表活
       // (5s 节流;turn_start 已发首拍);turn_end 主动停,不等 10s TTL 尾巴。
       if (target && event.type !== "turn_start") {
@@ -1719,11 +1857,14 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           if (lastTypingRenewalAt.delete(target.chatId)) {
             sendTypingSafe(target.chatId, target.transport, false);
           }
-        } else if (roomToolCallsMode(target.chatId) === "off") {
-          const last = lastTypingRenewalAt.get(target.chatId) ?? 0;
-          if (Date.now() - last >= TYPING_RENEW_INTERVAL_MS) {
-            lastTypingRenewalAt.set(target.chatId, Date.now());
-            sendTypingSafe(target.chatId, target.transport);
+        } else {
+          const mode = resolveRoomToolPolicy(target.chatId, autoFor(rpc, target.chatId), groupingSnapshot.get(rpc));
+          if (needsTyping(mode)) {
+            const last = lastTypingRenewalAt.get(target.chatId) ?? 0;
+            if (Date.now() - last >= TYPING_RENEW_INTERVAL_MS) {
+              lastTypingRenewalAt.set(target.chatId, Date.now());
+              sendTypingSafe(target.chatId, target.transport);
+            }
           }
         }
       }
@@ -1750,17 +1891,20 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       // 标志,杜绝跨对话误追加旧卡;代次随之递增(spec #242),作废在途
       // 步骤的迟到写回。重启失效另由 onRestarted 订阅兜底。
       if (event.type === "agent_start") {
-        toolCards.clear(rpc);
         turnAskers.delete(rpc);
+        const timeline = timelineFor(rpc);
+        if (target) timeline?.beginRun(target);
+        else timeline?.restart();
         return;
       }
 
       if (event.type === "turn_start") {
         if (target?.userId && !turnAskers.has(rpc)) turnAskers.set(rpc, target.userId);
         if (target) {
-          // 票06(spec #299):活卡与 typing 互补不同时开 —— 工具流开的房
-          // 活卡表活(不加 typing,与 1.6.x 一致);关的房 typing 表活。
-          if (roomToolCallsMode(target.chatId) === "off") {
+          // 票06(spec #299):活卡与 typing 互补不同时开 —— 工具流开(card+
+          // show)的房活卡表活;隐藏或逐条流的房 typing 表活。
+          const mode = resolveRoomToolPolicy(target.chatId, autoFor(rpc, target.chatId), groupingSnapshot.get(rpc));
+          if (needsTyping(mode)) {
             sendTypingSafe(target.chatId, target.transport);
             lastTypingRenewalAt.set(target.chatId, Date.now());
             startTypingBeat(target.chatId, target.transport, rpc);
@@ -1788,9 +1932,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         } else {
           fallbackStreak.clear(rpc);
         }
+        const toolMode = resolveRoomToolPolicy(target.chatId, autoFor(rpc, target.chatId), groupingSnapshot.get(rpc));
         const turn = buildTurnReply(
           turnMessage as AssistantMessage,
-          store.get().hideToolCalls,
+          toolMode.visibility === "hide",
           toolCallArgLimit(store.get())
         );
 
@@ -1799,9 +1944,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         const settleVerdict = recapLedger.settleCapture(rpc, turn);
         if (settleVerdict !== "none") {
           log.debug(`[agent] turn_end captured by recap: ${settleVerdict}`);
-          // 终答被捕获 = 工具循环结束(issue #235 票2):一并清活卡;中间轮
-          // 捕获("wait")不动活卡 —— 工具循环还在继续。
-          if (settleVerdict === "settled") toolCards.clear(rpc);
+          // 交接卡投递在 deliverRecapCard 内先 finalize 时间线,这里只等它。
           return;
         }
 
@@ -1831,64 +1974,16 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           return;
         }
 
-        // 活卡聚合(issue #235 票2;内容契约修订 spec #248):聚合启用的
-        // 中间回合交给出站链决策。旁白断链(spec #248):回合带旁白文本时,
-        // 在出站链的单一步骤内 —— 先清活卡(旧卡定稿于既有累积,不再被
-        // 编辑)→ 旁白独立直发(普通消息卡,可分片)→ 工具段落交活卡决策。
-        // 拆卡口径(spec #297):工具行按段消费 —— 大段参数(原始值含换行)
-        // 的调用是拆卡点,独立段先清活卡再单行直发(不进活卡状态、永不被
-        // 后续编辑);普通段照旧无卡开卡/有卡追加。段序即调用序,时间线
-        // 必为「旧卡 →(旁白)→ 独立卡 → 新卡」:普通回复/开卡/编辑在
-        // Matrix transport 走同一条 per-room FIFO,且本步骤与前序步骤经
-        // 出站链串行,顺序由架构保证而非时序运气。
-        // 报错回合绕过聚合:失败行醒目直达,不埋进持续刷新的卡。
-        // hideToolCalls、配置关、编辑缝未注入都落到下方现行派发路径。
-        if (turn.pendingTools && roomToolCallsMode(target.chatId) === "on" && !isErrorTurn) {
-          const narration: string | null = turn.text;
-          const segments = partitionToolCalls(
-            turnMessage as AssistantMessage,
-            toolCallArgLimit(store.get())
-          );
-          toolCards.enqueue(rpc, async () => {
-            if (narration) {
-              // 清卡单一入口含代次递增(spec #242):降级标志随状态一并清除
-              // —— 降级绑定旧卡 event_id 上的编辑失败,断链后的新卡自然重试。
-              toolCards.clear(rpc);
-              for (const chunk of splitMessage(narration, 4000)) {
-                await sendReply(target.chatId, target.transport, chunk).catch(() => {});
-              }
-            }
-            // 降级序列整回合直发(spec #297 评审整改):「每回合一条」覆盖
-            // 混合段回合 —— 段落级结算只在非降级态进行,降级不因独立段中途
-            // 解除(解除只归旁白断链与轮次边界,与旧路径同口径)。
-            if (toolCards.isDegraded(rpc)) {
-              const toolsText: string = turn.toolsText!; // pendingTools+未隐藏 ⇒ 非空
-              for (const chunk of splitMessage(toolsText, 4000)) {
-                await sendReply(target.chatId, target.transport, chunk).catch(() => {});
-              }
-              return;
-            }
-            for (const segment of segments) {
-              if (!segment.standalone) {
-                await toolCards.turn(rpc, target, segment.text);
-                continue;
-              }
-              toolCards.clear(rpc);
-              for (const chunk of splitMessage(segment.text, 4000)) {
-                await sendReply(target.chatId, target.transport, chunk).catch(() => {});
-              }
-            }
-          });
-          return;
-        }
+        // 活卡聚合(spec #366 票3):一个 run 一张时间线卡。工具行与旁白
+        // 按序追加;write/多行 bash/edit 不再独立成条、不再清卡;错误轮
+        // 独立直达但不清卡;终答先结算时间线再独立发送。
+        const timeline = timelineFor(rpc);
+        const cardMode = toolMode.grouping === "card" && timeline !== undefined;
+        const chunks = splitMessage(turn.fullText, CHAT_MESSAGE_SPLIT_LIMIT);
 
-        const chunks = splitMessage(turn.fullText, 4000);
-        // 回复末尾状态脚注:仅收敛终答(pendingTools=false)挂 —— 工具循环
-        // 中间消息不挂(否则 N 步任务挂 N 条);失败回复(stopReason=error)
-        // 与正文同路,一并携带。数据现拉现用(collectStatusFooter 永不抛,
-        // 失败段显示 '?'),多片长文只挂最后一片。fire-and-forget:终答因此
-        // 改为异步出站,但下方绑定释放保持同步原位,不等派发落账。
-        const dispatch = async (): Promise<void> => {
+        // 文本派发单点:错误/终答/旧逐条流共用;终答(cardMode)先结算时间线。
+        const dispatchText = async (finalizeCard: boolean): Promise<void> => {
+          if (finalizeCard && timeline) await timeline.finalize();
           let outgoing = chunks;
           // /togglefooter(hideStatusFooter)关的是这一整段:不取数也不拼接,
           // 终答与未启用脚注时逐字节一致(工具循环中间消息本就不挂)。
@@ -1922,20 +2017,40 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           }
           outgoing.forEach((chunk, index) => {
             const tag = index === 0 && mentionIds.length > 0 ? mentionIds.join("\n") : undefined;
-            sendReply(
-              target.chatId,
-              target.transport,
-              tag ? `${tag}\n${chunk}` : chunk,
-              tag ? { mentionUserIds: mentionIds } : undefined
-            ).catch(() => {});
+            // Pass the options argument only when there is one: the transport seam
+            // treats a bare three-argument call as the no-mentions shape, and an
+            // explicit `undefined` fourth argument is not the same call.
+            const sent = tag
+              ? sendReply(target.chatId, target.transport, `${tag}\n${chunk}`, { mentionUserIds: mentionIds })
+              : sendReply(target.chatId, target.transport, chunk);
+            sent.catch(() => {});
           });
         };
-        void dispatch();
 
-        // 终答回合收敛(issue #235 票2):活卡随之清空 —— 终答永远不进活卡,
-        // 下一次工具循环开新卡。同步原位结算,与绑定释放同款不等派发;
-        // 清卡单一入口含代次递增,作废在途步骤的迟到写回(spec #242)。
-        toolCards.clear(rpc);
+        // 报错回合:失败行醒目直达(有终态脚注时照旧挂),不埋进持续刷新的卡;
+        // 卡继续,等重试/下一轮。
+        if (isErrorTurn) {
+          void dispatchText(false);
+          return;
+        }
+
+        if (cardMode) {
+          const blocks: string[] = [];
+          if (turn.text !== null) blocks.push(turn.text);
+          if (turn.toolsText !== null) blocks.push(turn.toolsText);
+
+          if (turn.pendingTools) {
+            if (blocks.length > 0) timeline.append(blocks);
+            return;
+          }
+
+          // 终答:先结算时间线(pending 落卡/失败批量补发),再发独立终答。
+          // 绑定释放在下方同步原位,不等派发落账。
+          void dispatchText(true);
+        } else {
+          // 旧逐条流(aggregateToolTurns=false / 编辑缝缺失)逐字节保持。
+          void dispatchText(false);
+        }
 
         // A successful conversational turn releases unpinned bindings (the
         // shared default rpc) so late events never reply to a stale chat.
@@ -2010,11 +2125,21 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         return;
       }
 
+      // run 结束(spec #366 票3):willRetry=true 是自动重试,不能定稿卡片;
+      // 终态才 finalize(pending 落卡/失败批量补发)。
+      if (event.type === "agent_end") {
+        const timeline = timelines.get(rpc);
+        if (timeline) void timeline.agentEnd(event.willRetry === true);
+        return;
+      }
+
       // 一次 run 结束(含 prompt/continue 抛异常逃出时 finally 的
       // agent_settled)是重试标记的兜底失效点(spec #335):只清标记,
       // 不清 runs —— 否则跨提示词的连败永远凑不到阈值。
       if (event.type === "agent_settled") {
         fallbackStreak.endRetry(rpc);
+        const timeline = timelines.get(rpc);
+        if (timeline) void timeline.agentEnd(false);
         return;
       }
 

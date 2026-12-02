@@ -505,11 +505,9 @@ describe("修复执行器单元", () => {
 // ── #348:修复动作从检查清单派生(门槛挂 entry、checkId 权威 = entry.id)────
 
 describe("collectFixActions · 派生语义(#348)", () => {
-  // The four cases below set a mode and expect the doctor to read it back
-  // (0644 -> warn, fix -> 0600, dir -> 0700). Windows reports 0666/0444 for files
-  // whatever was requested, so the premise cannot be created there — the checks
-  // themselves skip mode work on win32, and these tests are skipped with them
-  // rather than weakened into asserting nothing.
+// 这组用例强制模拟 Linux 布局并断言 POSIX mode(0600/0700);Windows 宿主的
+  // chmod 只能表达只读位,stat.mode 恒为 0666/0444。生产 checks 在 win32 已把
+  // C3/D1/D2 标 ⏭️,所以按宿主跳过,Linux 覆盖不变。
   it.skipIf(process.platform === "win32")("warn 档触发:配置 0644 → C3 动作;checkId 恒等于报告里该检查结果的 id", async () => {
     writeConfig({ workdir: home });
     fs.chmodSync(configPath(), 0o644); // 过松 → C3 ⚠️

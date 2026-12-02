@@ -798,6 +798,7 @@ export class PmctlController {
     if (real !== path.resolve(workdir)) {
       return t("pmctl.bind.symlink", { path: workdir, real });
     }
+    if (!fs.statSync(real).isDirectory()) return t("pmctl.bind.notDirectory", { path: workdir });
     return null;
   }
 

@@ -14,6 +14,7 @@
  * boundary is the container; this is the fence that stops the accident, the
  * confused guest and the hijacked prompt.
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -118,7 +119,10 @@ export const SYSTEM_READ_PATHS = [
 /** The default `HOME` a guard gets: below the bridge's own state directory, so
  *  it is neither the real home nor inside the session's writable root. */
 export function guardHomeFor(stateDir: string, roomId: string): string {
-  const key = roomId.replace(/[^A-Za-z0-9]/g, "").slice(0, 24) || "room";
+  // Hash the whole room id. A 24-character prefix collides for two long ids that
+  // share a spelling prefix, and two rooms then share one guard home — which is
+  // one room's `~/.ssh` authored by the other.
+  const key = createHash("sha256").update(roomId).digest("hex").slice(0, 16);
   return path.join(stateDir, "guards", key, "home");
 }
 
@@ -568,7 +572,14 @@ function commandName(tokens: string[]): string | undefined {
 /** Operands that look like paths, skipping flags and assignments. */
 function operandPaths(tokens: string[]): string[] {
   const out: string[] = [];
-  for (const token of tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    // `< file` is an input, not an operand the command writes. Without this,
+    // `tee out.txt < /etc/passwd` judged /etc/passwd as a read-only write target.
+    if (/^\d?<{1,3}$/.test(token)) {
+      i += 1;
+      continue;
+    }
     if (token.startsWith("-")) continue;
     if (/^\d?&?>>?\|?/.test(token)) continue;
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;

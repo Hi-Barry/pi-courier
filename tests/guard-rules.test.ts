@@ -313,6 +313,12 @@ describePosix("guardHomeFor", () => {
     expect(a).not.toBe(guardHomeFor("/state", "!other:server"));
     expect(a.startsWith("/state/guards/")).toBe(true);
   });
+
+  it("does not collide when two long ids share their first 24 characters", () => {
+    const a = guardHomeFor("/state", "!aaaaaaaaaaaaaaaaaaaaaaaa1:server");
+    const b = guardHomeFor("/state", "!aaaaaaaaaaaaaaaaaaaaaaaa2:server");
+    expect(a).not.toBe(b);
+  });
 });
 
 describePosix("the escapes found in review of PR #365", () => {
@@ -498,6 +504,8 @@ describePosix("the review round on 9d8853d: five shapes that still left the guar
     // The exemption is about descriptors, not about /dev as a directory: writing a
     // file under it is still a write outside the guard.
     expect(decideToolCall("bash", { command: "echo X > /dev/shm/loot.txt" }, policy, policy.root, false).block).toBeDefined();
+    // `< file` is an input, not a write target: `tee out.txt < /etc/passwd` reads it.
+    expect(decideToolCall("bash", { command: "tee out.txt < /etc/passwd" }, policy, policy.root, false).block).toBeUndefined();
   });
 
   it("still reads a commit message as a commit message", () => {

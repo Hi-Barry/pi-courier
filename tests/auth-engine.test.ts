@@ -377,7 +377,7 @@ describe("handleAdminCommand (pure in/out)", () => {
     expect(auth.isChannelEnabled("!group:server")).toBe(true);
   });
 
-  // `all` makes the bridge answer every member of the room, so it is admin-only
+// `all` makes the bridge answer every member of the room, so it is admin-only
   // in a DM too — it used to be admin-only only on the in-room path, which made
   // the DM the way round the rule for any trusted user.
   it("/enable <room> all is admin-only in DMs as well", () => {
@@ -409,6 +409,9 @@ describe("handleAdminCommand (pure in/out)", () => {
     expect(auth.isChannelEnabled("!other:server")).toBe(true);
   });
 
+// The mode is an intersection, so /enable has to accept its name — and an unknown
+  // spelling must still fall back to the usage line instead of quietly enabling a
+  // different mode.
   it("/enable accepts mentions-trusted; unknown modes still fall back to the usage line", () => {
     const { auth } = makeEngine();
     const ok = handleAdminCommand(auth, {
@@ -441,7 +444,7 @@ describe("handleAdminCommand (pure in/out)", () => {
       hideToolCalls: false,
     });
     expect(hidden.effects).toEqual([{ kind: "hideToolCalls", value: true }]);
-    expect(hidden.replies).toEqual(["🔧 工具调用已在远程消息中隐藏"]);
+    expect(hidden.replies).toEqual(["🔧 全局工具调用已隐藏"]);
 
     const shownAgain = handleAdminCommand(auth, {
       text: "/toggletools",
@@ -452,7 +455,7 @@ describe("handleAdminCommand (pure in/out)", () => {
     expect(shownAgain.effects).toEqual([{ kind: "hideToolCalls", value: false }]);
   });
 
-  it("/togglefooter flips the status-footer visibility as an effect (same store contract)", () => {
+it("/togglefooter flips the status-footer visibility as an effect (same store contract)", () => {
     const { auth } = makeEngine();
     const hidden = handleAdminCommand(auth, {
       text: "/togglefooter",
@@ -520,6 +523,50 @@ describe("handleAdminCommand (pure in/out)", () => {
       readReceipts: false,
     });
     expect(on.effects).toEqual([{ kind: "readReceipts", value: true }]);
+  });
+
+  it("/toggletools on|off set visibility explicitly; status reports grouping; bad args usage", () => {
+    const { auth } = makeEngine();
+    const shown = handleAdminCommand(auth, {
+      text: "/toggletools on",
+      userId: "@barry:server",
+      transport: "matrix",
+      hideToolCalls: true,
+      toolGrouping: "card",
+    });
+    expect(shown.effects).toEqual([{ kind: "hideToolCalls", value: false }]);
+    expect(shown.replies).toEqual(["🔧 全局工具调用已显示"]);
+
+    const hidden = handleAdminCommand(auth, {
+      text: "/toggletools off",
+      userId: "@barry:server",
+      transport: "matrix",
+      hideToolCalls: false,
+    });
+    expect(hidden.effects).toEqual([{ kind: "hideToolCalls", value: true }]);
+
+    const status = handleAdminCommand(auth, {
+      text: "/toggletools status",
+      userId: "@barry:server",
+      transport: "matrix",
+      hideToolCalls: false,
+      toolGrouping: "stream",
+      toolGroupingReason: "no-seam",
+    });
+    expect(status.effects).toEqual([]);
+    expect(status.replies[0]).toContain("全局工具流");
+    expect(status.replies[0]).toContain("显示");
+    expect(status.replies[0]).toContain("逐条消息");
+    expect(status.replies[0]).toContain("编辑缝缺失");
+
+    const bad = handleAdminCommand(auth, {
+      text: "/toggletools wat",
+      userId: "@barry:server",
+      transport: "matrix",
+      hideToolCalls: false,
+    });
+    expect(bad.effects).toEqual([]);
+    expect(bad.replies[0]).toContain("用法");
   });
 
   it("/revoke emits a warning notification plus persistAuth and the powerDemote effect; unknown users reply only", () => {
