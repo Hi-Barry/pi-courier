@@ -89,5 +89,6 @@
 ## 当前状态与清理
 
 - 两端均运行 **1.9.0**、E2EE 开启；管理员已恢复（Linux `adminUserId=@barry`，Windows 已移除临时 admin）；`aggregateToolTurns` 临时项已移除。
-- 验收房与项目条目保留，便于复测；tester 仍在两边 `trustedUsers`（C 场景待定，决定后移除）；tester 账号未销毁（销毁需用户确认）。
-- 未删除任何文件；配置/认证备份保留在 piremote 的 `.bak-*` 与 Windows `.bak-*`。
+- 验收房与项目条目保留，便于复测；tester 已从两边 `trustedUsers` 与 `powerElevatedUsers` 移除，账号保留供以后复测（在验收房中仍有 PL100，属测试残留）；tester 客户端已停止。
+- 已删除本次创建的凭据备份（piremote 的 `auth.json.bak-*` 与 `pi-courier.json.bak-1.9.0/accept/e-*`、Windows 的 4 个 `.bak-*`）；piremote 原有的 `pi-courier.json.bak`（2026-11-13）保留。
+- #371 / #366 已按维护者决定关闭：C 场景接受单测覆盖。
