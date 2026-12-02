@@ -253,7 +253,12 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
 `schedulerSpawnArgs`、逐房间 `schedulerChildEnv`、护栏 `extraAllow` 加上技能目录)。
 115 个用例分布在 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`。
 
-与上文有两处偏差:
+与上文有三处偏差:
+
+- **`exposure: "direct"`,而非 `"deferred"`。** deferred 的工具在被 `tool_search`
+  激活之前对模型不可见,入口就成了两跳;而「每天早上跑这个」必须在第一次开口时就能用。
+  代价是这套 schema 每轮给每个会话添几百 token —— 若你更想要另一个取舍,把
+  `extensions/scheduler.ts` 里那一行改回 `"deferred"` 即可。
 
 - **访客被挡在调度器的每一个动作之外**, 不只是 slash 命令。周期运行是安排好的主动
   发送, 让访客经由工具走到它就等于推翻了 `/remind` 的规则; 收件箱在执行任何请求前,

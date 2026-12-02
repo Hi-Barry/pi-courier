@@ -290,7 +290,13 @@ wiring (`schedulerSpawnArgs` on every instance, per-room
 `schedulerChildEnv`, guard `extraAllow` += the skills dir). 115 tests in
 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`.
 
-Two deltas from the text above:
+Three deltas from the text above:
+
+- **`exposure: "direct"`, not `"deferred"`.** A deferred tool is invisible until
+  `tool_search` activates it, which makes the entry point a two-hop chain; "run
+  this every morning" has to work on the first ask. The schema therefore costs
+  every session a few hundred tokens per turn — flip the one line in
+  `extensions/scheduler.ts` back to `"deferred"` if that trade is the one you want.
 
 - **Guests are blocked from every scheduler action**, not only from the slash
   command. A recurring run is a scheduled proactive send, so letting a guest

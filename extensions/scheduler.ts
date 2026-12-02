@@ -176,10 +176,13 @@ export default function register(pi: PiApi): void {
       "schedule_task stores a prompt for this room's session; write it self-contained, since a later run should not depend on today's chat."
     ],
     parameters,
-    // Not declared to the model every turn: the scheduler skill is what makes it
-    // findable through tool_search, and a room that never schedules anything
-    // should not pay tokens for this schema.
-    exposure: "deferred",
+    // Declared to the model in every bridge-spaced session. `deferred` is the
+    // token-cheaper option (the skill would point `tool_search` at it), but it
+    // makes the entry point a two-hop chain — a model that does not think to
+    // search never finds the tool, and "run this every morning" has to work on
+    // the first ask. Flip to "deferred" here if the schema's cost per turn is
+    // what you rather trade.
+    exposure: "direct",
     async execute(_toolCallId, params) {
       const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value : undefined);
       const inbox = process.env.PI_COURIER_SCHEDULE_INBOX;
