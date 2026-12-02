@@ -400,10 +400,17 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // default process is serving right now. Both are memory-first: the serving-room
   // file is rewritten on a switch, never per message, because disk stays off the
   // hot path in this codebase.
-  const roomRequesters = new Map<string, { userId: string; username: string; transport: string }>();
+  const roomRequesters = new Map<string, { userId: string; username: string; transport: string; isGroupChat: boolean }>();
   let servingRoom: { chatId: string; transport: string; updatedAt: number } | undefined;
   const noteRoomActivity = (msg: ExternalMessage): void => {
-    roomRequesters.set(msg.chatId, { userId: msg.userId, username: msg.username, transport: msg.transport });
+    roomRequesters.set(msg.chatId, {
+      userId: msg.userId,
+      username: msg.username,
+      transport: msg.transport,
+      // 定时触发要重放这个形状 —— 房间是私聊还是群聊决定授权路径,猜不得
+      // (猜错就是触发静默消失在闸门里,spec #401 实测踩过)。
+      isGroupChat: msg.isGroupChat
+    });
     if (servingRoom?.chatId === msg.chatId) return;
     servingRoom = { chatId: msg.chatId, transport: msg.transport, updatedAt: Date.now() };
     try {
@@ -699,28 +706,48 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     // 注入 = 把存好的命令当成「这个房间的用户刚打进来」送进入站链路:实例
     // 选择、忙碌房间排队、回复绑定、typing、工具卡片、路径护栏全部复用。
     async (task) => {
-      await router.handleIncoming(scheduledTaskMessage(task));
+      await router.handleIncoming(await scheduledTaskMessage(task));
       return true;
     },
     (chatId, transport, text) => sendReply(chatId, transport, text)
   );
   /** A fire travels as its creator: there is no authorization bypass, and that is
    *  what caps a task at the privilege of the person who asked for it. */
-  const scheduledTaskMessage = (task: ScheduledTask): ExternalMessage => ({
+  const scheduledTaskMessage = async (task: ScheduledTask): Promise<ExternalMessage> => ({
     chatId: task.chatId,
     transport: task.transport,
     username: task.username,
     userId: task.userId,
     timestamp: new Date(),
     messageId: `schedule-${task.id}-${Date.now()}`,
+    // 群聊/私聊逐字沿用该房间自己收到的消息形状:授权阶段就按这一项裁决,
+    // 之前按「是否项目房」猜,群聊房里的触发被 authorizationGate 静默吐掉。
+    // 本进程未见过该房任何消息时(重启后首触发)问一次 transport,再不成才
+    // 回退群聊语义(群聊 = 需点名,而触发本就带 wasMentioned)。
+    isGroupChat: await fireIsGroupChat(task.chatId),
     // 绑定房与管理房是群聊,其余是单工程模式下的管理员私聊。
-    isGroupChat: projectManager.isProjectRoom(task.chatId) || managementRoomId(store.get()) === task.chatId,
     // 不靠 @ 触发的房间模式会把它当成没被点名的消息丢掉,而这类房间恰恰是
     // 定时任务最有用的地方。
     wasMentioned: true,
     origin: "schedule",
     payload: { kind: "text", text: task.command }
   });
+  /** DM or group, as the room's own inbound messages report it. Memory first (a
+   *  fire always follows a real message in that room at least once), then one
+   *  transport lookup, then group semantics — never a guess that can authorize
+   *  something the room would not. */
+  const fireIsGroupChat = async (chatId: string): Promise<boolean> => {
+    const seen = roomRequesters.get(chatId);
+    if (seen) return seen.isGroupChat;
+    if (matrix) {
+      try {
+        return await matrix.isRoomGroupChat(chatId);
+      } catch (err) {
+        logger.warn(`schedule: room shape lookup failed for ${chatId}: ${errorMessage(err)} — treating it as a group chat`);
+      }
+    }
+    return true;
+  };
   const scheduleInbox = new ScheduleInbox({
     inboxDir: schedPaths.inboxDir,
     ackFile: schedPaths.ackFile,

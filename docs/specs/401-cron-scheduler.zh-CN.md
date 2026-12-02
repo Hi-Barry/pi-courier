@@ -253,7 +253,13 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
 `schedulerSpawnArgs`、逐房间 `schedulerChildEnv`、护栏 `extraAllow` 加上技能目录)。
 115 个用例分布在 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`。
 
-与上文有三处偏差:
+与上文有四处偏差:
+
+- **触发沿用房间自己的私聊/群聊判定**, 不再自己推导。初版按「是否项目房或
+  管理房」设 `isGroupChat`, 于是在普通群聊房里 `authorizationGate` 把每一次触发
+  都静默吐掉 —— `⏰` 提示到了, 命令却从未进 pi。现在 `noteRoomActivity` 从该房间
+  真实入站消息里记下 `isGroupChat`, 触发直接复用; 本进程还没听过这个房间时先做
+  一次 `MatrixProvider.isRoomGroupChat` 查询, 再不成才回退群聊语义。
 
 - **`exposure: "direct"`,而非 `"deferred"`。** deferred 的工具在被 `tool_search`
   激活之前对模型不可见,入口就成了两跳;而「每天早上跑这个」必须在第一次开口时就能用。

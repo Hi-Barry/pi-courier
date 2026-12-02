@@ -290,7 +290,15 @@ wiring (`schedulerSpawnArgs` on every instance, per-room
 `schedulerChildEnv`, guard `extraAllow` += the skills dir). 115 tests in
 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`.
 
-Three deltas from the text above:
+Four deltas from the text above:
+
+- **A fire copies the room's own DM/group verdict**, it does not derive one. The
+  first version set `isGroupChat` from "is this a project or management room", and
+  in a plain group room `authorizationGate` then dropped every fire silently — the
+  `⏰` notice arrived, the command never reached pi. `noteRoomActivity` now records
+  `isGroupChat` from each room's real inbound envelope, a fire reuses it, and a
+  room the process has not heard from yet gets one `MatrixProvider.isRoomGroupChat`
+  lookup before falling back to group semantics.
 
 - **`exposure: "direct"`, not `"deferred"`.** A deferred tool is invisible until
   `tool_search` activates it, which makes the entry point a two-hop chain; "run

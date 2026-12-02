@@ -535,6 +535,13 @@ export class MatrixProvider {
    *  let group traffic bypass mention/authorization on transient failures
    *  (audit fix). Successful lookups are cached; failures are not, so the
    *  next event retries. */
+  /** Public seam for the bridge's own senders (scheduled fires, spec #401): a
+   *  fire must carry the same DM/group verdict the room's real messages carry,
+   *  because authorization reads it. Same cache, same fail-closed rule. */
+  isRoomGroupChat(roomId: string): Promise<boolean> {
+    return this.resolveIsGroupChat(roomId);
+  }
+
   private async resolveIsGroupChat(roomId: string): Promise<boolean> {
     let memberCount = this.roomMemberCount.get(roomId);
     // 真机教训(spec #299 lab 复现,任务2 修复):join 时的异步成员刷新可能
