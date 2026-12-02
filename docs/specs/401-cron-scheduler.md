@@ -1,0 +1,302 @@
+# Spec #401: Cron scheduler — run a stored prompt in a channel's own session, on a clock
+
+[English](401-cron-scheduler.md) | [简体中文](401-cron-scheduler.zh-CN.md)
+
+> issue: 本仓库自有需求(上游无对应票面)。姊妹票:issue #117(`/remind` 一次性文本提醒)
+> —— 那张管「到点说一句话」,这张管「到点干一次活」。
+>
+> Requested 2026-12-02. Name note: the request said `401-cron-schedular`; the file is
+> `401-cron-scheduler.md`.
+>
+> 评审结论(2026-12-02):三条已定 —— 重叠跳火(no overlap / no spam)、只用桥的本地时区
+> (`tz` 归后续票)、spec 双语(en + zh-CN)。
+
+## Problem statement
+
+`/remind` (issue #117) already owns a clock, a persisted store, and the discipline that
+goes with them. It is still, by design, two things this feature is not:
+
+- **one-shot** — `ReminderEntry.dueAt` is a single instant, and delivery removes the row;
+- **a string, not a task** — its delivery callback is `sendReply(chatId, transport, text)`,
+  so the outcome is a chat line, never work.
+
+What is missing is a schedule that runs *something the agent does*, in the room that asked
+for it, with that room's conversation still behind it. A channel that says "every weekday
+09:00 summarise the CI failures here" wants the same session that knows what "here" is.
+
+Three properties define the feature:
+
+1. **The model is the author.** A tool call, not a typed command, is the primary surface: a
+   member speaks in whatever words they speak ("next sunday 10am", "elk 5 min"), and the
+   model turns that into a structured rule. The bridge never guesses at prose.
+2. **Execution reuses the inbound path.** A fire injects the stored command as if that room's
+   user had typed it, so instance selection, busy-room queueing, reply binding, typing
+   indicators, tool cards, and the path guard all behave exactly as they do for a real message.
+3. **The bridge owns the clock.** Pi is an RPC child; it starts and stops per room. A schedule
+   outliving every process is the bridge's job, and its state stays disk-first so a restart
+   cannot forget a task.
+
+**Non-goals.** No external crontab, no second daemon, no job queue across bridge instances,
+no shell-task runner (the payload is a prompt, and the session's own guard still judges what
+it may touch), and no natural-language parser in TypeScript.
+
+## The shape that was built
+
+| Piece | File | Owns |
+|---|---|---|
+| cron evaluation | `src/cron/cron.ts` | 5/6-field expressions + `@daily` nicknames → `nextAfter(expr, now)` |
+| rule normalisation | `src/schedule/schedule-rule.ts` | tool input → one canonical `Schedule`; every refusal names the field |
+| store | `src/schedule/task-store.ts` | `JsonStateFile<ScheduledTask[]>` at `<stateDir>/schedule.json`, per-room cap, shape guard |
+| clock | `src/schedule/schedule-clock.ts` | one armed timer, single-flight tick, fire → inject → re-arm or retire |
+| spool | `src/schedule/spool.ts` | drains `<stateDir>/schedule-inbox.jsonl` from the pi children |
+| pi surface | `extensions/scheduler.ts` | `schedule_task` tool + `resources_discover` for the skill |
+| skill | `skills/scheduler/SKILL.md` | when to schedule, language → rule cookbook, reporting rules |
+| injection | `src/rpc/message-router.ts` | `origin: "schedule"` on the pipeline, ahead of authorization |
+| chat commands | `src/rpc/command-map.ts` + `src/i18n/{en,zh}.ts` | `/schedule list \| rm \| enable \| disable \| silent` |
+| wiring | `src/standalone.ts`, `src/rpc/project-manager.ts` | `-e <extension>`, env for the child, guard allow list |
+
+No new runtime dependency. `cron.ts` is in-tree for the same reason `reminder-parse.ts` is:
+three runtime deps is a number this project defends, and the grammar we accept is small.
+
+## Time rules: the model parses language, the bridge parses structure
+
+`reminder-parse.ts` states the rule this feature inherits: *a reminder that fires at a
+surprising time is worse than one that refuses to parse.* So the boundary does not move.
+
+- The **model** maps prose to fields. `next sunday 10am` is `{ weekday: 0, hour: 10 }` or
+  `cron: "0 10 * * 0"`; `elk 5 min` is `every: "5m"`. The skill carries that cookbook.
+- The **bridge** accepts only structured input, normalises it, and refuses anything ambiguous.
+  A refusal returns the offending field, so the model re-asks the user instead of retrying
+  variations until one parses.
+
+`times` and `cron` from the original request are two members of one schema, and the schema is
+deliberately flat at the call site:
+
+| Field | Type | Default | Meaning |
+|---|---|---|---|
+| `action` | `add \| list \| show \| remove \| enable \| disable \| run` | `add` | what to do |
+| `command` | string | — | prompt injected into the room's session |
+| `every` | string (`5m`, `2h`, `3d`) | — | interval rule |
+| `cron` | string (5 or 6 fields, or a nickname) | — | calendar rule |
+| `at` | string (ISO-8601, local or `Z`) | — | one-shot rule |
+| `minute` `hour` `weekday` `day` `month` | int | — | calendar sugar, normalised to `cron` |
+| `year` | int | — | with `at` absent, pins a one-shot on that `month`/`day`/`hour` |
+| `recurring` | bool | true unless `at` | `false` ≡ `times: 1` |
+| `times` | int `0..999` | `0` | fires allowed; `0` = unlimited |
+| `name` | string | first 40 chars of `command` | label for lists and notices |
+| `channel` | string | this instance's room | only honoured for the admin room |
+| `silent` | bool | false | no ⏰ notice on fire |
+
+**Time base: the bridge's local timezone, full stop.** No `tz` field ships in #401. Zone-aware
+arithmetic is most of the fiddly part of a cron evaluator (offsets that change under a rule,
+the nonexistent 02:30 on a spring-forward day, the ambiguous one on a fall-back day), and every
+deployment this bridge runs in is a single-user box already sitting in the timezone its
+inhabitants mean. `nextAfter(expr, now)` therefore reads the host calendar, and the follow-up
+ticket in *Out of scope* owns the zone work.
+
+Exactly one rule shape per task (`every` | `cron` | `at` | calendar-sugar | `year`+parts);
+more than one is a refusal, not a precedence. Storage keeps only the canonical
+`{kind: "cron" | "interval" | "once", …}`, so the clock has one path and tests have one shape
+to compare. The floor is **1 minute**: `every: "10s"` is refused, because a sub-minute task in
+a chat bridge is a bug wearing a feature's clothes.
+
+## Delivery: the injected message
+
+A fire builds an `ExternalMessage` and calls the existing `router.handleIncoming()`:
+
+- `chatId` / `transport` from the task, `payload.kind: "text"`, `text: command`;
+- **`userId` / `username` are the creator's.** The authorization stage then passes the message
+  on its own terms and reply/mention behaviour stays normal. There is no auth bypass, which
+  also fixes the privilege ceiling: a task can never outrank whoever asked for it;
+- **`wasMentioned: true`.** Without it a `mentions-trusted` room would drop the message as
+  unaddressed, which is precisely the room mode the feature is most useful in;
+- `replayed: false`, so the offline-backlog confirmation path does not fire;
+- `origin: "schedule"`, the one new pipeline marker: it skips the mention-required gate
+  independently of `wasMentioned`, so the marker's meaning survives a future rename of the
+  Matrix-level field, and it lets audit log the fire as machine-originated rather than as a
+  person typing.
+
+Everything downstream is already written: `getRpcForRoom()` starts a dead instance
+(`--continue` + the room's own `--session-dir`), a busy room queues the message the way it
+queues a fast typist, and `bindReplyTarget()` puts the answer in the room. **Progress needs no
+new code** — the agent's normal replies are the progress feed. One notice line precedes the
+injection so a room can tell a machine fire from a human message:
+
+```
+⏰ schedule a1b2c3 · build check · 0 9 * * 1-5 · run 4/10
+```
+
+`/schedule silent <n>` toggles that line per task; the result still posts.
+
+## How a pi child asks for a schedule
+
+The tool executes inside a pi child; the clock must live in the bridge. The channel between
+them is a file, not a socket:
+
+- the child **appends** one JSON record per call to `<stateDir>/schedule-inbox.jsonl`
+  (`O_APPEND`, one `write()` under 4 KB, so records cannot interleave);
+- the bridge drains the spool on start, on a `fs.watch`, and once per clock tick; drain is
+  idempotent by record `uuid`, so a crash between drain and truncate cannot double-add;
+- the bridge stays the **only** writer of `schedule.json`. Two writers of a rewritten JSON
+  document is the corruption this shape exists to avoid;
+- a spool line that fails validation is moved aside to `schedule-rejected.log` with the reason,
+  never retried, and never reaches the store.
+
+A file means a schedule created two seconds before the bridge dies still exists, and no new
+port, token, or restart coupling appears in the deployment.
+
+Three wiring consequences, all of them load-bearing:
+
+1. **`-e <extensions/scheduler.ts>` goes into `baseOptions.args`** (`standalone.ts`), so the
+   default RPC and every project RPC get it. The guard adds its own `-e` per guarded room
+   today; the two compose.
+2. **The guard's env is an allow list.** `guardEnvironment()` keeps `GUARD_ENV_KEYS` and blanks
+   the rest, so `PI_COURIER_ROOM_ID` and `PI_COURIER_SCHEDULE_SPOOL` must be merged in
+   explicitly next to `PI_COURIER_GUARD_*`, with bridge-computed values. Whatever the child
+   inherits is never trusted; the values are already per-spawn.
+3. **The skill must be readable.** `guardReadOnlyPaths()` allows `<agentDir>/skills` and
+   `~/.agents`, not this package, so the bundled `skills/` directory joins
+   `guardSpawnOptions()`' `extraAllow`. Otherwise the tool is announced and its instructions are
+   unreadable in exactly the rooms where the guard is on.
+
+## Room resolution
+
+The room a task belongs to is **the room the request was made in**, and the member never types
+a Matrix room id.
+
+- Room-dedicated instance (a bound project room, or any guarded room): the bridge knows the
+  room at spawn, so it passes `PI_COURIER_ROOM_ID` and the tool reads it.
+- **Shared default instance** (single-project mode, or unmapped rooms in multi-project mode):
+  one process serves several rooms, and an env captured at spawn would name the first one
+  forever. The bridge therefore writes the room it is serving, per turn, to
+  `<stateDir>/serving-room.json` at the same point where it calls `bindReplyTarget()`, and the
+  tool falls back to reading it. A tool call always happens during the turn that is currently
+  being served, so the value is right for the same reason the reply binding is right;
+  `updatedAt` older than the current turn makes the tool refuse rather than guess.
+- `channel` on the tool is honoured **only when the requesting room is the admin room**, and
+  then only to name another room. A member naming someone else's room is refused: scheduling
+  is a privilege the room grants itself, never one it grants elsewhere.
+
+## Clock semantics
+
+`schedule-clock.ts` inherits four lessons already paid for in `reminder-clock.ts`: disk is the
+truth and the timer is a handle; Node clamps `setTimeout` at 2^31-1 ms so long leads are armed
+in chunks; exactly one timer is ever armed for the earliest next fire; and `tick()` is
+single-flight with a re-entry warning rather than an overlapping run.
+
+Two rules are specific to recurring work:
+
+- **Missed fires are skipped, never run late.** A bridge that was down over every 09:00 fire
+  wakes up, prints one `⚠️ skipped 3 run(s) of <name> while offline`, re-arms the next
+  occurrence, and does not deliver a stale summary from a day nobody asked for. This is the
+  opposite of `/remind`, which is right to catch up: a late reminder is still a reminder, while
+  a late run is work nobody wants.
+- **No pile-ups (confirmed 2026-12-02).** If a task's previous run is still in flight, the new
+  fire is skipped with one notice line, never queued behind itself, so a slow task can never
+  spam its own room. A recurring task that outruns its own interval is a bug, and the cheapest
+  correct behaviour is to say so loudly and keep the schedule.
+
+`times` decrements on a *delivered* fire only — a skip does not consume a run. On reaching the
+limit the row is marked `done` and reported once, rather than deleted, so `/schedule list`
+can still answer "why did this stop". Removing a room (`/pmctl rm`) purges its tasks exactly as
+it purges its reminders.
+
+## Skill: what it teaches, and how it is found
+
+`exposure: "deferred"` — the tool is not declared to the model every turn, and is reached
+through `tool_search("schedule")`. A bridge session that never schedules anything should not
+pay tokens for the schema, and the skill is what makes the tool findable.
+
+`extensions/scheduler.ts` returns `skillPaths: [<package>/skills]` from `resources_discover`,
+so the skill reaches every bridge-driven session without installing pi-courier as a pi package.
+`package.json`'s `files` list ships `dist/`, `extensions/`, `scripts/` and `assets/`, but not
+`skills/` — adding it is part of the work, and a missing entry there is invisible until an
+installed package fails to find its own skill.
+The extension keeps the guard's rule of importing nothing from the pi package: it is loaded by
+path, and a runtime dependency would make the scheduler depend on the shape of a package it is
+supposed to survive unchanged.
+
+The skill body covers: when a request is a schedule and when it is just a question; the
+language → rule cookbook (including "next sunday 10am" and "every 5 min" and their refusal
+cases); always reporting task id, human-readable rule, and next run time after an `add`; never
+inventing a rule the user did not state, and asking instead; that a run continues this room's
+context, so a task meant to outlive the conversation should restate what it needs; that the
+command is a prompt and inherits the room's guard; and the per-room cap.
+
+## Security notes
+
+- The schedule file and spool live in `stateDir` (0700, bridge-owned).
+- A task is a stored prompt that runs later as its creator. Untrusted members cannot create
+  one: the room mode gates their message before it reaches a session, and the tool's own
+  resolution refuses a `channel` it was not granted.
+- Spool records are size-capped and validated against the same normaliser the tool uses, so a
+  hostile child cannot smuggle a rule the tool would have refused.
+- Firing does not raise privileges: the injected message travels the same authorization stage a
+  human message travels.
+
+## Out of scope for #401
+
+`/remind` stays as it is. The honest end state is one clock with two delivery modes
+(`text` and `command`) and `times: 1` covering reminders, but merging them changes `/remind`'s
+storage and reply text, so it is a follow-up ticket, not a quiet side effect of this one.
+
+Two more tickets are deliberately not here: **per-task `tz`** (see *Time base* — needs
+calendar arithmetic in an explicit zone, plus its DST test table), and **`/schedule edit`**
+(reconfiguring a task in place, which needs a rule-diff reply to be trustworthy).
+
+## Tickets
+
+- **T01** `cron.ts`: 5/6-field parse, nicknames, `nextAfter`, DST-boundary cases, error codes.
+  Tests: property-based monotonicity (`nextAfter(nextAfter(t)) > nextAfter(t)`), every nickname,
+  every rejection.
+- **T02** `schedule-rule.ts`: normalisation table, one-rule-shape refusal, 1-minute floor,
+  host-local time only (no `tz` field). Tests: table-driven + property test that any accepted
+  rule yields a next fire strictly after `now`.
+- **T03** `task-store.ts`: `JsonStateFile` shape guard, per-room cap (20), `markDone`,
+  `purgeRoom`. Tests mirror `reminder-store` coverage.
+- **T04** `schedule-clock.ts`: recurring re-arm, chunked arm, single-flight tick, skip-missed,
+  skip-while-running, decrement-on-delivery-only. Tests with fake timers.
+- **T05** `spool.ts`: drain, idempotent `uuid`, reject file, truncate-after-drain. Tests with
+  real temp files.
+- **T06** router injection: `origin` marker, creator identity passes authorization,
+  `mentions-trusted` accepts a fire, busy-room queue path, notice text + `silent`. Tests
+  `router-schedule-*.test.ts` in the existing `router-remind.test.ts` style.
+- **T07** `extensions/scheduler.ts`: schema, env resolution, `serving-room.json` fallback and
+  its staleness refusal, admin-only `channel`, deferred exposure, `resources_discover`. Tests
+  with a temp spool and stub env.
+- **T08** wiring: `-e` in `baseOptions.args`, guard env merge, guard `extraAllow` for the skill
+  directory. Test: spawn-args assertions in the existing `project-manager` test style.
+- **T09** `/schedule` command family, `en` + `zh` strings, README (bilingual) feature table,
+  `package.json` `files` += `skills/`, `pi-courier doctor` check that the spool is writable and
+  the clock is armed. `command-map.ts` has no `/schedule` today, so the name is free; note that
+  the bridge intercepts slash commands before pi does, so a pi-level `/schedule` from another
+  package would be shadowed by this one.
+
+## Verification
+
+`npm run typecheck && npm run test && npm run lint` per ticket. Manual smoke, in order: create
+an `every 1m` task in a bound room and watch the fire; create one from a `mentions-trusted`
+room; `/schedule silent`; stop the bridge across two fires and confirm one skip notice and no
+back-fill; `/pmctl rm` a room with a task and confirm the purge; run a guarded room's smoke to
+prove the skill is readable and the tool refuses an ungranted `channel`.
+
+## Implementation status
+
+Shipped on `feat/401-cron-scheduler`: `src/cron/cron.ts` (parser + DST-safe
+evaluator), `src/schedule/{schedule-rule,task-store,schedule-clock,schedule-inbox,schedule-commands,schedule-paths}.ts`,
+`extensions/scheduler.ts` (tool + `resources_discover` skill delivery),
+`skills/scheduler/SKILL.md`, the `/schedule` command family, and the spawn-side
+wiring (`schedulerSpawnArgs` on every instance, per-room
+`schedulerChildEnv`, guard `extraAllow` += the skills dir). 115 tests in
+`tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`.
+
+Two deltas from the text above:
+
+- **Guests are blocked from every scheduler action**, not only from the slash
+  command. A recurring run is a scheduled proactive send, so letting a guest
+  reach it through the tool would undo the `/remind` rule; the inbox checks the
+  stored requester against `auth.isGuestUser` before applying anything.
+- **No `doctor` check yet.** `doctor` does not currently verify that the spool
+  directory is writable or that the clock armed. Tracked as a follow-up: a
+  non-writable spool today shows up as the tool's own "no answer from the bridge"
+  reply rather than as a startup warning.

@@ -1,0 +1,262 @@
+# Spec #401:Cron 调度器 —— 到点在频道自己的会话里跑一段存好的提示词
+
+[English](401-cron-scheduler.md) | [简体中文](401-cron-scheduler.zh-CN.md)
+
+> issue: 本仓库自有需求(上游无对应票面)。姊妹票:issue #117(`/remind` 一次性文本提醒)
+> —— 那张管「到点说一句话」,这张管「到点干一次活」。
+>
+> 提出于 2026-12-02。命名说明:原始需求写的是 `401-cron-schedular`,文件名按正确拼写取
+> `401-cron-scheduler.md`。
+>
+> 评审结论(2026-12-02):三条已定 —— 重叠跳火(不叠加、不刷屏)、只用桥的本地时区
+> (`tz` 归后续票)、spec 双语(en + zh-CN)。
+
+## 问题陈述
+
+`/remind`(issue #117)已经有钟、有落盘的 store,以及与之配套的那套纪律。但它按设计就
+是这张票**不是**的两样东西:
+
+- **一次性** —— `ReminderEntry.dueAt` 是一个瞬间,投递完就把这行删掉;
+- **是一段文本,不是一个任务** —— 它的投递回调是 `sendReply(chatId, transport, text)`,
+  产物是一条聊天消息,永远不是一次工作。
+
+缺的是一条能跑**代理要做的事**的调度:在提出请求的那个房间里跑,并且带着那个房间已经
+聊出来的上下文。一个频道说「每个工作日 09:00 汇总一下这里的 CI 失败」,它要的就是那个
+知道「这里」指什么的会话。
+
+三条性质定义了这个特性:
+
+1. **模型是作者。** 主入口是工具调用,不是手打命令:频道成员用自己的话讲("next sunday
+   10am"、"elk 5 min"),由模型把它变成结构化规则。桥永远不去猜散文。
+2. **执行复用入站链路。** 一次触发就是把存好的命令注入成「这个房间的用户刚打进来」,于是
+   实例选择、忙碌房间排队、回复绑定、typing 指示、工具卡片、路径护栏全部和真实消息一样
+   生效。
+3. **钟归桥。** pi 是 RPC 子进程,按房间起停。要活得比任何子进程都久,是桥的职责;而它的
+   状态必须磁盘优先,重启不能忘记任务。
+
+**非目标。** 不引入外部 crontab,不加守护进程,不做跨桥实例的任务队列,不做 shell 任务
+执行器(载荷是提示词,它能碰什么仍由该会话自己的护栏裁决),也不在 TypeScript 里写自然
+语言解析器。
+
+## 已经落地的形状
+
+| 部件 | 文件 | 负责 |
+|---|---|---|
+| cron 求值 | `src/cron/cron.ts` | 5/6 段表达式 + `@daily` 别名 → `nextAfter(expr, now)` |
+| 规则归一 | `src/schedule/schedule-rule.ts` | 工具入参 → 唯一的规范 `Schedule`;每个拒绝都点名是哪个字段 |
+| store | `src/schedule/task-store.ts` | `<stateDir>/schedule.json` 上的 `JsonStateFile<ScheduledTask[]>`、每房间上限、形状校验 |
+| 时钟 | `src/schedule/schedule-clock.ts` | 只挂一个定时器、单飞 tick、触发 → 注入 → 重挂或退役 |
+| 收件通道 | `src/schedule/spool.ts` | 排空 `<stateDir>/schedule-inbox.jsonl`(来自各 pi 子进程) |
+| pi 侧接口 | `extensions/scheduler.ts` | `schedule_task` 工具 + 用 `resources_discover` 交出新技能 |
+| 技能 | `skills/scheduler/SKILL.md` | 何时该建调度、自然语言 → 规则的对照表、汇报规则 |
+| 注入 | `src/rpc/message-router.ts` | 管道上的 `origin: "schedule"` 标记,位置在授权之前 |
+| 聊天命令 | `src/rpc/command-map.ts` + `src/i18n/{en,zh}.ts` | `/schedule list \| rm \| enable \| disable \| silent` |
+| 接线 | `src/standalone.ts`、`src/rpc/project-manager.ts` | `-e <extension>`、子进程环境变量、护栏放行清单 |
+
+不新增运行时依赖。`cron.ts` 内置在树里,理由和 `reminder-parse.ts` 一样:运行时依赖只有
+三个,是这个项目要守住的数字,而我们接受的语法本来就不大。
+
+## 时间规则:模型解析语言,桥解析结构
+
+`reminder-parse.ts` 写下了这张票继承的那条规矩:*在出人意料的时间响起的提醒,比一个拒绝
+解析的提醒更糟。* 所以这条边界不动。
+
+- **模型**负责把话变成字段。`next sunday 10am` → `{ weekday: 0, hour: 10 }` 或
+  `cron: "0 10 * * 0"`;`elk 5 min` → `every: "5m"`。对照表放在技能里讲。
+- **桥**只接受结构化入参,做归一,并把含糊的东西退回去。拒绝的返回值要指明是哪个字段出错,
+  这样模型会去问用户,而不是一直换个能解析通过的写法重试。
+
+原始需求里的 `times` 和 `cron` 只是同一个 schema 的两个成员;schema 在调用处刻意保持扁平:
+
+| 字段 | 类型 | 默认 | 含义 |
+|---|---|---|---|
+| `action` | `add \| list \| show \| remove \| enable \| disable \| run` | `add` | 做哪件事 |
+| `command` | string | — | 注入到该房间会话里的提示词 |
+| `every` | string(`5m`、`2h`、`3d`) | — | 间隔规则 |
+| `cron` | string(5 或 6 段,或别名) | — | 日历规则 |
+| `at` | string(ISO-8601,本地或 `Z`) | — | 一次性规则 |
+| `minute` `hour` `weekday` `day` `month` | int | — | 日历语法糖,归一成 `cron` |
+| `year` | int | — | 没有 `at` 时,把一次性触发钉在该 `month`/`day`/`hour` |
+| `recurring` | bool | `at` 之外为 true | `false` ≡ `times: 1` |
+| `times` | int `0..999` | `0` | 允许触发次数;`0` = 不限 |
+| `name` | string | `command` 前 40 字符 | 列表与提示行里的标签 |
+| `channel` | string | 本实例所在房间 | 仅管理员房间可指定 |
+| `silent` | bool | false | 触发时不发 ⏰ 提示行 |
+
+**时间基准:桥的本地时区,没有别的。** #401 不出 `tz` 字段。时区感知是一个 cron 求值器里
+最麻烦的大头(会在规则中途改变的偏移、春进时不存在的 02:30、秋退时重复的那一小时),而这
+座桥的每一个部署都是一台单机,本来就住在使用者心里的那个时区。所以 `nextAfter(expr, now)`
+直接读宿主日历,时区运算交给*本票之外*那条后续票。
+
+每个任务只允许一种规则形状(`every` | `cron` | `at` | 日历语法 | `year`+字段);给两种就是
+拒绝,而不是排优先级。存储里只保留规范式 `{kind: "cron" | "interval" | "once", …}`,于是
+时钟只有一条路径,测试也只需要比对一种形状。下限是 **1 分钟**:`every: "10s"` 直接拒绝,
+因为聊天桥里亚分钟级的任务是披着功能外衣的 bug。
+
+## 投递:注入的那条消息
+
+一次触发会构造 `ExternalMessage`,然后交给现成的 `router.handleIncoming()`:
+
+- `chatId` / `transport` 取自任务,`payload.kind: "text"`,`text: command`;
+- **`userId` / `username` 用创建者的。** 于是授权阶段按它自己的规矩放行,回复与点名行为也
+  照旧。这里没有授权旁路,顺带把权限天花板钉死了:一个任务永远超不过提出它的人;
+- **`wasMentioned: true`。** 不带这个,`mentions-trusted` 房间会把它当成没被点名的消息丢掉,
+  而这种房间恰恰是这个功能最有用的地方;
+- `replayed: false`,免得走离线积压那条「要不要执行」的征询路径;
+- `origin: "schedule"`,这是唯一新增的管道标记:它独立于 `wasMentioned` 越过点名门槛,所以
+  哪天 Matrix 层的字段改名,这个标记的含义也不会跟着烂掉;同时让审计能把这次触发记成机器
+  发起,而不是某个人打了字。
+
+下游全都写好了:`getRpcForRoom()` 会把死掉的实例拉起(`--continue` + 该房间自己的
+`--session-dir`),忙碌的房间会像排队一个打字很快的人那样排队,`bindReplyTarget()` 把答案
+送回房间。**进度不需要新代码** —— 代理平时的回复就是进度流。注入之前先发一行提示,让房间
+能区分机器触发和人类消息:
+
+```
+⏰ schedule a1b2c3 · build check · 0 9 * * 1-5 · run 4/10
+```
+
+`/schedule silent <n>` 按任务切换这一行;结果照常发送。
+
+## pi 子进程如何提交一个调度
+
+工具在 pi 子进程里执行,钟必须活在桥里。两者之间的通道是文件,不是 socket:
+
+- 子进程把每次调用**追加**成一行 JSON 写进 `<stateDir>/schedule-inbox.jsonl`(`O_APPEND`,
+  单次 `write()` 小于 4 KB,所以记录不会互相插入);
+- 桥在启动时、`fs.watch` 事件上、以及每个时钟 tick 各排空一次;排空按记录里的 `uuid` 幂等,
+  于是在「已排空」与「已截断」之间崩溃也不可能重复入库;
+- 桥保持 `schedule.json` 的**唯一**写入者。两份写入者去重写同一个 JSON 文档就是腐化的入口,
+  这个形状就是为了躲它;
+- 排空时校验失败的行连同原因挪去 `schedule-rejected.log`,不重试,也绝不进 store。
+
+用文件意味着:桥死掉前两秒创建的调度依然存在;而部署里不会多出新端口、新 token、新的重启
+耦合。
+
+三个接线后果,每一个都是承重的:
+
+1. **`-e <extensions/scheduler.ts>` 要进 `baseOptions.args`**(`standalone.ts`),这样默认 RPC
+   和每个项目 RPC 都拿到它。今天护栏会在每个受保护房间里加自己的 `-e`,两者叠加。
+2. **护栏的环境变量是白名单。** `guardEnvironment()` 把 `GUARD_ENV_KEYS` 之外的键全部清空,
+   所以 `PI_COURIER_ROOM_ID` 和 `PI_COURIER_SCHEDULE_SPOOL` 必须像 `PI_COURIER_GUARD_*` 那样
+   显式合并进去,值由桥算好。子进程继承到的东西一律不可信;这些值本来就是逐次 spawn 生成。
+3. **技能必须可读。** `guardReadOnlyPaths()` 放行的是 `<agentDir>/skills` 和 `~/.agents`,
+   不含本包,所以随包的 `skills/` 目录要加进 `guardSpawnOptions()` 的 `extraAllow`。否则
+   工具会被播报出来,而它的说明书恰好在开了护栏的房间里读不到。
+
+## 房间归属
+
+任务属于哪个房间,就是**提出请求时所在的那个房间**,成员永远不需要手打 Matrix 房间号。
+
+- **房间独占实例**(绑定的项目房间,或任何受保护房间):桥在 spawn 时就知道房间,于是传
+  `PI_COURIER_ROOM_ID`,工具读它。
+- **共享的默认实例**(单工程模式,或多工程模式下未绑定的房间):一个进程服务好几个房间,
+  spawn 时抓到的 env 会永远指着第一个。所以桥在调用 `bindReplyTarget()` 的那个位置,把它正在
+  服务的房间**逐轮**写进 `<stateDir>/serving-room.json`,工具读不到 env 时回退到它。工具调用
+  必然发生在当轮正在被服务的时候,这个值可靠的理由和回复绑定完全相同;`updatedAt` 早于本轮时
+  工具宁可拒绝,而不是猜。
+- 工具上的 `channel` **只在发起房间是管理员房间时**生效,而且只用来指名另一个房间。成员指名
+  别人的房间一律拒绝:调度是一个房间给自己的权限,绝不是它给别人的权限。
+
+## 时钟语义
+
+`schedule-clock.ts` 继承 `reminder-clock.ts` 已经付过学费的四条:磁盘是真相、定时器只是把手;
+Node 把 `setTimeout` 夹在 2^31-1 毫秒,所以更长的提前量要分段挂;任何时刻只为最早的下一次
+触发挂一个定时器;`tick()` 单飞,重入时告警而不是叠着跑。
+
+两条与周期任务专属的规则:
+
+- **错过的触发只跳过,绝不补跑。** 错过了 09:00 那次而停机的桥醒来后,打一行
+  `⚠️ skipped 3 run(s) of <name> while offline`,重新挂上下一次,不去补发一份没人要的昨天的
+  汇总。这一点和 `/remind` 相反,而 `/remind` 补投是对的:迟到的提醒仍是提醒,迟到的执行是
+  没人想要的工作。
+- **不叠加(2026-12-02 评审确认)。** 如果某任务上一次触发还在跑,这次触发就跳过并发一行
+  提示,绝不排到自己后面 —— 慢任务因此不可能把自己房间刷屏。执行时间超过自己间隔的周期任务
+  就是 bug,最省的正确反应是大声说出来并让调度继续。
+
+`times` 只在**真正投递**的触发上递减 —— 跳过不消耗次数。到达上限时把该行标成 `done` 并汇报
+一次,而不是删除,这样 `/schedule list` 仍然答得出「它为什么停了」。移除房间(`/pmctl rm`)
+会像清理提醒一样清理它的任务。
+
+## 技能:教什么,怎么被发现
+
+`exposure: "deferred"` —— 工具不会每轮都播报给模型,要靠 `tool_search("schedule")` 找到。
+一座从不排调度的桥不该为这份 schema 付 token,而让工具可被找到正是技能的活。
+
+`extensions/scheduler.ts` 在 `resources_discover` 里返回 `skillPaths: [<package>/skills]`,
+于是技能不用把 pi-courier 装成 pi 包就能到达每一个由桥驱动的会话。扩展保持护栏那条规矩:
+不 import pi 包任何东西。它是按路径加载的,运行时依赖会让调度器依赖一个本该被它无视版本
+变化的包的形状。
+
+`package.json` 的 `files` 里带了 `dist/`、`extensions/`、`scripts/`、`assets/`,但**没有**
+`skills/` —— 补上它属于本票工作,而这个漏项在装好的包找不到自己技能之前都是隐形的。
+
+技能正文覆盖:什么样的请求是调度、什么只是提问;语言 → 规则对照表(含「next sunday 10am」
+「every 5 min」以及它们的拒绝案例);`add` 之后必须汇报任务 id、人类可读的规则、下一次触发
+时间;绝不替用户编一条他没说的规则,而是去问;一次触发延续本房间上下文,因此打算活得比这段
+对话更久的任务要自己复述所需信息;命令是提示词,继承房间的护栏;以及每房间上限。
+
+## 安全说明
+
+- 调度文件与收件通道都在 `stateDir`(0700,桥私有)。
+- 一个任务是一段稍后以创建者身份执行的提示词。不受信任的成员建不出任务:房间模式会在消息
+  进入会话前挡住它,而工具自己的归属解析也会拒绝没被授权的 `channel`。
+- 收件通道的记录有长度上限,并走与工具同一个归一校验器,所以恶意的子进程塞不进一条工具本会
+  拒绝的规则。
+- 触发不提升权限:注入的消息走的就是人类消息走的那道授权。
+
+## 本票之外
+
+`/remind` 保持原样。诚实的终局是一个钟、两种投递模式(`text` 与 `command`)、`times: 1`
+覆盖提醒;但合并会改 `/remind` 的存储与回复文案,所以那是后续票,不是本票顺带的副作用。
+
+另外两条刻意不在这里:**按任务的 `tz`**(见*时间基准* —— 需要显式时区的日历运算外加一套
+DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则 diff 回执才敢做)。
+
+## 拆票
+
+- **T01** `cron.ts`:5/6 段解析、别名、`nextAfter`、DST 边界、错误码。测试:基于性质的单调性
+  (`nextAfter(nextAfter(t)) > nextAfter(t)`)、每个别名、每条拒绝。
+- **T02** `schedule-rule.ts`:归一表、规则形状唯一性的拒绝、1 分钟下限、只用宿主本地时间
+  (不出 `tz` 字段)。测试:表驱动 + 一条性质测试(任何被接受的规则,其下次触发必然严格晚于
+  `now`)。
+- **T03** `task-store.ts`:`JsonStateFile` 形状校验、每房间上限(20)、`markDone`、`purgeRoom`。
+  测试对齐 `reminder-store` 的覆盖面。
+- **T04** `schedule-clock.ts`:周期重挂、分段挂、单飞 tick、错过就跳、上一次还在跑就跳、只有
+  真正投递才扣次数。用假定时器测。
+- **T05** `spool.ts`:排空、`uuid` 幂等、拒绝文件、排空后截断。用真实临时文件测。
+- **T06** 路由器注入:`origin` 标记、创建者身份过授权、`mentions-trusted` 接受触发、忙碌房间
+  排队路径、提示行与 `silent`。测试 `router-schedule-*.test.ts`,风格照 `router-remind.test.ts`。
+- **T07** `extensions/scheduler.ts`:schema、环境变量归属、`serving-room.json` 回退与它的过期
+  拒绝、管理员专属的 `channel`、deferred exposure、`resources_discover`。用临时 spool 与 stub
+  环境测。
+- **T08** 接线:`baseOptions.args` 里的 `-e`、护栏 env 合并、技能目录进护栏 `extraAllow`。测试:
+  照现有 `project-manager` 测试风格断言 spawn 参数。
+- **T09** `/schedule` 命令族、`en` + `zh` 文案、README(双语)特性表、`package.json` 的 `files`
+  加 `skills/`、`pi-courier doctor` 检查收件通道可写且钟已挂上。`command-map.ts` 目前没有
+  `/schedule`,名字是空的;注意桥是在 pi 之前拦截 slash 命令的,所以别的包里的 pi 级
+  `/schedule` 会被这个盖住。
+
+## 验收
+
+每张票跑 `npm run typecheck && npm run test && npm run lint`。手工冒烟,按顺序:在绑定房间里
+建一个 `every 1m` 的任务并看着它触发;在 `mentions-trusted` 房间里建一个;`/schedule silent`;
+跨两次触发停掉桥,确认只有一行跳过提示且没有补跑;`/pmctl rm` 一个有任务的房间并确认清理;
+再跑一次受保护房间的冒烟,证明技能读得到、且工具会拒绝未被授权的 `channel`。
+
+## 实现状态
+
+已在 `feat/401-cron-scheduler` 落地: `src/cron/cron.ts`(解析器 + DST 安全的求值器)、
+`src/schedule/{schedule-rule,task-store,schedule-clock,schedule-inbox,schedule-commands,schedule-paths}.ts`、
+`extensions/scheduler.ts`(工具 + 经 `resources_discover` 交付技能)、
+`skills/scheduler/SKILL.md`、`/schedule` 命令族, 以及 spawn 侧接线(每个实例都带
+`schedulerSpawnArgs`、逐房间 `schedulerChildEnv`、护栏 `extraAllow` 加上技能目录)。
+115 个用例分布在 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`。
+
+与上文有两处偏差:
+
+- **访客被挡在调度器的每一个动作之外**, 不只是 slash 命令。周期运行是安排好的主动
+  发送, 让访客经由工具走到它就等于推翻了 `/remind` 的规则; 收件箱在执行任何请求前,
+  会拿存储下来的请求者去问 `auth.isGuestUser`。
+- **还没有 `doctor` 检查。** `doctor` 目前不验证 spool 目录可写、也不报告时钟是否已
+  上弦。记为后续项: spool 不可写今天表现为工具自己的"桥没有回答"回执, 而不是启动告警。
