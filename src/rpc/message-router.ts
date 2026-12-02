@@ -35,6 +35,7 @@ import { isEnabled, type LeveledLogger, logger } from "../logger.js";
 import { createMentionResolver } from "../mentions/outbound.js";
 import { demoteTrustedUserEverywhere } from "../power-heal.js";
 import type { ReminderController } from "../reminders/reminder-clock.js";
+import { bindScheduleCommands, type ScheduleCommandPort } from "../schedule/schedule-commands.js";
 import { inviteUserToManagementRoomOnce, inviteUserToSpaceOnce, maybeInitManagementRoom } from "../space-topology.js";
 import type { JsonStateFile } from "../state/json-file.js";
 import { formatBytes } from "../transports/attachments.js";
@@ -115,6 +116,14 @@ export interface MessageRouterDeps {
    *  message's room+sender before the command layer sees it. Absent =
    *  /remind replies unavailable. */
   reminders?: ReminderController;
+  /** Scheduled tasks (/schedule + the `schedule_task` tool, spec #401): the
+   *  store/clock pair. The router binds `/schedule` to the message's room, and it
+   *  is the only place that knows which room a command came from. Absent =
+   *  /schedule replies unavailable. */
+  schedules?: ScheduleCommandPort;
+  /** spec #401: 一次 run 收尾(带当时绑定的房间)。调度器用它释放任务的
+   *  在途标记 —— 就是 no-overlap 规则的释放点。 */
+  onRunSettled?: (chatId: string) => void;
   /** Cross-process queue snapshot store (issue #115 stage 2): every mirror
    *  change for a project-room process lands on disk, and the next service
    *  start reports the lost queue (standalone wires the store + startup
@@ -925,7 +934,8 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       handle: async (ctx) => {
         if (!ctx.multiProject || !ctx.msg.isGroupChat) return false;
         if (projectManager.modeForRoom(ctx.msg.chatId) !== "guest") return false;
-        if (ctx.msg.wasMentioned === true) return false;
+        // spec #401:定时触发不靠 @ 触发 —— 这个房间自己就是要求这次运行的人。
+        if (ctx.msg.wasMentioned === true || ctx.msg.origin === "schedule") return false;
         if (!auth.isTrustedUser(ctx.msg.userId, ctx.msg.transport)) return true; // 未受信静默
         if (ctx.msg.payload.kind === "text" && ctx.text && /^\/compact(\s|$)/i.test(ctx.text)) {
           return false; // 房间级命令:受信者放行本端执行
@@ -1442,6 +1452,9 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
                   removeByIndex: (index) => deps.reminders!.removeByIndex(ctx.msg.chatId, index),
                 }
               : undefined,
+            // /schedule(spec #401):同样按本消息的房间预绑定 —— 命令层不接
+            // 触 store,也不接触 chatId。
+            schedules: deps.schedules ? bindScheduleCommands(deps.schedules, ctx.msg.chatId) : undefined,
             sessionMirror: {
               attach: async () => attachMirror(rpc, { chatId: ctx.msg.chatId, transport: ctx.msg.transport, username: ctx.msg.username }),
               detach: async () =>
@@ -2130,6 +2143,8 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       if (event.type === "agent_end") {
         const timeline = timelines.get(rpc);
         if (timeline) void timeline.agentEnd(event.willRetry === true);
+        // spec #401:调度器的在途标记在这里释放(重试轮不算收尾)。
+        if (event.willRetry !== true && target) deps.onRunSettled?.(target.chatId);
         return;
       }
 
@@ -2140,6 +2155,8 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         fallbackStreak.endRetry(rpc);
         const timeline = timelines.get(rpc);
         if (timeline) void timeline.agentEnd(false);
+        // spec #401:同样释放调度器的在途标记。
+        if (target) deps.onRunSettled?.(target.chatId);
         return;
       }
 

@@ -18,6 +18,7 @@ import { guardExtensionPath, guardRootProblem, guardSpawnOptions } from "../guar
 import { t } from "../i18n/index.js";
 import { logger } from "../logger.js";
 import { projectLabelOf } from "../project-labels.js";
+import { schedulerSkillsDir } from "../schedule/schedule-paths.js";
 import type { ProjectConfig } from "../types.js";
 import { setModelByRef } from "./model-switch.js";
 import { PiRpc, type PiRpcOptions } from "./pi-rpc.js";
@@ -46,6 +47,10 @@ export interface ProjectManagerOptions {
    *  leaves it undefined and gets `process.platform`). Without it the rule that
    *  exists for Windows could only ever be executed on Windows. */
   platform?: NodeJS.Platform;
+  /** spec #401: the scheduler's per-instance environment for a project room (the
+   *  bridge computes it; the child never chooses it). Absent = the scheduler
+   *  extension loads and finds no inbox, which it reports instead of guessing. */
+  scheduleEnvFor?: (roomId: string) => Record<string, string>;
 }
 
 /** 项目会话目录的固定缺省名(单一持有:派生名与回退路径都从它拼 —— 审计工程批 票19)。 */
@@ -112,6 +117,7 @@ export class ProjectManager {
   private newRpc: (options: PiRpcOptions) => PiRpc;
   private notifyRoom: (roomId: string, text: string) => void;
   private platform: NodeJS.Platform;
+  private scheduleEnvFor: ((roomId: string) => Record<string, string>) | undefined;
   /** roomId -> PiRpc for project rooms (lazily started). */
   private projectRpcs = new Map<string, PiRpc>();
 
@@ -124,6 +130,7 @@ export class ProjectManager {
     this.newRpc = opts.rpcFactory ?? ((options) => new PiRpc(options));
     this.notifyRoom = opts.notifyRoom ?? (() => {});
     this.platform = opts.platform ?? process.platform;
+    this.scheduleEnvFor = opts.scheduleEnvFor;
   }
 
   /** Current projects mapping (roomId -> entry) — in-memory, no disk read. */
@@ -254,11 +261,21 @@ export class ProjectManager {
       }
     }
     const guardOptions = entry.guard
-      ? guardSpawnOptions(entry.workdir, roomId, [this.attachmentReadRoot()].filter((x): x is string => x !== undefined))
+      ? guardSpawnOptions(
+          entry.workdir,
+          roomId,
+          // The bundled scheduler skill has to stay readable inside a guarded
+          // room: the tool is announced to the model, and an instruction file it
+          // cannot open is a tool nobody can use correctly.
+          [this.attachmentReadRoot(), schedulerSkillsDir()].filter((x): x is string => x !== undefined)
+        )
       : undefined;
     const rpc = this.newRpc({
       ...this.baseOptions,
       cwd: entry.workdir,
+      // Per-room scheduler identity: the inbox file name is what tells the bridge
+      // which room a request came from, so it is set here and nowhere else.
+      env: { ...(this.baseOptions.env ?? {}), ...(this.scheduleEnvFor?.(roomId) ?? {}) },
       args: entry.guard ? [...args, "-e", guardExtensionPath(), "--no-approve"] : args,
       label,
       ...(guardOptions ? { guard: guardOptions } : {})

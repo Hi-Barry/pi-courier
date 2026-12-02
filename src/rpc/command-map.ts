@@ -43,6 +43,9 @@ import {
 import { McpLoginFlow } from "../mcp/mcp-login-flow.js";
 import { formatReminderTime, parseReminderTime } from "../reminders/reminder-parse.js";
 import { MAX_REMINDERS_PER_ROOM, type ReminderEntry } from "../reminders/reminder-store.js";
+import type { BoundScheduleCommands } from "../schedule/schedule-commands.js";
+import { describeSchedule, formatWhen } from "../schedule/schedule-rule.js";
+import type { ScheduledTask } from "../schedule/task-store.js";
 import type { UpdateCommandIO } from "../update/updater.js";
 import { unquotedWin32DrivePath } from "../win32-path.js";
 import { findModelMatch, sameModel } from "./model-switch.js";
@@ -224,6 +227,10 @@ export interface SlashCommandContext {
     /** 取消本房间列表的第 index(1 基)条;序号不存在返回 undefined。 */
     removeByIndex(index: number): ReminderEntry | undefined;
   };
+  /** 定时任务(`/schedule` + `schedule_task` 工具,spec #401):router 按本
+   *  消息的房间预绑定的视图 —— 命令层不接触 store 也不接触 chatId。
+   *  Absence = 未装配(回复不可用文案)。 */
+  schedules?: BoundScheduleCommands;
   /** /mcp 指令族(spec #246):MCP 服务器管理的编排槽(含 router 按消息
    *  预绑定的 adminRoom 守卫判定,见 McpCommandContext)。Absence = 未装配
    *  (回复「未启用」文案,绝不落回 pi)。 */
@@ -1229,6 +1236,101 @@ export async function handleSlashCommand(
           return true;
         }
         await reply(t("cmd.remind.ok", { when: formatReminderTime(dueAt), text }));
+        return true;
+      }
+
+      // --- Scheduled tasks (spec #401):到点往本房间会话里注入一段提示词 ----
+      // 创建走工具(自 2026-12 起就没有手打规则这条路),本命令族只查看与
+      // 管理 —— 与 /remind 同理:能描述规则的界面只有一个。
+      case "/schedule": {
+        if (!ctx.schedules) {
+          await reply(t("cmd.schedule.unavailable"));
+          return true;
+        }
+        const [verb = "list", ...rest] = args ? args.split(/\s+/) : ["list"];
+        const target = rest.join(" ").trim();
+        const line = (task: ScheduledTask, index: number) =>
+          t("cmd.schedule.list.item", {
+            n: index + 1,
+            id: task.id,
+            name: task.name,
+            rule: describeSchedule(task.schedule),
+            state: task.done
+              ? t("schedule.tool.done")
+              : task.enabled
+                ? t("schedule.tool.active")
+                : t("schedule.tool.paused"),
+            runs: task.runs,
+            of: task.times === 0 ? "" : `/${task.times}`,
+            next: task.nextDueAt === undefined ? "" : ` · ${t("schedule.tool.next")} ${formatWhen(task.nextDueAt)}`,
+            quiet: task.silent ? ` · ${t("schedule.tool.silentTag")}` : ""
+          });
+
+        if (verb === "list") {
+          const rows = ctx.schedules.list();
+          if (rows.length === 0) {
+            await reply(t("cmd.schedule.list.empty"));
+            return true;
+          }
+          await reply(t("cmd.schedule.list.header", { lines: rows.map(line).join("\n") }));
+          return true;
+        }
+        if (verb === "show") {
+          const task = target ? ctx.schedules.find(target) : undefined;
+          if (!task) {
+            await reply(target ? t("cmd.schedule.notFound") : t("cmd.schedule.usage"));
+            return true;
+          }
+          const detail = [
+            line(task, ctx.schedules.list().indexOf(task)),
+            `${t("schedule.tool.command")}: ${task.command}`,
+            task.lastFiredAt === undefined ? "" : `${t("schedule.tool.last")}: ${formatWhen(task.lastFiredAt)}`,
+            task.lastError ? `${t("schedule.tool.lastError")}: ${task.lastError}` : ""
+          ].filter(Boolean);
+          await reply(detail.join("\n"));
+          return true;
+        }
+        if (verb === "rm" || verb === "remove") {
+          const removed = target ? ctx.schedules.remove(target) : undefined;
+          await reply(removed ? t("schedule.tool.removed", { id: removed.id, name: removed.name }) : t("cmd.schedule.notFound"));
+          return true;
+        }
+        if (verb === "on" || verb === "off" || verb === "enable" || verb === "disable") {
+          const enabled = verb === "on" || verb === "enable";
+          const task = target ? ctx.schedules.setEnabled(target, enabled) : undefined;
+          await reply(
+            task
+              ? t(enabled ? "cmd.schedule.enabledOk" : "cmd.schedule.disabledOk", { id: task.id, name: task.name })
+              : t("cmd.schedule.notFound")
+          );
+          return true;
+        }
+        if (verb === "silent") {
+          const task = target ? ctx.schedules.find(target) : undefined;
+          if (!task) {
+            await reply(t("cmd.schedule.notFound"));
+            return true;
+          }
+          const next = !task.silent;
+          const updated = ctx.schedules.setSilent(target, next);
+          await reply(
+            updated
+              ? t("cmd.schedule.silentOk", { id: updated.id, name: updated.name, value: t(next ? "cmd.schedule.silentOn" : "cmd.schedule.silentOff") })
+              : t("cmd.schedule.notFound")
+          );
+          return true;
+        }
+        if (verb === "run") {
+          const task = target ? ctx.schedules.find(target) : undefined;
+          if (!task) {
+            await reply(t("cmd.schedule.notFound"));
+            return true;
+          }
+          await ctx.schedules.run(target);
+          await reply(t("cmd.schedule.runOk", { id: task.id, name: task.name }));
+          return true;
+        }
+        await reply(t("cmd.schedule.usage"));
         return true;
       }
 
