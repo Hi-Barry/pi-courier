@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
+import { resolveLayout } from "../src/paths";
 import type { ProjectEntry, ProjectManager } from "../src/rpc/project-manager";
 import type { RoomOps } from "../src/transports/interface";
 
@@ -42,6 +43,9 @@ describe("provisionManagedRoom(票2:中途房 ≡ 自愈房)", () => {
     vi.doMock("os", homedirMock);
     vi.doMock("node:os", homedirMock);
     const config = await import("../src/config");
+    // CI 上 vi.doMock("os") 对 src/config 内部 import 不生效(见 src/config.ts
+    // 布局缝注释),显式钉布局才能保证 update() 只写临时目录(issue #383)。
+    config.setRuntimeLayoutForTests(resolveLayout({ platform: process.platform, homedir: tmpDir, env: {} }), tmpDir);
     const space = await import("../src/space-topology");
     const pmctl = await import("../src/rpc/pmctl-controller");
     const spaceIdentity = await import("../src/space-identity");
