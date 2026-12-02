@@ -36,7 +36,7 @@ v1.9.0 的 `tests/router-livecard.test.ts` 用 `new ConfigStore({...})` 建夹�
 - **夹具止血**:`tests/router-livecard.test.ts` 第 110、426 行与 `tests/error-visibility.test.ts` 第 58 行的 `ConfigStore` 构造补第二参 `() => {}`。只改测试,不改生产行为。
 - **布局钉死状态**:`src/config.ts` 增加模块级布尔 `layoutPinnedForTests`;`setRuntimeLayoutForTests(layout, ...)` 在 `layout !== undefined` 时置真,传 `undefined` 复位为假(显式恢复自然解析不算"已隔离")。
 - **统一断言**:新增内部函数 `assertConfigWriteAllowed()`:
-  - 条件:`process.env.VITEST` 为真、`layoutPinnedForTests` 为假,且当前 `configPath` 等于「进程原本家目录」下的配置路径(基准在模块加载时从 `HOME`/`USERPROFILE` 取,不经过可被测试 mock 的 `os.homedir`);
+  - 条件:`process.env.VITEST` 为真、`layoutPinnedForTests` 为假,且当前 `configPath` 等于「进程原本配置路径」(基准在模块加载时从 `HOME`/`USERPROFILE` 与当时的进程环境解析,不经过可被测试 mock 的 `os.homedir`,也不受测试后续改 env 影响);
   - 行为:抛出带路径与修复指引的错误(说明用内存 store 或 `setRuntimeLayoutForTests`);
   - 把 `os.homedir` mock 到临时目录的存量用例(如 `bot-avatar`/`space`)属于合法隔离,不拦截;
   - 生产环境(无 `VITEST`)恒不触发。

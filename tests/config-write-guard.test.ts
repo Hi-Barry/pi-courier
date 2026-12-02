@@ -64,6 +64,25 @@ describe("测试配置写盘守卫(issue #383)", () => {
     expect(loadConfig().aggregateToolTurns).toBe(false);
   });
 
+  it.skipIf(process.platform !== "linux")("环境变量把配置目录指到临时位置:视为合法隔离", () => {
+    const previous = process.env.XDG_CONFIG_HOME;
+    const xdg = path.join(tmpHome, "xdg-config");
+    process.env.XDG_CONFIG_HOME = xdg;
+    setRuntimeLayoutForTests(undefined); // 清缓存,按新 env 重新解析
+    try {
+      const store = new ConfigStore({ workflowProgressCardThrottleMs: 1 });
+      expect(() => store.update({ aggregateToolTurns: false })).not.toThrow();
+      expect(JSON.parse(fs.readFileSync(path.join(xdg, "pi-courier", "pi-courier.json"), "utf-8"))).toEqual({
+        workflowProgressCardThrottleMs: 1,
+        aggregateToolTurns: false,
+      });
+    } finally {
+      if (previous === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previous;
+      setRuntimeLayoutForTests(undefined);
+    }
+  });
+
   it("显式注入 no-op persist:未钉布局也不抛错,钉了布局也不写盘", () => {
     const store = new ConfigStore({ workflowProgressCardThrottleMs: 1 }, () => {});
     expect(() => store.update({ aggregateToolTurns: false })).not.toThrow();
