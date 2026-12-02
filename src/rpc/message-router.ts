@@ -24,7 +24,6 @@ import {
   extractTextFromMessage,
   formatToolCalls,
   hasToolCalls,
-  partitionToolCalls,
   splitMessage,
   truncate,
   truncateLine,
@@ -45,7 +44,7 @@ import { workflowCardLabels } from "../workflow/render.js";
 import type { PersistedAttachmentEntry } from "./attachment-ledger.js";
 import { AttachmentLedger } from "./attachment-ledger.js";
 import { BacklogInbox } from "./backlog-inbox.js";
-import { ToolTurnCards, WorkflowProgressCards } from "./card-session.js";
+import { WorkflowProgressCards } from "./card-session.js";
 import { handleLoginFamily, handlePmctlFamily, normalizeDetailLine } from "./command-dispatch.js";
 import {
   type BashTracker,
@@ -69,6 +68,7 @@ import type { QueueSnapshotStore } from "./queue-snapshots.js";
 import { RECAP_MIN_TURNS, RecapBusyError, RecapEmptyError, RecapLedger, recapCardTitle, recapCcPrefix, renderRecapCard } from "./recap.js";
 import { RpcRestartHooks } from "./restart-hooks.js";
 import { RpcTransientState } from "./rpc-transient-state.js";
+import { RunTimeline } from "./run-timeline.js";
 import { extractUserText, type MirroredEntry, MirrorManager } from "./session-mirror.js";
 import { appendStatusFooter, collectStatusFooter } from "./status-footer.js";
 
@@ -428,18 +428,24 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   const recapLedger = new RecapLedger();
 
   // ── 卡片机件(#354,评审卡2:机件沉到编辑缝下)────────────────────────
-  // 工具循环活卡与工作流进度卡的两台状态机整体迁入 card-session.ts:机件
-  // 单点(代次捕获/在途写回作废/重启失效,此前复制两份;活卡 bug 曾连续
-  // 三条 spec 回炉),策略各自成类(降级直发 vs 放大间隔重试、FIFO 出站链
-  // vs fire-and-forget、节流/终态仅工作流有)。router 只剩编排:轮次边界
-  // 清卡、段落派发喂卡、快照喂工作流账本。
-  const toolCards = new ToolTurnCards({
-    ...(deps.editReply !== undefined && deps.sendLiveCard !== undefined
-      ? { seam: { editReply: deps.editReply, sendLiveCard: deps.sendLiveCard } }
-      : {}),
-    sendReply,
-    restart: restartHooks,
-  });
+  // 工作流进度卡仍在 card-session;工具时间线换 run 级 RunTimeline(spec #366
+  // 票3):一个 run 一张卡,router 只负责把 turn_end 翻译成 append/finalize。
+  const timelines = new WeakMap<PiRpc, RunTimeline>();
+  const timelineFor = (rpc: PiRpc): RunTimeline | undefined => {
+    const { sendLiveCard, editReply } = deps;
+    if (sendLiveCard === undefined || editReply === undefined) return undefined;
+    let timeline = timelines.get(rpc);
+    if (!timeline) {
+      const created = new RunTimeline({
+        port: { sendLiveCard, editReply, sendReply },
+        throttleMs: () => workflowCardThrottleMs(store.get()),
+      });
+      timeline = created;
+      timelines.set(rpc, created);
+      restartHooks.once(rpc, "run-timeline", () => created.restart());
+    }
+    return timeline;
+  };
   const workflowCards = new WorkflowProgressCards({
     ...(deps.editReply !== undefined && deps.sendLiveCard !== undefined
       ? { seam: { editReply: deps.editReply, sendLiveCard: deps.sendLiveCard } }
@@ -1737,7 +1743,9 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       // 标志,杜绝跨对话误追加旧卡;代次随之递增(spec #242),作废在途
       // 步骤的迟到写回。重启失效另由 onRestarted 订阅兜底。
       if (event.type === "agent_start") {
-        toolCards.clear(rpc);
+        const timeline = timelineFor(rpc);
+        if (target) timeline?.beginRun(target);
+        else timeline?.restart();
         return;
       }
 
@@ -1784,9 +1792,9 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         const settleVerdict = recapLedger.settleCapture(rpc, turn);
         if (settleVerdict !== "none") {
           log.debug(`[agent] turn_end captured by recap: ${settleVerdict}`);
-          // 终答被捕获 = 工具循环结束(issue #235 票2):一并清活卡;中间轮
-          // 捕获("wait")不动活卡 —— 工具循环还在继续。
-          if (settleVerdict === "settled") toolCards.clear(rpc);
+          // 终答被捕获 = 工具循环结束:一并结算时间线;中间轮捕获("wait")
+          // 不动卡 —— 工具循环还在继续。
+          if (settleVerdict === "settled") void timelineFor(rpc)?.finalize();
           return;
         }
 
@@ -1800,81 +1808,61 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           return;
         }
 
-        // 活卡聚合(issue #235 票2;内容契约修订 spec #248):聚合启用的
-        // 中间回合交给出站链决策。旁白断链(spec #248):回合带旁白文本时,
-        // 在出站链的单一步骤内 —— 先清活卡(旧卡定稿于既有累积,不再被
-        // 编辑)→ 旁白独立直发(普通消息卡,可分片)→ 工具段落交活卡决策。
-        // 拆卡口径(spec #297):工具行按段消费 —— 大段参数(原始值含换行)
-        // 的调用是拆卡点,独立段先清活卡再单行直发(不进活卡状态、永不被
-        // 后续编辑);普通段照旧无卡开卡/有卡追加。段序即调用序,时间线
-        // 必为「旧卡 →(旁白)→ 独立卡 → 新卡」:普通回复/开卡/编辑在
-        // Matrix transport 走同一条 per-room FIFO,且本步骤与前序步骤经
-        // 出站链串行,顺序由架构保证而非时序运气。
-        // 报错回合绕过聚合:失败行醒目直达,不埋进持续刷新的卡。
-        // hideToolCalls、配置关、编辑缝未注入都落到下方现行派发路径。
-        if (turn.pendingTools && toolMode.grouping === "card" && toolMode.visibility === "show" && !isErrorTurn) {
-          const narration: string | null = turn.text;
-          const segments = partitionToolCalls(
-            turnMessage as AssistantMessage,
-            toolCallArgLimit(store.get())
-          );
-          toolCards.enqueue(rpc, async () => {
-            if (narration) {
-              // 清卡单一入口含代次递增(spec #242):降级标志随状态一并清除
-              // —— 降级绑定旧卡 event_id 上的编辑失败,断链后的新卡自然重试。
-              toolCards.clear(rpc);
-              for (const chunk of splitMessage(narration, 4000)) {
-                await sendReply(target.chatId, target.transport, chunk).catch(() => {});
-              }
-            }
-            // 降级序列整回合直发(spec #297 评审整改):「每回合一条」覆盖
-            // 混合段回合 —— 段落级结算只在非降级态进行,降级不因独立段中途
-            // 解除(解除只归旁白断链与轮次边界,与旧路径同口径)。
-            if (toolCards.isDegraded(rpc)) {
-              const toolsText: string = turn.toolsText!; // pendingTools+未隐藏 ⇒ 非空
-              for (const chunk of splitMessage(toolsText, 4000)) {
-                await sendReply(target.chatId, target.transport, chunk).catch(() => {});
-              }
-              return;
-            }
-            for (const segment of segments) {
-              if (!segment.standalone) {
-                await toolCards.turn(rpc, target, segment.text);
-                continue;
-              }
-              toolCards.clear(rpc);
-              for (const chunk of splitMessage(segment.text, 4000)) {
-                await sendReply(target.chatId, target.transport, chunk).catch(() => {});
-              }
-            }
-          });
+        // 活卡聚合(spec #366 票3):一个 run 一张时间线卡。工具行与旁白
+        // 按序追加;write/多行 bash/edit 不再独立成条、不再清卡;错误轮
+        // 独立直达但不清卡;终答先结算时间线再独立发送。
+        const timeline = timelineFor(rpc);
+        const cardMode = toolMode.grouping === "card" && timeline !== undefined;
+
+        // 报错回合:失败行醒目直达,不埋进持续刷新的卡;卡继续,等重试/下一轮。
+        if (isErrorTurn) {
+          for (const chunk of splitMessage(turn.fullText, 4000)) {
+            sendReply(target.chatId, target.transport, chunk).catch(() => {});
+          }
           return;
         }
 
-        const chunks = splitMessage(turn.fullText, 4000);
-        // 回复末尾状态脚注:仅收敛终答(pendingTools=false)挂 —— 工具循环
-        // 中间消息不挂(否则 N 步任务挂 N 条);失败回复(stopReason=error)
-        // 与正文同路,一并携带。数据现拉现用(collectStatusFooter 永不抛,
-        // 失败段显示 '?'),多片长文只挂最后一片。fire-and-forget:终答因此
-        // 改为异步出站,但下方绑定释放保持同步原位,不等派发落账。
-        const dispatch = async (): Promise<void> => {
-          let outgoing = chunks;
-          if (!turn.pendingTools) {
+        if (cardMode) {
+          const blocks: string[] = [];
+          if (turn.text !== null) blocks.push(turn.text);
+          if (turn.toolsText !== null) blocks.push(turn.toolsText);
+
+          if (turn.pendingTools) {
+            if (blocks.length > 0) timeline.append(blocks);
+            return;
+          }
+
+          // 终答:先结算时间线(pending 落卡/失败批量补发),再发独立终答。
+          // 绑定释放在下方同步原位,不等派发落账。
+          const chunks = splitMessage(turn.fullText, 4000);
+          const dispatch = async (): Promise<void> => {
+            await timeline.finalize();
             const footer = await collectStatusFooter(rpc);
-            outgoing = chunks.map((chunk, index) =>
+            const outgoing = chunks.map((chunk, index) =>
               index === chunks.length - 1 ? appendStatusFooter(chunk, footer) : chunk
             );
-          }
-          for (const chunk of outgoing) {
-            sendReply(target.chatId, target.transport, chunk).catch(() => {});
-          }
-        };
-        void dispatch();
-
-        // 终答回合收敛(issue #235 票2):活卡随之清空 —— 终答永远不进活卡,
-        // 下一次工具循环开新卡。同步原位结算,与绑定释放同款不等派发;
-        // 清卡单一入口含代次递增,作废在途步骤的迟到写回(spec #242)。
-        toolCards.clear(rpc);
+            for (const chunk of outgoing) {
+              sendReply(target.chatId, target.transport, chunk).catch(() => {});
+            }
+          };
+          void dispatch();
+        } else {
+          // 旧逐条流(aggregateToolTurns=false / 编辑缝缺失)逐字节保持。
+          const chunks = splitMessage(turn.fullText, 4000);
+          const dispatch = async (): Promise<void> => {
+            let outgoing = chunks;
+            if (!turn.pendingTools) {
+              const footer = await collectStatusFooter(rpc);
+              outgoing = chunks.map((chunk, index) =>
+                index === chunks.length - 1 ? appendStatusFooter(chunk, footer) : chunk
+              );
+            }
+            for (const chunk of outgoing) {
+              sendReply(target.chatId, target.transport, chunk).catch(() => {});
+            }
+          };
+          void dispatch();
+        }
 
         // A successful conversational turn releases unpinned bindings (the
         // shared default rpc) so late events never reply to a stale chat.
@@ -1949,11 +1937,21 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         return;
       }
 
+      // run 结束(spec #366 票3):willRetry=true 是自动重试,不能定稿卡片;
+      // 终态才 finalize(pending 落卡/失败批量补发)。
+      if (event.type === "agent_end") {
+        const timeline = timelines.get(rpc);
+        if (timeline) void timeline.agentEnd(event.willRetry === true);
+        return;
+      }
+
       // 一次 run 结束(含 prompt/continue 抛异常逃出时 finally 的
       // agent_settled)是重试标记的兜底失效点(spec #335):只清标记,
       // 不清 runs —— 否则跨提示词的连败永远凑不到阈值。
       if (event.type === "agent_settled") {
         fallbackStreak.endRetry(rpc);
+        const timeline = timelines.get(rpc);
+        if (timeline) void timeline.agentEnd(false);
         return;
       }
 
