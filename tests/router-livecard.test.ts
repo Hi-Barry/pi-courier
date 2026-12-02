@@ -107,9 +107,10 @@ async function makeFixture(
   });
   const { router, rpc, store } = makeRouterFixture({
     rpc: makeFakeRpc(),
-    // persist 缝必须是 no-op(与 tests/helpers.ts 夹具同源):默认的 saveConfig
-    // 会写真实用户配置,spec #366 票3 在本文件引入 store.update() 之后,一次
-    // `vitest run` 就把 ~/.config/pi-courier/pi-courier.json 覆盖成了夹具内容。
+    // persist 缝必须是 no-op(与 tests/helpers.ts 夹具同源):默认 saveConfig
+    // 会写真实用户配置。本文件第 204 行 store.update() 是 v1.9.0 引入的
+    // (spec #366 票3),漏传第二参时一次 vitest run 就会覆盖
+    // ~/.config/pi-courier/pi-courier.json(issue #383)。
     store: new ConfigStore({ workflowProgressCardThrottleMs: 1, ...storeOpts }, () => {}),
     sendReply: async (_chatId: string, _transport: string, text: string) => {
       replies.push(text);

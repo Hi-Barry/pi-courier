@@ -21,6 +21,10 @@ let cachedLayout: Layout | undefined;
 /** 测试缝的家目录覆盖(见 setRuntimeLayoutForTests);生产恒为 undefined。 */
 let homedirOverride: string | undefined;
 
+/** 测试是否显式钉过临时布局(见 setRuntimeLayoutForTests / assertConfigWriteAllowed)。
+ *  传 undefined 恢复自然解析时复位 —— 未隔离的测试进程不许写真实用户配置。 */
+let layoutPinnedForTests = false;
+
 /** 进程内唯一的布局实例(组合根与其余消费模块共用;模块加载后首次调用解析)。 */
 export function runtimeLayout(): Layout {
   cachedLayout ??= resolveLayout({
@@ -47,6 +51,7 @@ export function runtimeHomedir(): string {
 export function setRuntimeLayoutForTests(layout: Layout | undefined, homedir?: string): void {
   cachedLayout = layout;
   homedirOverride = homedir;
+  layoutPinnedForTests = layout !== undefined;
 }
 
 /**
@@ -60,6 +65,56 @@ function configDir(): string {
 }
 function configPath(): string {
   return runtimeLayout().configPath;
+}
+
+/** 「进程原本的配置路径」基准:模块加载时一次性从 HOME/USERPROFILE 与进程
+ *  环境变量解析,不经过可被测试 mock 的 os.homedir(),也不受测试后续改 env
+ *  的影响。测试把 homedir mock 到临时目录、或把 XDG_CONFIG_HOME 指到临时
+ *  目录后,运行时 configPath 与这个基准不同,属于合法隔离;未被隔离的测试
+ *  两者相等,守卫生效。 */
+function resolveEnvHome(): string | undefined {
+  return process.platform === "win32"
+    ? process.env.USERPROFILE || process.env.HOME
+    : process.env.HOME;
+}
+
+const realUserConfigPathAtLoad = (() => {
+  let home = resolveEnvHome();
+  if (!home) {
+    try {
+      home = os.userInfo().homedir;
+    } catch {
+      home = undefined;
+    }
+  }
+  if (!home) return undefined;
+  return resolveLayout({ platform: process.platform, homedir: home, env: process.env }).configPath;
+})();
+
+/** 测试里合法的隔离不止 setRuntimeLayoutForTests 一种:存量用例常用
+ *  `vi.doMock('os')` 把 homedir 指到 tmp 目录(见 bot-avatar/space 等),
+ *  那是安全的。只有解析出的 configPath 恰好等于「进程原本配置路径」时才
+ *  拦 —— 守卫的目标是"别写用户的真实配置",不是禁止所有落盘。 */
+function isRealUserConfigPath(): boolean {
+  if (realUserConfigPathAtLoad === undefined) return true; // 无法判定时保守拦截
+  return configPath() === realUserConfigPathAtLoad;
+}
+
+/** 防回归守卫(issue #383):测试进程里没有显式钉临时布局时,写真实用户配置
+ *  直接抛错。v1.9.0 的 router-livecard 夹具漏传内存 store,一次 vitest run 就
+ *  把开发机真实的 ~/.config/pi-courier/pi-courier.json 覆盖成夹具内容 ——
+ *  saveConfig 的"合法覆盖"不会留 .broken,配置就此不可恢复。让漏缝变红灯,
+ *  比让开发机静默丢 token 便宜。
+ *  生产环境(VITEST 未注入)恒不触发;测试里确实要写盘的用例必须先
+ *  setRuntimeLayoutForTests 把布局钉进临时目录,或把 homedir 隔离到临时家。 */
+function assertConfigWriteAllowed(): void {
+  if (!process.env.VITEST || layoutPinnedForTests) return;
+  if (!isRealUserConfigPath()) return;
+  throw new Error(
+    `Refusing to write the real user config from a test (${configPath()}). ` +
+      `Fixture stores must use an in-memory persist (new ConfigStore(initial, () => {})) ` +
+      `or pin a temp layout with setRuntimeLayoutForTests().`,
+  );
 }
 
 /** Nested map fields whose entries are dereferenced downstream — a hand-edited
@@ -204,6 +259,7 @@ export function loadConfig(): MsgBridgeConfig {
  * through, preserving the link itself (see directWriteConfig).
  */
 export function saveConfig(config: MsgBridgeConfig): void {
+  assertConfigWriteAllowed();
   if (!fs.existsSync(configDir())) {
     fs.mkdirSync(configDir(), { recursive: true, mode: 0o700 });
   }
@@ -809,16 +865,20 @@ export function presetProblems(cfg: MsgBridgeConfig): PresetProblem[] {
  */
 export class ConfigStore {
   private config: MsgBridgeConfig;
+  private readonly persist: (config: MsgBridgeConfig) => void;
+  /** persist 是否由调用方显式注入。false = 走默认 saveConfig:测试里这种
+   *  store 一旦 update 就是"可能写真实配置"的漏缝(issue #383),守卫要
+   *  穿透 update 的容错语义直接失败,不能被下面的 catch 吞成 warn。 */
+  private readonly persistInjected: boolean;
 
   /** `initial` injects a ready-made config (tests); default loads from disk once.
    *  `persist` is the write seam: tests pass a no-op so fixtures never touch
    *  the real user config file — the suite used to pollute it, and the shared
    *  file on CI broke unrelated config tests. */
-  constructor(
-    initial?: MsgBridgeConfig,
-    private readonly persist: (config: MsgBridgeConfig) => void = saveConfig
-  ) {
+  constructor(initial?: MsgBridgeConfig, persist?: (config: MsgBridgeConfig) => void) {
     this.config = initial ?? loadConfig();
+    this.persist = persist ?? saveConfig;
+    this.persistInjected = persist !== undefined;
   }
 
   /** Current in-memory config. Mutating nested objects directly bypasses the
@@ -832,6 +892,8 @@ export class ConfigStore {
    *  copy stays authoritative and the next successful update re-persists
    *  (setup's direct saveConfig call still fails loudly on purpose). */
   update(patch: Partial<MsgBridgeConfig>): void {
+    // 默认 persist + 未隔离的测试进程 = 漏缝:先抛错,不走下面的容错分支。
+    if (!this.persistInjected) assertConfigWriteAllowed();
     this.config = { ...this.config, ...patch };
     try {
       this.persist(this.config);

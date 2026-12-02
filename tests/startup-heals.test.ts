@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { resolveLayout } from "../src/paths";
 import type { MatrixClientPort } from "../src/transports/matrix-client.js";
 import { MatrixRoomOps } from "../src/transports/matrix-rooms.js";
 import { logger } from "../src/logger.js";
@@ -41,6 +42,9 @@ describe("runStartupHeals 编排", () => {
       return { ...actual, homedir: () => tmpDir };
     });
     const config = await import("../src/config");
+    // CI 上 vi.doMock("os") 对 src/config 内部 import 不生效(见 src/config.ts
+    // 布局缝注释),显式钉布局才能保证 update() 只写临时目录(issue #383)。
+    config.setRuntimeLayoutForTests(resolveLayout({ platform: process.platform, homedir: tmpDir, env: {} }), tmpDir);
     const startupState = await import("../src/startup-state");
     const loggerModule = await import("../src/logger");
     return { config, startupState, loggerModule };
