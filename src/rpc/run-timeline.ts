@@ -20,10 +20,10 @@ import { errorMessage } from "../errors.js";
 import { splitMessage } from "../formatting.js";
 import { logger } from "../logger.js";
 import type { ReplyTarget } from "../types.js";
-import { LIVE_CARD_SPLIT_LIMIT } from "./card-limits.js";
+import { CHAT_MESSAGE_SPLIT_LIMIT } from "./card-limits.js";
 
-/** 单卡字符上限：与活卡/transport 单条消息上限同源（4000）。 */
-export const RUN_TIMELINE_MAX_CARD_CHARS = LIVE_CARD_SPLIT_LIMIT;
+/** 单卡字符上限：与 transport 单条消息上限同源（4000）。 */
+export const RUN_TIMELINE_MAX_CARD_CHARS = CHAT_MESSAGE_SPLIT_LIMIT;
 /** 连续编辑失败上限：达到后不再自动重试，等 finalize 批量兜底。 */
 export const RUN_TIMELINE_MAX_FAILURES = 5;
 /** 退避基数：1s → 2s → 4s → 8s → 16s。 */
