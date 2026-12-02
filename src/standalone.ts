@@ -414,6 +414,21 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   };
   const transportOf = (chatId: string): string => roomRequesters.get(chatId)?.transport ?? "matrix";
 
+  // After a service restart memory starts empty. A scheduler request can only
+  // arrive while a message from that very room is being handled — which fills the
+  // memory map first — so the fallback never widens what a request may claim; it
+  // just keeps the marker readable by hand (and by tests) when nothing has been
+  // said yet. The file is bridge-written at 0600; a payload never becomes truth.
+  const servingRoomNow = (): { chatId: string; transport: string } | undefined => {
+    if (servingRoom) return servingRoom;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(schedPaths.servingFile, "utf8")) as { chatId?: unknown; transport?: unknown };
+      return typeof parsed.chatId === "string" ? { chatId: parsed.chatId, transport: typeof parsed.transport === "string" ? parsed.transport : "matrix" } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
   // ---- multi-project routing -------------------------------------------------
   // Project rooms get their own pi process (isolated cwd/session); DM and
   // unmapped rooms use the shared default Rpc. Agent events from a project
@@ -716,7 +731,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     // 房间来自文件名(子进程写不出别人的身份):非 default 实例的 key 就是房间号。
     roomOfInstance: (instanceKey) =>
       instanceKey === DEFAULT_INSTANCE_KEY ? undefined : { chatId: instanceKey, transport: transportOf(instanceKey) },
-    claimsRoomFor: (instanceKey, chatId) => instanceKey === DEFAULT_INSTANCE_KEY && servingRoom?.chatId === chatId,
+    claimsRoomFor: (instanceKey, chatId) => instanceKey === DEFAULT_INSTANCE_KEY && servingRoomNow()?.chatId === chatId,
     transportOf,
     isAdminRoom: (chatId) => managementRoomId(store.get()) === chatId,
     requesterOf: (chatId) => {
