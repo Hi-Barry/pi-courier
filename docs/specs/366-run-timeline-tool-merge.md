@@ -409,5 +409,13 @@ finalize():
 
 票 4 整改后门禁：typecheck / lint / build 绿，122 文件 2032 通过 4 skipped；旧符号 `partitionToolCalls`/`ToolCallSegment`/`hasMultilineArg`/`ToolTurnCards`/`CardDirectSend` 全仓零引用。
 
+## 票 5 文档与真机验证记录（2026-12-02）
+
+- README 双语更新：一个 run 一张卡、旁白进卡、write/多行 bash/edit 不独立成条、错误/重试不清卡、4000 滚动、编辑失败退避/换卡/终答 2s 有界等待、`off=隐藏`、`aggregateToolTurns:false` 逃生口、DM/项目房 `/toggletools` 语义与 status。
+- 诊断日志：`agent_start` 输出 `[tool-timeline] run grouping=<card|stream> visibility=<show|hide> reason=<...>`，与 `/toggletools status` 同源字段。
+- 真机清单：`docs/verification/366-run-timeline-real-machine.md`（A 长 run 一张卡 / B 错误重试 / C 编辑失败 / D 4000 滚动 / E 隐藏 / F 中途重启 / G 逃生口）。
+- **状态**：文档、日志、i18n 已完成；真机执行需要部署方的 Synapse/E2EE 房间与 bot 凭据（开发机无生产凭据），issue #371 保持 open，验收证据贴回该 issue。
+
+
 
 
