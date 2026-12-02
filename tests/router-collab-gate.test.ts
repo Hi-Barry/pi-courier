@@ -40,6 +40,7 @@ function makeCollabFixture(opts: {
     {
       managementRooms: ["!mg:server"],
       projects: {},
+      workflowProgressCardThrottleMs: 1,
       ...(opts.multiProject === false ? {} : { multiProject: true }),
       ...(opts.collab ? { collab: opts.collab } : {}),
     },
@@ -396,7 +397,7 @@ describe("bot registry state-event primitives (spec #299 票02)", () => {
 });
 
 describe("roomToolsToggle × typing 续期 (spec #299 票06)", () => {
-  const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+  const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 5));
 
   /** 中间轮:可选旁白 + 一条 bash 工具调用。 */
   const toolTurn = (text?: string): unknown => ({
@@ -566,8 +567,9 @@ describe("roomToolsToggle × typing 续期 (spec #299 票06)", () => {
     await flush();
 
     expect(fx.sendLiveCard).toHaveBeenCalledTimes(1); // 不换卡
-    expect(fx.editReply).not.toHaveBeenCalled(); // 旧卡不再追加工具行
-    expect(fx.sendReply).toHaveBeenCalledWith("!room:server", "matrix", expect.stringContaining("working"));
+    expect(fx.editReply).toHaveBeenCalledTimes(1); // 旁白进原卡
+    expect(fx.editReply.mock.calls[0]![3]).toContain("working");
+    expect(fx.sendReply).not.toHaveBeenCalledWith("!room:server", "matrix", expect.stringContaining("working"));
     expect(fx.sendReply).not.toHaveBeenCalledWith("!room:server", "matrix", expect.stringContaining("bash"));
   });
 
@@ -581,9 +583,11 @@ describe("roomToolsToggle × typing 续期 (spec #299 票06)", () => {
     fx.router.handleEvent({ type: "turn_end", message: toolTurn("working") }, fx.rpc);
     await flush();
 
-    expect(fx.sendLiveCard).not.toHaveBeenCalled();
-    expect(fx.sendReply).toHaveBeenCalledWith("!room:server", "matrix", expect.stringContaining("working"));
-    expect(fx.sendReply).not.toHaveBeenCalledWith("!room:server", "matrix", expect.stringContaining("bash"));
+    // 工具行被全局开关隐藏;旁白仍进卡(票3 语义)
+    expect(fx.sendLiveCard).toHaveBeenCalledTimes(1);
+    expect(fx.sendLiveCard.mock.calls[0]![2]).toBe("working");
+    expect(fx.sendLiveCard.mock.calls[0]![2]).not.toContain("bash");
+    expect(fx.sendReply).not.toHaveBeenCalledWith("!room:server", "matrix", expect.stringContaining("working"));
   });
 
   it("hide + card seam still renews typing", async () => {

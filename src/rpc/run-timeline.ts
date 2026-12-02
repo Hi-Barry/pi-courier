@@ -28,6 +28,8 @@ export const RUN_TIMELINE_MAX_CARD_CHARS = LIVE_CARD_SPLIT_LIMIT;
 export const RUN_TIMELINE_MAX_FAILURES = 5;
 /** 退避基数：1s → 2s → 4s → 8s → 16s。 */
 export const RUN_TIMELINE_BACKOFF_BASE_MS = 1000;
+/** finalize 的有界等待：在途 editReply 挂起时，最多等这么久就放行终答。 */
+export const RUN_TIMELINE_FINALIZE_TIMEOUT_MS = 2000;
 
 export interface RunTimelinePort {
   sendLiveCard(chatId: string, transport: string, text: string): Promise<string | undefined>;
@@ -133,7 +135,7 @@ export class RunTimeline {
     this.finalizing = true;
     this.clearTimer();
     const gen = this.generation;
-    return this.enqueue(async () => {
+    const task = this.enqueue(async () => {
       this.clearTimer();
       if (gen !== this.generation) return;
       const target = this.target;
@@ -166,6 +168,21 @@ export class RunTimeline {
 
       this.target = undefined;
       this.resetRunState();
+    });
+
+    // 有界等待：在途 editReply 可能永远不 resolve（网络挂起）。终答不能被
+    // 它无限拖住 —— 超时后先放行终答，finalize 任务继续在后台收敛。
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        if (timer !== undefined) clearTimeout(timer);
+        resolve();
+      };
+      timer = setTimeout(finish, RUN_TIMELINE_FINALIZE_TIMEOUT_MS);
+      task.then(finish, finish);
     });
   }
 

@@ -377,4 +377,21 @@ finalize():
 
 票 2 整改后门禁：typecheck / lint / build 绿，121 文件 2024 通过 4 skipped；票 2 相关测试 68 条全绿。
 
+## 代码审查整改（2026-12-02，票 3）
+
+两轴 code-review 对票 3 的发现与整改：
+
+| 轴 | 级别 | 发现 | 整改 |
+|---|---|---|---|
+| Standards | P0 | 终答 `await finalize()` 排在无超时的 per-rpc queue 后；在途 `editReply` 挂起会无限拖住终答 | `finalize()` 增加 2s 有界等待：超时先放行终答，finalize 任务后台继续收敛；补“在途编辑挂起仍发终答”回归测试 |
+| Standards | P1 | recap settled 用 `void finalize()`，交接卡投递可能先于迟到工具行 | `deliverRecapCard` 开头 `await timelineFor(rpc)?.finalize()`；turn_end settled 分支不再 fire-and-forget |
+| Standards | P1 | 终答/逐条流两段 dispatch 重复 chunks/footer/sendReply | 收敛 `dispatchText(finalizeCard)` 单点；错误/终答/stream 共用 |
+| Spec | P1 | 错误轮新分支不挂状态脚注，违反旧通用路径语义（尤其 stream 逃生口） | `dispatchText` 在 `!pendingTools` 时统一 appendStatusFooter；补“错误轮无工具仍挂脚注”测试 |
+| Spec | P1 | `resolveGrouping()` 每回合现读，未按 spec §1 在 run 起点冻结；mid-run 翻转会遗留旧卡 | 新增 `groupingSnapshot` WeakMap，`agent_start` 写入；turn_start/turn_end 传快照；补“mid-run 改 aggregateToolTurns 只影响下一 run”测试 |
+| Standards | 判断题 | `order` 夹具只写不读；缺 router 缝的 rollover/编辑失败/多行 bash 用例 | `order` 用于断言；补 4000 溢出、编辑失败重试、终答有界、多行 bash、错误脚注、grouping 冻结用例 |
+| Standards | 判断题 | `standalone`/`partitionToolCalls` 仍在 formatting（spec 要求删除） | 属票 4 contract 范围（本票只停止 router 使用，旧逐条流仍依赖 `formatToolCalls`）；票 4 删除并迁移测试 |
+
+票 3 整改后门禁：typecheck / lint / build 绿，122 文件 2036 通过 4 skipped；`router-livecard.test.ts` 18 条（含 fast-check 属性测试与 P0 有界等待回归）。
+
+
 
