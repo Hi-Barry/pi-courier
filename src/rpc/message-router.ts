@@ -1704,6 +1704,15 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
             ...resolveAutoVisibility(target.chatId, botRegistry.lastKnown(target.chatId) ?? new Set()),
           });
           groupingSnapshot.set(rpc, resolveGrouping());
+          const policy = resolveRoomToolPolicy(
+            target.chatId,
+            autoVisibility.get(rpc),
+            groupingSnapshot.get(rpc)
+          );
+          log.info(
+            `[tool-timeline] run grouping=${policy.grouping} visibility=${policy.visibility} reason=${policy.visibilityReason}` +
+              (policy.grouping === "stream" ? ` groupingReason=${policy.groupingReason}` : "")
+          );
         } else {
           autoVisibility.delete(rpc);
           groupingSnapshot.delete(rpc);
