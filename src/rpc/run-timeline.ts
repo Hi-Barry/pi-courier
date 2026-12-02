@@ -20,9 +20,10 @@ import { errorMessage } from "../errors.js";
 import { splitMessage } from "../formatting.js";
 import { logger } from "../logger.js";
 import type { ReplyTarget } from "../types.js";
+import { LIVE_CARD_SPLIT_LIMIT } from "./card-limits.js";
 
-/** 单卡字符上限：与 transport 单条消息上限同源（4000）。 */
-export const RUN_TIMELINE_MAX_CARD_CHARS = 4000;
+/** 单卡字符上限：与活卡/transport 单条消息上限同源（4000）。 */
+export const RUN_TIMELINE_MAX_CARD_CHARS = LIVE_CARD_SPLIT_LIMIT;
 /** 连续编辑失败上限：达到后不再自动重试，等 finalize 批量兜底。 */
 export const RUN_TIMELINE_MAX_FAILURES = 5;
 /** 退避基数：1s → 2s → 4s → 8s → 16s。 */
@@ -38,9 +39,10 @@ export interface RunTimelineOptions {
   port: RunTimelinePort;
   /** 合并窗口（现读配置：生产传 workflowCardThrottleMs(store.get())）。 */
   throttleMs: () => number;
+  /** 以下三项是策略覆盖口（测试与运维调参）；生产缺省即 spec 值。 */
   /** 单卡字符上限（默认 4000）。 */
   maxCardChars?: number;
-  /** 连续失败上限（默认 5）。 */
+  /** 连续失败重试上限（默认 5；第 6 次失败才耗尽）。 */
   maxFailures?: number;
   /** 退避基数（默认 1000ms；测试可调小）。 */
   backoffBaseMs?: number;
@@ -89,26 +91,11 @@ export class RunTimeline {
 
   constructor(private readonly opts: RunTimelineOptions) {}
 
-  /** 诊断用：当前活卡的 event_id（无卡时 undefined）。 */
-  get activeCardId(): string | undefined {
-    return this.active?.eventId;
-  }
-
-  /** 诊断用：尚未落卡的块数。 */
-  get pendingBlockCount(): number {
-    return this.pending.length;
-  }
-
   /** 新 run 起点：丢弃上一条 run 的卡片编辑权（卡片留在房间），清空状态。 */
   beginRun(target: ReplyTarget): void {
-    this.clearTimer();
     this.generation += 1;
     this.target = target;
-    this.active = undefined;
-    this.pending = [];
-    this.rollover = undefined;
-    this.failures = 0;
-    this.finalizing = false;
+    this.resetRunState();
   }
 
   /** 追加一个 turn 的可见渲染块；首帧立即开卡，后续按合并窗口刷新。 */
@@ -124,8 +111,11 @@ export class RunTimeline {
   flushNow(): Promise<void> {
     if (!this.target || this.finalizing) return Promise.resolve();
     this.clearTimer();
+    // 代次在入队前捕获：入队后若 beginRun/restart 已切换 run，旧调用作废，
+    // 不能把「旧 run 的 flush」打到新 run 的 pending 上。
+    const gen = this.generation;
     return this.enqueue(async () => {
-      const gen = this.generation;
+      if (gen !== this.generation) return;
       try {
         await this.flushAttempt(gen);
       } catch (err) {
@@ -149,20 +139,9 @@ export class RunTimeline {
       const target = this.target;
       if (!target) return;
 
-      // 滚动进行到一半：剩余切片按普通消息补发，不再开新卡（终态）。
-      if (this.rollover) {
-        const remaining = this.rollover.chunks.slice(this.rollover.next);
-        this.rollover = undefined;
-        for (const chunk of remaining) {
-          try {
-            await this.opts.port.sendReply(target.chatId, target.transport, chunk);
-          } catch (err) {
-            logger.warn(`run timeline finalize batch send failed: ${errorMessage(err)}`);
-            break;
-          }
-          if (gen !== this.generation) return;
-        }
-      }
+      // 先结算上一次失败留下的滚动。
+      await this.drainRolloverForFinalize(target, gen);
+      if (gen !== this.generation) return;
 
       // 未落卡条目：先一次立即尝试；失败批量补发，不等退避。
       if (this.pending.length > 0) {
@@ -172,27 +151,21 @@ export class RunTimeline {
           if (gen !== this.generation) return;
           logger.warn(`run timeline finalize flush failed; batching pending: ${errorMessage(err)}`);
         }
+        if (gen !== this.generation) return;
+        // P0 回归（评审）：flushAttempt 触发滚动后中途失败时，剩余切片在
+        // rollover 而不是 pending；必须再 drain 一次，不能直接清状态。
+        await this.drainRolloverForFinalize(target, gen);
+        if (gen !== this.generation) return;
         if (this.pending.length > 0) {
           const text = renderTimelineBlocks(this.pending);
           this.pending = [];
-          for (const chunk of splitMessage(text, this.maxCardChars())) {
-            try {
-              await this.opts.port.sendReply(target.chatId, target.transport, chunk);
-            } catch (err) {
-              logger.warn(`run timeline finalize batch send failed: ${errorMessage(err)}`);
-              break;
-            }
-            if (gen !== this.generation) return;
-          }
+          await this.batchSendForFinalize(target, gen, text);
+          if (gen !== this.generation) return;
         }
       }
 
-      this.active = undefined;
-      this.pending = [];
-      this.rollover = undefined;
-      this.failures = 0;
       this.target = undefined;
-      this.finalizing = false;
+      this.resetRunState();
     });
   }
 
@@ -204,14 +177,51 @@ export class RunTimeline {
 
   /** 重启/轮次边界：取消定时器、作废在途写回；卡片留在房间不再编辑。 */
   restart(): void {
-    this.clearTimer();
     this.generation += 1;
     this.target = undefined;
+    this.resetRunState();
+  }
+
+  /** 清空 run 状态（不清 target；beginRun 先设 target，restart/finalize 置空）。 */
+  private resetRunState(): void {
+    this.clearTimer();
     this.active = undefined;
     this.pending = [];
     this.rollover = undefined;
     this.failures = 0;
     this.finalizing = false;
+  }
+
+  /** finalize 专用：滚动剩余切片按普通消息补发；单片失败不阻塞后续片。 */
+  private async drainRolloverForFinalize(target: ReplyTarget, gen: number): Promise<void> {
+    if (!this.rollover) return;
+    const remaining = this.rollover.chunks.slice(this.rollover.next);
+    this.rollover = undefined;
+    for (const chunk of remaining) {
+      try {
+        await this.opts.port.sendReply(target.chatId, target.transport, chunk);
+      } catch (err) {
+        // 终态传输失败无法重试；把切片写进日志，至少内容可恢复。
+        logger.warn(
+          `run timeline finalize batch send failed (chunk logged): ${errorMessage(err)} chunk=${chunk.slice(0, 200)}`
+        );
+      }
+      if (gen !== this.generation) return;
+    }
+  }
+
+  /** finalize 专用：未落卡文本按 4000 分片补发；单片失败继续下一片。 */
+  private async batchSendForFinalize(target: ReplyTarget, gen: number, text: string): Promise<void> {
+    for (const chunk of splitMessage(text, this.maxCardChars())) {
+      try {
+        await this.opts.port.sendReply(target.chatId, target.transport, chunk);
+      } catch (err) {
+        logger.warn(
+          `run timeline finalize batch send failed (chunk logged): ${errorMessage(err)} chunk=${chunk.slice(0, 200)}`
+        );
+      }
+      if (gen !== this.generation) return;
+    }
   }
 
   private maxCardChars(): number {
@@ -362,7 +372,8 @@ export class RunTimeline {
     if (!target) return;
     this.failures += 1;
     const max = this.maxFailures();
-    if (this.failures < max) {
+    // max = 最多重试次数：1/2/4/8/16s 五档全部可达，第 max+1 次失败才耗尽。
+    if (this.failures <= max) {
       const delay = this.backoffBaseMs() * 2 ** (this.failures - 1);
       logger.warn(
         `run timeline flush failed (attempt ${this.failures}/${max}); retrying in ${delay}ms: ${errorMessage(err)}`
@@ -373,8 +384,16 @@ export class RunTimeline {
     logger.warn(`run timeline flush failed ${this.failures} times; keeping pending for finalize: ${errorMessage(err)}`);
     // 退避耗尽：不做逐轮降级；若没有滚动状态，尝试带 pending 换一张新卡。
     if (!this.rollover && this.pending.length > 0) {
+      const text = renderTimelineBlocks(this.pending);
       try {
-        const text = renderTimelineBlocks(this.pending);
+        if (text.length > this.maxCardChars()) {
+          // 换卡也必须按单条上限切片：滚动仍是唯一多卡来源。
+          this.rollover = { chunks: splitMessage(text, this.maxCardChars()), next: 0 };
+          this.pending = [];
+          await this.continueRollover(gen);
+          if (gen !== this.generation) return;
+          return;
+        }
         const eventId = await this.opts.port.sendLiveCard(target.chatId, target.transport, text);
         if (gen !== this.generation) return;
         if (eventId) {
@@ -383,7 +402,7 @@ export class RunTimeline {
           this.failures = 0;
         }
       } catch {
-        // 保留 pending，finalize 批量兜底；不再自动重试。
+        // 保留 pending/rollover，finalize 批量兜底；不再自动重试。
       }
     }
   }

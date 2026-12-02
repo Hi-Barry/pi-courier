@@ -26,6 +26,7 @@ import type { ReplyTarget } from "../types.js";
 import { parseWorkflowProgress } from "../workflow/adapter.js";
 import { renderWorkflowProgress, type WorkflowCardLabels } from "../workflow/render.js";
 import { isTerminal, type WorkflowProgressIR, type WorkflowRunStatus } from "../workflow/types.js";
+import { LIVE_CARD_SPLIT_LIMIT } from "./card-limits.js";
 import type { PiRpc } from "./pi-rpc.js";
 import type { RpcRestartHooks } from "./restart-hooks.js";
 
@@ -94,9 +95,6 @@ export interface ToolTurnCardsDeps {
   /** 重启失效钩子(键 "tool-turn-card")。 */
   restart: RpcRestartHooks;
 }
-
-/** 单条编辑/开卡的目标上限:与 transport 层单条上限同源(4000)。 */
-const LIVE_CARD_SPLIT_LIMIT = 4000;
 
 export class ToolTurnCards {
   private cards = new WeakMap<PiRpc, LiveCardState>();

@@ -5,6 +5,11 @@
  * 了什么、顺序如何、失败后是否重试/换卡；不断言内部状态字段。
  * 属性测试用 fast-check 随机生成批次与失败计划，断言「不丢、不重、不乱序、
  * 最多一张活卡、滚动不重渲染旧内容」。
+ *
+ * 不变量覆盖（spec「测试决策」§不变量）：
+ * 1 不丢 / 2 不重 / 3 不乱序 / 4 最多一张活卡 / 5 不刷屏 / 6 失败可收敛 /
+ * 8 重启安全 / 9 终答有界——本文件覆盖；7 模式稳定属 router 层，票 3 覆盖。
+ * router 出站缝的同类属性测试也在票 3；本文件是状态机纯模块缝。
  */
 import * as fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -100,6 +105,19 @@ async function settle(): Promise<void> {
   await vi.runAllTimersAsync();
 }
 
+/** 每个 id 在房间文本里恰好一次，且保持给定顺序。 */
+function expectEachOnceInOrder(text: string, ids: readonly string[]): void {
+  for (const id of ids) {
+    expect(text.split(id)).toHaveLength(2);
+  }
+  let last = -1;
+  for (const id of ids) {
+    const at = text.indexOf(id);
+    expect(at).toBeGreaterThan(last);
+    last = at;
+  }
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(0);
@@ -131,7 +149,6 @@ describe("开卡与合并窗口", () => {
     tl.append(["B0"]);
     await settle();
     expect(port.calls).toEqual(["open:B0"]);
-    expect(tl.activeCardId).toBe("$card-1");
 
     tl.append(["B1"]);
     tl.append(["B2"]);
@@ -160,7 +177,6 @@ describe("开卡与合并窗口", () => {
     tl.append(["", "   "]);
     await settle();
     expect(port.calls).toEqual([]);
-    expect(tl.pendingBlockCount).toBe(0);
   });
 
   it("长 run：20 个 turn 只有一张卡、零普通消息", async () => {
@@ -240,12 +256,39 @@ describe("编辑失败：退避重试，不整轮降级", () => {
     expect(port.editCalls()).toHaveLength(2); // 失败一次 + 重试成功
     expect(port.openCalls()).toHaveLength(1); // 没有换卡
     expect(port.roomText()).toBe("B0\n\nB1");
-    expect(tl.pendingBlockCount).toBe(0);
+  });
+
+  it("开卡失败一次后退避重试成功，不丢首帧", async () => {
+    const port = new RecordingPort();
+    port.failOpens = 1;
+    const tl = makeTimeline(port);
+    tl.beginRun(TARGET);
+    tl.append(["B0"]);
+    await settle();
+
+    expect(port.openCalls()).toHaveLength(2); // 失败一次 + 重试成功
+    expect(port.roomText()).toBe("B0");
+  });
+
+  it("退避阶梯含 16s：5 次重试后耗尽才换卡", async () => {
+    const port = new RecordingPort();
+    port.failEdits = 6;
+    const tl = makeTimeline(port, { maxFailures: 5, backoffBaseMs: 1000 }); // 默认 5 次重试
+    tl.beginRun(TARGET);
+    tl.append(["B0"]);
+    await settle();
+    tl.append(["B1"]);
+    await settle();
+
+    // 初始 edit + 1/2/4/8/16s 五次重试 = 6 次失败，第 7 次才判耗尽并换卡。
+    expect(port.editCalls()).toHaveLength(6);
+    expect(port.openCalls()).toHaveLength(2);
+    expect(port.roomText()).toBe("B0\n\nB1");
   });
 
   it("重试耗尽后带 pending 换新卡，旧卡停在最后成功态", async () => {
     const port = new RecordingPort();
-    port.failEdits = 3;
+    port.failEdits = 4; // maxFailures=3：1/2/4s 三次重试后第 4 次失败耗尽
     const tl = makeTimeline(port, { maxFailures: 3 });
     tl.beginRun(TARGET);
     tl.append(["B0"]);
@@ -312,6 +355,21 @@ describe("finalize：有界等待，不被退避链阻塞", () => {
     expect(port.calls.filter((call) => call.startsWith("reply:")).length).toBeGreaterThan(0);
   });
 
+  it("finalize 滚动中途 sendReply 失败：剩余切片仍补发，不丢", async () => {
+    const port = new RecordingPort();
+    const tl = makeTimeline(port, { throttleMs: () => 1000, maxCardChars: 20 });
+    tl.beginRun(TARGET);
+    tl.append(["B0"]);
+    await settle();
+    port.failReplies = 1; // 滚动第一片失败一次，finalize 必须重试而不是清状态
+    tl.append(["B1", "B2", "B3", "B4", "B5"]);
+    await tl.finalize();
+
+    const room = port.roomText();
+    expect(room).toContain("B0");
+    expectEachOnceInOrder(room, ["B1", "B2", "B3", "B4", "B5"]);
+  });
+
   it("agentEnd(willRetry=true) 不定稿；false 才终态结算", async () => {
     const port = new RecordingPort();
     const tl = makeTimeline(port, { throttleMs: () => 1000 });
@@ -320,11 +378,16 @@ describe("finalize：有界等待，不被退避链阻塞", () => {
     await settle();
     tl.append(["B1"]);
     await tl.agentEnd(true);
-    expect(tl.activeCardId).toBe("$card-1"); // 自动重试继续同一张卡
-    await vi.advanceTimersByTimeAsync(1000);
-    expect(port.roomText()).toBe("B0\n\nB1");
+    tl.append(["B2"]); // 自动重试期间继续追加同一张卡
+    await settle();
+    expect(port.openCalls()).toHaveLength(1);
+    expect(port.roomText()).toBe("B0\n\nB1\n\nB2");
+
     await tl.agentEnd(false);
-    expect(tl.activeCardId).toBeUndefined();
+    const callsAfterFinalize = port.calls.length;
+    tl.append(["B3"]);
+    await settle();
+    expect(port.calls).toHaveLength(callsAfterFinalize); // 终态后不再接收
   });
 });
 
@@ -377,7 +440,6 @@ describe("run 边界与重启", () => {
     release();
     await inFlight;
 
-    expect(tl.activeCardId).toBeUndefined();
     expect(port.editCalls()).toHaveLength(1); // 在途 edit 已发出，但不再有后续写回
 
     tl.beginRun(TARGET);
@@ -421,21 +483,12 @@ describe("属性测试：不丢、不重、不乱序", () => {
           await vi.runAllTimersAsync();
 
           const room = port.roomText();
-          for (const id of ids) {
-            expect(room.split(id)).toHaveLength(2); // 恰好一次
-          }
-          let last = -1;
-          for (const id of ids) {
-            const at = room.indexOf(id);
-            expect(at).toBeGreaterThan(last); // 顺序保持
-            last = at;
-          }
+          expectEachOnceInOrder(room, ids); // 不丢/不重/不乱序
           expect(port.staleEdits).toEqual([]); // 编辑永远指向当前活卡
-          expect(tl.pendingBlockCount).toBe(0); // 终态无未落卡内容
-          expect(tl.activeCardId).toBeUndefined(); // finalize 后放弃编辑权
           const callsAfterFinalize = port.calls.length;
+          tl.append(["#late#"]);
           await vi.runAllTimersAsync();
-          expect(port.calls).toHaveLength(callsAfterFinalize); // finalize 后零迟到编辑
+          expect(port.calls).toHaveLength(callsAfterFinalize); // finalize 后零迟到编辑/零新消息
         }
       ),
       { numRuns: 40 }

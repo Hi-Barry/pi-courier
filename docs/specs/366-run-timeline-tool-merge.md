@@ -335,3 +335,24 @@ finalize():
 | P2 | stream 逃生口未声明吃可见性过滤 | stream 路径同样按有效可见性过滤工具行 |
 | P2 | 与 bash 流式预览卡（#193）/工作流卡的边界未声明 | 三台卡机并列互不触碰，共用缝与代次机件；配测试 |
 | P2 | `/toggletools status` 作用域未界定 | 仅 DM + 项目房；普通群聊维持透传 pi |
+
+## 代码审查整改（2026-12-02，票 1）
+
+两轴 code-review（Standards / Spec）对票 1 的发现与整改：
+
+| 轴 | 级别 | 发现 | 整改 |
+|---|---|---|---|
+| Spec | P0 | finalize 的立即尝试触发滚动后，`sendReply` 中途失败时剩余切片留在 `rollover`、`pending` 已空，catch 后直接清状态 → 内容丢失 | finalize 在 attempt 后再 drain 一次 rollover；补 P0 回归测试（滚动第一片失败一次，断言所有块恰好一次） |
+| Spec | P1 | 退避第 5 次失败即放弃，16s 档永不触发 | `failures <= max` 才排重试，1/2/4/8/16s 五档全可达，第 6 次失败耗尽；补 16s 档测试 |
+| Spec | P1 | 退避耗尽换卡把 pending 全文直接 `sendLiveCard`，可超单条上限 | 超限时改走 rollover 切片（滚动仍是唯一多卡来源） |
+| Spec | P1 | finalize 预存 rollover 补发一失败就 `break`，后续切片全丢 | 改为逐片尝试、失败记日志并继续；失败片内容写入日志可恢复 |
+| Standards | 硬违规 | 测试断言 `activeCardId`/`pendingBlockCount` 内部状态，与“只断言房间可见行为”矛盾 | 删除两个诊断 getter 与全部内部断言；改用开卡/编辑/普通消息行为断言 |
+| Standards | 硬违规 | `run-timeline.ts` 另立 4000，违反常量单源 | 新增 `card-limits.ts` 单一 `LIVE_CARD_SPLIT_LIMIT`，活卡与时间线共用 |
+| Standards | 硬违规 | 退避注释写 16s 但实现只有 1/2/4/8 | 同 Spec P1，已修 |
+| Standards | 判断题 | `beginRun`/`restart`/`finalize` 三处重复字段重置清单 | 收敛到 `resetRunState()` 单点 |
+| Standards | 判断题 | `flushNow` 入队后才读 generation，跨 `beginRun` 的旧调用可能 flush 新 run | 代次在入队前捕获，任务开头校验 |
+| Standards | 判断题 | 属性测试在状态机端口而非 router 缝 | 票 1 是纯模块缝；router 出站缝的同类属性测试在票 3，测试头已注明 |
+| Standards | 判断题 | `maxCardChars`/`maxFailures`/`backoffBaseMs` 像测试钩子 | 判定为策略覆盖口：缺省即 spec 值，测试用于免构造 4000 字符与免真实等待；已在选项注释说明 |
+
+票 1 整改后门禁：typecheck / lint / build 绿，122 文件 2031 通过 4 skipped；`run-timeline.test.ts` 21 条（含 P0 与 16s 回归钉）。
+
