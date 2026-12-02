@@ -147,14 +147,24 @@ export function readKeyQuery(userId: string, body: Record<string, unknown>): Key
   // 只读 device_keys 会把「有身份」报成「没有身份」,而这条线正是整个命令的
   // 结论,所以两种形状都收:顶层为准,mixed-in 的旧形状也认。
   const topLevel: [string, Record<string, unknown>][] = [];
+  // 顶层文档下面会被补上 usage(即换掉引用),所以去重要认原文档的引用。
+  const seenTopLevel = new Set<Record<string, unknown>>();
   for (const spec of SIGNING_KEY_NAMES) {
     const map = body[spec.queryField] as Record<string, Record<string, unknown>> | undefined;
     const doc = map?.[userId];
-    if (doc && typeof doc === "object") topLevel.push([`${spec.usage}`, doc]);
+    // 顶层文档的用途由它所在的映射决定,不是文档自己说的。有些服务端(与自家
+    // /keys/device_signing/upload 的回写)不给 `usage` 字段,而下面按 usage 找
+    // self-signing 的那行会把它当数组读 —— 一份没有 usage 的身份文档曾让整条
+    // 读报告的路径抛 TypeError。这里补上,后面的判断才有东西可判。
+    if (doc && typeof doc === "object") {
+      const usage = Array.isArray(doc.usage) ? (doc.usage as unknown[]).map(String) : [spec.usage];
+      seenTopLevel.add(doc);
+      topLevel.push([`${spec.usage}`, { ...doc, usage }]);
+    }
   }
-  const mixed = entries.filter(([, value]) => Array.isArray(value.usage) && !topLevel.some(([, doc]) => doc === value));
+  const mixed = entries.filter(([, value]) => Array.isArray(value.usage) && !seenTopLevel.has(value));
   const identity = [...topLevel, ...mixed];
-  const ssk = identity.find(([, value]) => (value.usage as unknown[]).includes("self_signing"));
+  const ssk = identity.find(([, value]) => (Array.isArray(value.usage) ? (value.usage as unknown[]).map(String) : []).includes("self_signing"));
   const selfSigningKeyId = ssk ? Object.keys((ssk[1].keys ?? {}) as Record<string, string>)[0] ?? null : null;
   return {
     userId,
@@ -203,9 +213,25 @@ export function keyBundleStatus(bundlePath: string): KeyBundleStatus {
 
 /** 原子写密钥包:目录 700、文件 600,先临时文件再 rename。 */
 export function writeKeyBundle(bundlePath: string, bundle: unknown): void {
-  fs.mkdirSync(path.dirname(bundlePath), { recursive: true, mode: 0o700 });
-  const temp = `${bundlePath}.tmp`;
-  fs.writeFileSync(temp, `${JSON.stringify(bundle, null, 2)}\n`, { mode: 0o600 });
+  const dir = path.dirname(bundlePath);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  // mkdir 的 mode 只在新建时生效,而且还受 umask 影响。私钥放着的目录如果本来
+  // 是 0755(别人先建过、或曾被别的工具建过),0600 的文件也照样被人列目录;
+  // 与其解释「为什么这目录能看」,不如根本不需要解释。
+  if ((fs.statSync(dir).mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
+  // 唯一的临时名:两个进程(两次 verify、或一个脚本开了两份)同时落盘时,共用
+  // `cross-signing.json.tmp` 会互相覆盖 —— 最后 rename 的赢,另一个的私钥就此
+  // 消失,而磁盘上那份是**别人那份身份**的字节。
+  const temp = `${bundlePath}.tmp-${process.pid}-${crypto.randomBytes(4).toString("hex")}`;
+  const fd = fs.openSync(temp, "w", 0o600);
+  try {
+    fs.writeFileSync(fd, `${JSON.stringify(bundle, null, 2)}\n`);
+    // fsync 之后才 rename:掉电/掉盘时,一次成功的 bootstrap 不应该留下半个
+    // 包或一个空的包 —— 那正是「身份已发布、本地无私钥」的另一半。
+    fs.fsyncSync(fd);
+  } finally {
+    fs.closeSync(fd);
+  }
   fs.renameSync(temp, bundlePath);
   fs.chmodSync(bundlePath, 0o600);
 }

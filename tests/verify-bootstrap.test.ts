@@ -362,6 +362,25 @@ describe("device lookup failures", () => {
   });
 });
 
+// The key file is the thing an attacker wants; its directory is how they find
+// out it exists.
+describe("writeKeyBundle", () => {
+  it.skipIf(process.platform === "win32")("松掉的密钥目录收到 0700,临时文件不留残骸", async () => {
+    const { writeKeyBundle } = await import("../src/verify/cross-signing.js");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pico-bundle-dir-"));
+    fs.chmodSync(dir, 0o755);
+    const bundlePath = path.join(dir, "cross-signing.json");
+    writeKeyBundle(bundlePath, { v: 1, secret: "first" });
+    expect(fs.statSync(dir).mode & 0o077).toBe(0);
+    expect(fs.statSync(bundlePath).mode & 0o777).toBe(0o600);
+
+    writeKeyBundle(bundlePath, { v: 2, secret: "second" });
+    expect(JSON.parse(fs.readFileSync(bundlePath, "utf8"))).toEqual({ v: 2, secret: "second" });
+    // 两次写都收在自己的临时名上:目录里只剩最终那份。
+    expect(fs.readdirSync(dir)).toEqual(["cross-signing.json"]);
+  });
+});
+
 describe("runBootstrap", () => {
   it("--dry-run 不写任何东西,也不上传", async () => {
     const { fetchStub, calls } = makeFetch();
