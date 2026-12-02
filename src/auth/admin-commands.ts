@@ -13,7 +13,7 @@
 
 import { t } from "../i18n/index.js";
 import { displayIdentity, namespacedId } from "../identity.js";
-import { type ChallengeAuth, MAX_PAIRING_ATTEMPTS, PAIRING_BLOCK_MINUTES } from "./challenge-auth.js";
+import { type ChallengeAuth, MAX_PAIRING_ATTEMPTS, PAIRING_BLOCK_MINUTES, parseChannelMode } from "./challenge-auth.js";
 
 export type AdminEffect =
   | { kind: "persistAuth" }
@@ -68,6 +68,10 @@ export interface AdminCommandInput {
   /** Current read-receipt state (same contract, positive: true = 发已读回执;
    *  缺省未写 = 开,所以下一次翻转要仍到「关」)。 */
   readReceipts?: boolean;
+  /** Current grouping mode (spec #366): card timeline vs legacy per-turn. */
+  toolGrouping?: "card" | "stream";
+  /** Why grouping is stream: config-off / no-seam; card carries no reason. */
+  toolGroupingReason?: "card" | "config-off" | "no-seam";
 }
 
 export interface AdminCommandResult {
@@ -163,8 +167,8 @@ export function handleAdminCommand(auth: ChallengeAuth, input: AdminCommandInput
       if (parts.length < 3) {
         return handled({ replies: [t("cmd.enable.usage")], notifications: [], effects: [] });
       }
-      const mode = parts[2] as "all" | "mentions" | "trusted-only";
-      if (mode !== "all" && mode !== "mentions" && mode !== "trusted-only") {
+      const mode = parseChannelMode(parts[2]);
+      if (mode === undefined) {
         return handled({ replies: [t("cmd.enable.usage")], notifications: [], effects: [] });
       }
       // "all" makes the bridge answer every member of that room, so it is
@@ -175,8 +179,8 @@ export function handleAdminCommand(auth: ChallengeAuth, input: AdminCommandInput
       }
       auth.enableChannel(parts[1], mode);
       return handled({
-        replies: [t("cmd.enable.ok", { chatId: parts[1], mode: parts[2] })],
-        notifications: [{ message: t("cmd.enable.notify", { chatId: parts[1], mode: parts[2] }), level: "info" }],
+        replies: [t("cmd.enable.ok", { chatId: parts[1], mode })],
+        notifications: [{ message: t("cmd.enable.notify", { chatId: parts[1], mode }), level: "info" }],
         effects: [{ kind: "persistAuth" }],
       });
     }
@@ -215,7 +219,37 @@ export function handleAdminCommand(auth: ChallengeAuth, input: AdminCommandInput
     }
 
     case "/toggletools": {
-      const next = !input.hideToolCalls;
+      const arg = parts[1]?.toLowerCase();
+      if (arg === "status") {
+        const shown = input.hideToolCalls !== true;
+        const groupingLabel =
+          input.toolGrouping === "stream"
+            ? t("cmd.toggletools.grouping.stream")
+            : t("cmd.toggletools.grouping.card");
+        const groupingReason =
+          input.toolGroupingReason === "config-off"
+            ? t("cmd.toggletools.grouping.configOff")
+            : input.toolGroupingReason === "no-seam"
+              ? t("cmd.toggletools.grouping.noSeam")
+              : "";
+        const grouping = groupingReason ? `${groupingLabel}(${groupingReason})` : groupingLabel;
+        return handled({
+          replies: [
+            t("cmd.toggletools.status", {
+              state: shown ? t("cmd.toggletools.shown") : t("cmd.toggletools.hidden"),
+              reason: shown ? t("cmd.toggletools.reason.default") : t("cmd.toggletools.reason.globalHide"),
+              grouping,
+            }),
+          ],
+          notifications: [],
+          effects: [],
+        });
+      }
+      if (arg !== undefined && arg !== "on" && arg !== "show" && arg !== "off" && arg !== "hide") {
+        return handled({ replies: [t("cmd.toggletools.usage")], notifications: [], effects: [] });
+      }
+      const current = input.hideToolCalls === true;
+      const next = arg === undefined ? !current : arg === "off" || arg === "hide";
       return handled({
         replies: [t("cmd.toggletools.ok", { state: next ? t("cmd.toggletools.hidden") : t("cmd.toggletools.shown") })],
         notifications: [],

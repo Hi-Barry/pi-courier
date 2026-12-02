@@ -263,7 +263,7 @@ You are now a trusted user (the first trusted user also becomes admin). In multi
 | `/reload` | Restart pi (after installing extensions/config); `/reload all` restarts every idle pi process of the instance |
 | `/help` | Full help |
 
-**Bridge admin commands**: `/trusted`, `/revoke <userId>`, `/channels`, `/enable [chatId] <mode>`, `/disable <chatId>`, `/toggletools` (project rooms: `/toggletools <auto|on|off>` overrides tool-call display per room — `auto` keeps owner rooms on and guest collaboration rooms off; spec #299), `/togglefooter` (switches the reply status footer — `📂 working directory · 📜 context usage · 🤖 model·thinking` under every final answer — on and off; global, persisted as `hideStatusFooter`), `/togglemention` (tags whoever asked at the top of every final answer — their `@user:server` in the text plus MSC3089 `m.mentions`, which is the part that actually notifies them; global, persisted as `mentionAsker`), `/toggletags` (tags the people an answer mentions by hand — every `@name` that matches a member of that room joins the mention line above; global, persisted as `mentionHandles`), `/togglereads` (switches the read receipt that marks your message as seen once the bridge accepts it; global, persisted as `readReceipts`, on by default)
+**Bridge admin commands**: `/trusted`, `/revoke <userId>`, `/channels`, `/enable [chatId] <mode>`, `/disable <chatId>`, `/toggletools` (project rooms: `/toggletools <auto|on|off|status>` overrides tool-call display per room — `auto` shows in owner rooms and hides in guest rooms or rooms with a peer bot; `on`/`off` force shown/hidden; `status` reports the effective reason and grouping. In DMs, `/toggletools [on|off|status]` controls the global switch; no argument toggles; spec #299/#366), `/togglefooter` (switches the reply status footer — `📂 working directory · 📜 context usage · 🤖 model·thinking` under every final answer — on and off; global, persisted as `hideStatusFooter`), `/togglemention` (tags whoever asked at the top of every final answer — their `@user:server` in the text plus MSC3089 `m.mentions`, which is the part that actually notifies them; global, persisted as `mentionAsker`), `/toggletags` (tags the people an answer mentions by hand — every `@name` that matches a member of that room joins the mention line above; global, persisted as `mentionHandles`), `/togglereads` (switches the read receipt that marks your message as seen once the bridge accepts it; global, persisted as `readReceipts`, on by default)
 
 **Anything else** starting with `/` passes through to pi directly — extension commands, `/skill:name`, prompt templates. Plain text is a normal conversation turn.
 
@@ -278,11 +278,18 @@ Since 0.1.39 sending mirrors pi's TUI. A plain text message is always sent with 
 
 **What happens to the queue, stated up front**: since 0.3.8 `/stop` and `/interrupt` mirror the TUI's Esc — the queue is cleared **before** the abort, and the reply lists exactly which queued messages were dropped, so nothing disappears unseen. On a pi older than 0.84.4 (no `clear_queue` RPC) the old behaviour applies: the queue survives and fires on the **next** turn; the reply says so explicitly (`⚠️ N queued message(s) will take effect on the next turn:`). Since 0.5.0 even **involuntary** loss is visible: if the queue is non-empty when the subprocess restarts (/reload or a crash respawn), the bot proactively posts `⚠️ Subprocess restarted — N queued message(s) never ran` with the full list — a queue you cleared yourself via `/stop` never triggers the warning. Service-level restarts (systemd/machine) are covered too, for **project rooms in multi-project mode**: the snapshot lives in the state dir (`~/.local/state/pi-courier/queue-snapshots.json` on Linux, `%APPDATA%\pi-courier\state\queue-snapshots.json` on Windows), and the next start posts `⚠️ Service restarted — N queued message(s) never ran` per project room before wiping it (a queue already reported by `/reload` is never reported twice; the single-project default process is out of scope — its room binding is a runtime DM).
 
-### Tool-loop aggregation: one "working" card, continuously refreshed
+### Tool-call timeline: one card per run
 
-While the agent works through long tasks, the **intermediate tool-loop turns no longer flood the room**: the first turn posts a single "working" card **containing only the tool-call lines**, and every following turn edits **that same card in place** (Matrix message edits, MSC2676; Element X / Element Web / FluffyChat all render edits in place) — progress is visible at a glance, and phones stop getting pinged by every intermediate turn. Narration text the model emits between tool calls **never enters the card**: it goes out as its own regular message, the current tool card is finalized there, and the next tool calls open a fresh card that keeps updating. The **final answer** is still its own standalone message (with the status footer), so the notification that matters is never swallowed by an edit. On a client without edit support you'll see the full text with a `* ` prefix (the classic fallback — nothing is lost). When the card approaches the single-message ceiling (4000 characters) the old card is finalized and a new one continues (only the newest card is ever edited); if an edit fails, the bridge automatically **falls back to the old one-message-per-turn behaviour**, so nothing is ever lost. With `/toggletools` (hideToolCalls) hiding tool lines, aggregation is bypassed entirely — byte-for-byte the old behaviour. The **status footer** riding the final answer is switched the same way: `/togglefooter` (hideStatusFooter) turns it off, and the final answer then goes out exactly as it did before footers existed.
+While the agent works through long tasks, **the whole run keeps a single progress card**: tool-call lines and the model's narration between them are appended **in order to the same card**, which is edited in place (Matrix message edits, MSC2676; Element X / Element Web / FluffyChat all render edits in place). `write`, multi-line `bash`, and `edit` each occupy one line — they **no longer become separate messages and no longer break the card**. The **final answer** is still its own standalone message (with the status footer), so the notification that matters is never swallowed by an edit. On a client without edit support you'll see the full text with a `* ` prefix (the classic fallback — nothing is lost). The **status footer** riding the final answer is switched the same way: `/togglefooter` (hideStatusFooter) turns it off, and the final answer then goes out exactly as it did before footers existed.
 
-**Deployment note (Synapse rate limiting)**: aggregation raises the bot's posting rate considerably (one N-turn tool loop ≈ N edits). Synapse rate-limits accounts by default via `rc_message` (0.2 messages/second, burst 10) — when throttled, the worst case is **edits arriving late**: the card refreshes slower but still converges to the final state, losing nothing (and the automatic fallback covers outright failures). Self-hosting? Either raise the global limit in `homeserver.yaml`:
+- **Errors and auto-retries do not clear the card**: the failure line goes out as its own message, the current card continues, and tool calls resume in the same card after a successful retry.
+- **The card only rolls over near the single-message ceiling (4000 characters)**: the old card is finalized and a new one continues; only the newest card is ever edited.
+- **Edit failures** retry with 1/2/4/8/16s backoff; after exhaustion the pending content moves to a new card; `finalize` waits at most 2 seconds before releasing the final answer, then batch-sends anything left — nothing is lost.
+- **Hiding tool lines**: `/toggletools off` (or global `hideToolCalls`) only filters tool lines; narration still goes into the card. It does not fall back to per-turn messages.
+- `/toggletools status` shows the effective visibility, reason, and grouping (timeline card / per-turn).
+- Prefer the old one-message-per-turn mode? Set `aggregateToolTurns: false` (below).
+
+**Deployment note (Synapse rate limiting)**: the timeline raises the bot's posting rate (one N-turn tool loop ≈ N edits, plus a 3-second edit throttle). Synapse rate-limits accounts by default via `rc_message` (0.2 messages/second, burst 10) — when throttled, edits arrive late and the bridge retries with 1/2/4/8/16s backoff; exhaustion moves content to a new card, and `finalize` releases the final answer after at most 2 seconds — nothing is lost. Self-hosting? Either raise the global limit in `homeserver.yaml`:
 
 ```yaml
 rc_message:
@@ -380,7 +387,7 @@ Bash replies (`!` / `!!` / `/bash`) truncate their output before posting: the ca
 { "bashOutputLimit": 50000 }
 ```
 
-Each argument value in a tool-call line (`🔧 bash (command=...)`) is capped at `toolCallArgLimit` characters (default 100). Values above 500 are used as 500 (the excess setting is ignored); values below 1, NaN and other invalid values fall back to the default, and fractions of 1 or more round down. Direct replies and the aggregated live card share this cap. This field is also **not** part of the setup wizard — edit the config by hand and restart:
+Each argument value in a tool-call line (`🔧 bash (command=...)`) is capped at `toolCallArgLimit` characters (default 100). Values above 500 are used as 500 (the excess setting is ignored); values below 1, NaN and other invalid values fall back to the default, and fractions of 1 or more round down. Direct replies and the timeline card share this cap. This field is also **not** part of the setup wizard — edit the config by hand and restart:
 
 ```json
 { "toolCallArgLimit": 200 }
@@ -515,15 +522,9 @@ Supported: `m.image` / `m.file` / `m.audio` / `m.video` / stickers. Images are h
 - Encrypted rooms (E2EE) are supported — attachments are decrypted automatically
 - Unsupported types (e.g. location) get a polite notice; if the model itself lacks vision, pi will say so — that's the model, not the bridge
 
-**Group chats**: rooms with **more than 2 members** are silent by default — the bot posts a one-time hint when invited, then answers nothing until enabled. **Enable without the room ID**: send `/enable <mode>` right in the group (trusted users only, defaults to `trusted-only`), or in a DM with `/enable <roomId> <mode>` (or add it during `setup`). Two-person rooms (you + the bot) answer automatically. Room IDs look like `!xxx:server`.
+**Group chats**: rooms with **more than 2 members** are silent by default — the bot posts a one-time hint when invited, then answers nothing until enabled. **Enable without the room ID**: send `/enable <all|mentions|mentions-trusted|trusted-only>` right in the group (trusted users only, defaults to `trusted-only`), or in a DM with `/enable <roomId> <mode>` (or add it during `setup`). Two-person rooms (you + the bot) answer automatically. Room IDs look like `!xxx:server`.
 
-The mode decides what an enabled room picks up — and what it answers, always in that room only:
-
-| mode | answers |
-| --- | --- |
-| `all` | every member's message (only the admin may enable this) |
-| `mentions` | only messages that mention the bot, from any member |
-| `trusted-only` | every message from trusted users, no mention needed |
+Room modes decide what wakes the bridge in a group: `all` answers every member's message and only the admin may enable it; `mentions` answers only messages that mention the bot; `mentions-trusted` answers only messages that **both** mention the bot **and** come from a trusted user — the intersection of `mentions` and `trusted-only`, which is what you want in a shared channel where strangers can ping the bot: their @ costs no model call, your own people still have to ask explicitly; `trusted-only` answers every message from trusted users with no mention needed. A trusted user may enable the last three.
 
 Mention detection accepts the written form (`@bot`, `@bot:server`) **and** the client's structured `m.mentions` pill (MSC3089) — clicking the bot's name in Element/FluffyChat triggers even when the message body only carries the display name — and the mention itself is stripped from the text before pi sees it.
 
@@ -623,6 +624,9 @@ pi-courier start          # start
 pi-courier disable        # uninstall the service
 pi-courier update         # update pi-courier itself
 pi-courier doctor         # local health check & report (--fix safe fixes / --json machine-readable / --offline skip network checks)
+pi-courier verify           # how this account's encryption looks from the outside (--json machine-readable)
+pi-courier verify --bootstrap  # create the account's cross-signing identity and sign its own device(s)
+pi-courier verify --sign [device]  # sign devices still missing that signature, with the stored key
 pi-courier -v             # show the installed version
 ```
 
@@ -670,6 +674,66 @@ pi-courier restart
 ```
 
 A pi.dev managed install (`~/.pi/agent`) is supported too: pi-courier resolves the `bin/pi` wrapper script to the current version's real JS entry automatically, so pi upgrades need no config changes (0.3.1+).
+
+### Verify: how this account's encryption looks from outside
+
+```bash
+pi-courier verify           # devices, who signed them, cross-signing identity, local key bundle
+pi-courier verify --json    # the same report machine-readable
+```
+
+One page of read-only facts about the account the bridge logs in as: which
+devices it has and who signed each one, whether the account published a
+cross-signing identity and when those keys expire, and whether a local key bundle
+exists with tight permissions. "Signed" here means signed by the account's
+self-signing key, which is exactly what a client calls verified — a device's own
+signature is printed too, but every device self-signs, so it is not evidence. It
+writes nothing and never opens the crypto store. Element's "this session is not
+verified" needs an identity to check against; `verify` tells you whether there is
+one.
+
+### Give the bridge a cross-signing identity
+
+```bash
+pi-courier verify --bootstrap --dry-run   # generate and self-check the keys, upload nothing
+pi-courier verify --bootstrap             # upload the identity and sign the bridge's own device(s)
+```
+
+This is the write half, and it is what clears the warning: three Ed25519 keys are
+generated locally, the master key signs the self-signing and user-signing keys,
+all three are uploaded (`POST /keys/device_signing/upload`, falling back to PUT), and the self-signing
+key then signs the account's own device documents
+(`POST /keys/signatures/upload`). The private keys go to
+`~/.local/state/pi-courier/cross-signing.json` — file 0600, and the command says
+so out loud: back it up, because losing it means losing the identity.
+
+A password is normally not needed: MSC3967 makes the *first* cross-signing upload
+UIA-free, so the command only asks when this homeserver asks — through
+`--password-file <path>` or a hidden terminal prompt, used once and never written
+to a log or a return value. A device signature from the bridge itself is not
+required either: MSC1756 says a master key *may* be signed by a device, and the
+pinned crypto binding exposes no signing call at all.
+
+```bash
+pi-courier verify --sign                 # sign every device still missing the signature
+pi-courier verify --sign ABCDEFG1        # …or just this one
+```
+
+A new device — after a wiped state dir, a different `XDG_STATE_HOME` — is signed
+with the key from that bundle, never by a fresh identity: `--sign` loads the stored
+self-signing key, pushes the missing signatures and leaves the rest alone.
+
+`--device <id>` signs one device instead of all of the account's devices. The
+command refuses to run when a local bundle already exists, or when the account already
+published an identity. `--force` overrides both, and it is a reset rather than a
+bypass — every device that verified against the old identity has to verify again — so
+it asks for a typed `yes` (or `--yes`, when there is no terminal to ask in) and keeps
+the previous bundle at `cross-signing.json.bak` before overwriting. Private keys are
+written before anything is uploaded, so an interrupted run cannot leave a published
+identity with no keys behind. Emoji (SAS)
+verification stays impossible on this crypto layer: no published Node binding
+speaks `m.key.verification.*`. `docs/specs/verify-device.md` records the
+measurements behind all of this.
 
 ### What happens when the bridge dies: systemd vs. watchdog
 
