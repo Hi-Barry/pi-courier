@@ -377,6 +377,32 @@ describe("handleAdminCommand (pure in/out)", () => {
     expect(auth.isChannelEnabled("!group:server")).toBe(true);
   });
 
+  // The mode is an intersection, so /enable has to accept its name — and an unknown
+  // spelling must still fall back to the usage line instead of quietly enabling a
+  // different mode.
+  it("/enable accepts mentions-trusted; unknown modes still fall back to the usage line", () => {
+    const { auth } = makeEngine();
+    const ok = handleAdminCommand(auth, {
+      text: "/enable !group:server mentions-trusted",
+      userId: "@barry:server",
+      transport: "matrix",
+    });
+    expect(ok.handled).toBe(true);
+    expect(ok.replies).toEqual(["✅ 频道 !group:server 已启用(mode: mentions-trusted)"]);
+    expect(ok.effects).toEqual([{ kind: "persistAuth" }]);
+    expect(auth.isChannelEnabled("!group:server")).toBe(true);
+
+    const bad = handleAdminCommand(auth, {
+      text: "/enable !other:server mentions-trust",
+      userId: "@barry:server",
+      transport: "matrix",
+    });
+    expect(bad.handled).toBe(true);
+    expect(bad.replies[0]).toContain("用法");
+    expect(bad.effects).toEqual([]);
+    expect(auth.isChannelEnabled("!other:server")).toBe(false);
+  });
+
   it("/enable accepts mentions-trusted; unknown modes still fall back to the usage line", () => {
     const { auth } = makeEngine();
     const ok = handleAdminCommand(auth, {
