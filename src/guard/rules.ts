@@ -126,7 +126,7 @@ export function guardHomeFor(stateDir: string, roomId: string): string {
  * Resolve a candidate path to an absolute one without following it into
  * nonexistence.
  *
- * `~` expands against the JAIL's home, not the caller's: a model that writes
+ * `~` expands against the guard's home, not the caller's: a model that writes
  * `~/.ssh/id_rsa` inside a guard is asking for a file that does not exist there,
  * and it is more honest to let it miss than to hand it the real key. Relative
  * paths resolve against the working directory the tool call would run in.
@@ -165,7 +165,7 @@ export function resolveCandidate(raw: string, policy: GuardPolicy, cwd: string):
     text = expandKnownVar(text, policy) ?? text;
   } else if (text.startsWith("$HOME/") || text.startsWith(bracedHome)) {
     // The variable form is what a shell command carries literally; expanding it
-    // against the JAIL home is what makes `cat ~/.ssh/id_ed25519` a miss instead
+    // against the guard home is what makes `cat ~/.ssh/id_ed25519` a miss instead
     // of a handover.
     text = `${policy.home}/${text.slice(text.startsWith("$HOME/") ? 6 : bracedHome.length)}`;
   } else if (!path.isAbsolute(text)) {
@@ -258,6 +258,28 @@ export function isWritable(resolved: string, policy: GuardPolicy): boolean {
   return under(resolved, policy.root) || under(resolved, policy.home);
 }
 
+/**
+ * Where a redirect throws output away instead of creating a file.
+ *
+ * `echo hi > /dev/null` and `some-tool 2>/dev/null` are how a command says "no
+ * output", and holding those to the writable rule blocked the quiet form of
+ * everyday commands. Nothing lands on disk — the bytes go to the process's own
+ * descriptors, which is the opposite of what the write rule exists for.
+ */
+const DISCARD_TARGETS = /^\/dev\/(?:null|zero|stdout|stderr|fd\/\d+)$/;
+
+/**
+ * Whether a *spelling* names a descriptor rather than a file.
+ *
+ * The check runs before the real-path step, and that order is the rule: on a live
+ * process `/dev/stdout` resolves to whatever its own descriptor is — a socket, a
+ * pipe, an `/proc/<pid>/fd` entry — so judging the resolved target would either
+ * block ordinary output or depend on how the bridge happened to be started.
+ */
+function isDiscardSpelling(candidate: string): boolean {
+  return DISCARD_TARGETS.test(stripSpelling(candidate));
+}
+
 function under(candidate: string, root: string): boolean {
   const rel = path.relative(path.resolve(root), candidate);
   return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
@@ -293,10 +315,11 @@ export function pathsInCommand(command: string): string[] {
       // Not every quoted string is a program, though. `git commit -m "see /tmp/foo
       // for logs"` is prose the VCS stores and never executes, and refusing it was
       // reported as a false positive the moment the wrapper rule landed. So the
-      // wrapper is opened when it holds code, or when the flag in front of it says
-      // "this argument is a program".
+      // wrapper is opened when it holds code, or when the flag or the word in front
+      // of it says "this argument is a program".
       const previous = i > 0 ? tokens[i - 1]!.replace(/^["']+|["']+$/g, "") : "";
-      if (looksLikeCode(token) || INTERPRETER_FLAG.test(previous)) out.push(...pathsInCommand(token));
+      const word = i > 0 ? path.basename(tokens[i - 1]!) : "";
+      if (quotedIsProgram(token, previous, word)) out.push(...pathsInCommand(token));
       continue;
     }
     // A `file://` URL names a local file (pi resolves it as one), so it stays a
@@ -334,6 +357,48 @@ function looksLikeCode(text: string): boolean {
 const INTERPRETER_FLAG = /^(?:-c|-e|--eval|-exec|--exec|--command|-cmd|-E)$/;
 
 /**
+ * Words whose argument is a program rather than an operand.
+ *
+ * `eval` is the one that mattered: it takes no flag, so a quoted program after it
+ * read as prose and `eval 'cat /etc/shadow'` ran the read. A word list is enough
+ * because the argument it guards is quoted text that already reached this point.
+ */
+const INTERPRETER_WORDS = new Set([
+  "sh", "ash", "dash", "ksh", "zsh", "bash", "fish", "eval", "source",
+  "node", "deno", "bun", "python", "python3", "ruby", "perl", "php", "lua", "expect",
+]);
+
+/** Is this quoted text a program to run, or a sentence to store? */
+function quotedIsProgram(inner: string, previousFlag: string, previousWord: string): boolean {
+  return INTERPRETER_FLAG.test(previousFlag) || INTERPRETER_WORDS.has(previousWord) || looksLikeCode(inner);
+}
+
+/**
+ * The quoted arguments of a command line that are programs.
+ *
+ * `tokenizeRaw` drops quote characters, so a token that still contains whitespace
+ * can only have been quoted — and that is exactly what `sh -c`, `bash -c`,
+ * `node -e` and `eval` carry: a whole command line in one argument. Comparing a
+ * token against its quote-stripped self, which an earlier version of this rule
+ * did, never matched anything and quietly made the wrapper scan a no-op.
+ *
+ * Not every quoted string is a program: `git commit -m "see /tmp/foo for logs"`
+ * is prose a VCS stores, and refusing it was reported as a false positive the
+ * moment the wrapper rule landed. So the text is opened when it reads like code,
+ * or when the flag or word in front of it says "this argument is a program".
+ */
+function quotedPrograms(tokens: string[], command: string): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (!/\s/.test(token) || !command.includes(token)) continue;
+    const previous = i > 0 ? tokens[i - 1]! : "";
+    if (quotedIsProgram(token, previous, path.basename(previous))) out.push(token);
+  }
+  return out;
+}
+
+/**
  * An absolute path embedded in anything: quotes, parentheses, an argument string.
  * The character before it may not be one that makes it part of a larger token —
  * `https://host/etc/passwd` and `s3://bucket/key` name a remote, `1.2.3.4:/x` names
@@ -358,15 +423,38 @@ const RELATIVE_UP_IN_TEXT =
  * outside, while the same read without the `cd` was refused. Rather than track a
  * shell's cwd, the operand is judged as a path: a `cd` whose target resolves
  * outside the guard is refused, which is the smaller change and cannot drift.
+ *
+ * Three things about that operand were invisible, each reported on the review with
+ * the command that showed it. `pushd` moves the same base and was not a word the
+ * rule knew. Options come before the operand, so `cd -P outside` walked past the
+ * "starts with a dash, skip" test, and `cd -- outside` walked past it twice. And a
+ * wrapper carries its `cd` inside the quotes: `bash -c 'cd outside && cat secret'`
+ * is two tokens at the top level, so the extraction never saw the word.
  */
 export function cdTargetsInCommand(command: string): string[] {
   const out: string[] = [];
-  const tokens = tokenizeRaw(command);
+  // A quoted program is scanned as its own command line — but only when it reads
+  // like one, because a commit message about `cd` is not a directory change.
+  const raw = tokenizeRaw(command);
+  const tokens = [...raw];
+  for (const inner of quotedPrograms(raw, command)) tokens.push(...tokenizeRaw(inner));
   for (let i = 0; i < tokens.length; i += 1) {
-    if (tokens[i] !== "cd") continue;
-    const next = tokens[i + 1];
-    if (!next || next.startsWith("-")) continue; // `cd` alone is $HOME, which is inside.
+    const word = tokens[i]!;
+    if (word !== "cd" && word !== "pushd") continue;
+    // Flags come before the operand; `--` ends them and the token after it is the
+    // target however it is spelled. A bare `cd` or `pushd` is $HOME, which is in.
+    let j = i + 1;
+    while (j < tokens.length && tokens[j]!.startsWith("-")) {
+      if (tokens[j] === "--") {
+        j += 1;
+        break;
+      }
+      j += 1;
+    }
+    const next = tokens[j];
+    if (!next || /^[|&;<>()]+$/.test(next)) continue; // `cd - && pwd`: nothing was named
     out.push(next.replace(/^["']+|["']+$/g, ""));
+    i = j;
   }
   return out;
 }
@@ -491,7 +579,7 @@ function operandPaths(tokens: string[]): string[] {
 }
 
 /**
- * Tokens of quoted text, added to the tokens of the command around them.
+ * Tokens of quoted programs, added to the tokens of the command around them.
  *
  * A token that contains whitespace survived quote-stripping, so it was quoted, so
  * it is a program's argument — and `sh -c`, `python -c` and `find -exec` carry a
@@ -500,12 +588,7 @@ function operandPaths(tokens: string[]): string[] {
  */
 function expandQuoted(tokens: string[], command: string): string[] {
   const out = [...tokens];
-  for (const token of tokens) {
-    const inner = token.replace(/^["']+|["']+$/g, "");
-    if (inner === token || !/\s/.test(inner)) continue;
-    if (command.split(inner).length < 2) continue;
-    out.push(...tokenizeRaw(inner));
-  }
+  for (const inner of quotedPrograms(tokens, command)) out.push(...tokenizeRaw(inner));
   return out;
 }
 
@@ -655,7 +738,12 @@ export function decideToolCall(
         return { block: { reason: `cd leaves the guard (${resolved}); every relative path after it would be read from there` }, checked };
       }
     }
-    for (const target of writeTargetsInCommand(command)) writes.add(resolveCandidate(target, policy, cwd));
+    // Descriptor spellings are collected as writes by the redirect rule, and they
+    // are not writes: `/dev/stdout` resolves to this process's own output, so the
+    // spelling has to be excused before anything resolves it.
+    for (const target of writeTargetsInCommand(command)) {
+      if (!isDiscardSpelling(target)) writes.add(resolveCandidate(target, policy, cwd));
+    }
   } else if (input) {
     // Unknown tool (MCP, extension): every string at any depth, because a tool
     // that takes `{paths:["/etc/passwd"]}` or `{opts:{file:"/etc/passwd"}}` is
@@ -678,6 +766,9 @@ export function decideToolCall(
   };
 
   for (const candidate of candidates) {
+    // A descriptor is not a file the guard can protect: it is the process's own
+    // output, and `/dev/null` is how a command says "throw this away".
+    if (isDiscardSpelling(candidate)) continue;
     const spellings = [candidate, homeSpelling(candidate)].filter((x): x is string => x !== undefined);
     for (const spelling of spellings) {
       const resolved = resolveCandidate(spelling, policy, cwd);

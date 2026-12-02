@@ -424,3 +424,93 @@ describePosix("the escapes found in review of PR #365", () => {
     expect(decideToolCall("weird_fs", { opts: { file: "src/a.ts" } }, policy, policy.root, false).block).toBeUndefined();
   });
 });
+
+describePosix("the review round on 9d8853d: five shapes that still left the guard", () => {
+  // The review ran these against a real shell in the guard root, with `preexisting`
+  // a directory outside it — reachable as a relative name, which is exactly why a
+  // bare `cd preexisting` is judged as a path. The same shape is reproduced here,
+  // because a test using `../outside` would also pass on rules that only catch the
+  // traversal spelling.
+  let throughLink: string;
+  beforeEach(() => {
+    throughLink = join(policy.root, "preexisting");
+    symlinkSync(outside, throughLink);
+  });
+
+  // Each case is the command from the review, run against a policy whose root is
+  // the cwd and whose `../outside/secret` is the victim. All five were measured as
+  // ALLOW on 9d8853d before this block existed, which is the point of it.
+
+  it("sees the cd inside a quoted program", () => {
+    for (const command of [
+      "bash -c 'cd preexisting && cat secret'",
+      `sh -c "cd preexisting; cat secret"`,
+      "bash -c 'cd preexisting && echo NESTED > pr365-nested.txt'",
+      // The wrapper rule for a write too — the half that was dead code, because
+      // tokenizeRaw drops quote characters and the old check compared a token with
+      // its quote-stripped self. (`~/…` is not a victim here on purpose: HOME is
+      // rewritten to the guard home, so a relative `~/.ssh` lands inside it.)
+      "bash -c 'echo key > preexisting/authorized_keys'",
+      `sh -c 'echo X > ${"/outside-victim/file"}'`
+    ]) {
+      expect(decideToolCall("bash", { command }, policy, policy.root, false).block, command).toBeDefined();
+    }
+  });
+
+  it("treats pushd as the directory change it is", () => {
+    expect(decideToolCall("bash", { command: "pushd preexisting && cat secret" }, policy, policy.root, false).block).toBeDefined();
+    // A wrapper's pushd is the same rule one level in.
+    expect(decideToolCall("bash", { command: "bash -c 'pushd preexisting && cat secret'" }, policy, policy.root, false).block).toBeDefined();
+    expect(decideToolCall("bash", { command: "pushd src && ls" }, policy, policy.root, false).block).toBeUndefined();
+  });
+
+  it("treats eval as an interpreter rather than prose", () => {
+    expect(decideToolCall("bash", { command: "eval 'cd preexisting && cat secret'" }, policy, policy.root, false).block).toBeDefined();
+    // The read with no cd involved: the quoted text is still a program, and an
+    // interpreter word in front of it says so even without code punctuation.
+    expect(decideToolCall("bash", { command: "eval 'cat ../outside/secret'" }, policy, policy.root, false).block).toBeDefined();
+  });
+
+  it("reads past cd options to the operand", () => {
+    for (const command of [
+      "cd -P preexisting && cat secret",
+      "cd -- preexisting && cat secret",
+      "cd -L preexisting && cat secret",
+      "pushd -n preexisting && cat secret"
+    ]) {
+      expect(decideToolCall("bash", { command }, policy, policy.root, false).block, command).toBeDefined();
+    }
+    // An option-only cd is still $HOME, and `cd -` is the shell's previous
+    // directory, not a file named "-".
+    expect(decideToolCall("bash", { command: "cd - && pwd" }, policy, policy.root, false).block).toBeUndefined();
+  });
+
+  it("lets a redirect discard output without calling it a write", () => {
+    for (const command of [
+      "echo hi > /dev/null",
+      "ls 2>/dev/null",
+      "make -j4 > /dev/null 2>&1",
+      "cat src/index.ts >/dev/stdout",
+      "read line < /dev/null"
+    ]) {
+      expect(decideToolCall("bash", { command }, policy, policy.root, false).block, command).toBeUndefined();
+    }
+    // The exemption is about descriptors, not about /dev as a directory: writing a
+    // file under it is still a write outside the guard.
+    expect(decideToolCall("bash", { command: "echo X > /dev/shm/loot.txt" }, policy, policy.root, false).block).toBeDefined();
+  });
+
+  it("still reads a commit message as a commit message", () => {
+    // The false positives the wrapper rule exists to avoid, next to the cd word so
+    // a future widening of the interpreter list has to pass them.
+    for (const command of [
+      'git commit -m "fix cd handling in the docs"',
+      'git commit -m "see /tmp/foo for logs"',
+      'echo "pushd is a bash builtin"',
+      "cat src/index.ts",
+      "cd build && make"
+    ]) {
+      expect(decideToolCall("bash", { command }, policy, policy.root, false).block, command).toBeUndefined();
+    }
+  });
+});

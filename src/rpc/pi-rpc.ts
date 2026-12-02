@@ -427,7 +427,7 @@ export class PiRpc {
       fs.mkdirSync(this.options.cwd, { recursive: true });
     }
 
-    // Jail environment, computed once per spawn because the roots must not move
+    // Guard environment, computed once per spawn because the roots must not move
     // underneath a running session. The guard home is 0700 and bridge-owned; the
     // read-only exceptions are the resources pi loads (skills, prompts,
     // AGENTS.md), never the agent directory itself — that holds the provider

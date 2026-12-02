@@ -141,7 +141,8 @@ is recon and `/proc/<pid>/environ` is where the bridge's own access token sits.
 
 The root is the instance's working directory, captured when the extension loads;
 `PI_COURIER_GUARD_ROOT` makes it explicit and is namespaced so it cannot be mistaken for
-a pi variable — pi knows no jail, sandbox or path-root variable (checked against its
+a pi variable — pi defines no variable of its own for this at all: no root, sandbox
+or path variable (checked against its
 environment-variable list, its documentation tree and its CLI surface).
 
 - the bridge sets that directory when spawning, so the enforced root and the bound
