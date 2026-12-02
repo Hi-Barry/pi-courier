@@ -170,7 +170,9 @@ export default function register(pi: PiApi): void {
       "exact anniversary. Never invent a rule the user did not state — ask.",
       "Times are the bridge's local timezone. Minimum interval is 1 minute.",
       "Answer the user with the task id, the rule, and the next run time the result",
-      "reports."
+      "reports.",
+      "Creating a task is not running it: after a rule is stated, do the schedule",
+      "call and stop — run the command itself now only if the user said \"now\"."
     ].join(" "),
     promptSnippet: "schedule_task — run a prompt in this room on a schedule (asked for with \"every …\", \"each morning\", \"at 9 tomorrow\")",
     promptGuidelines: [

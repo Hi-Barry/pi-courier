@@ -27,6 +27,12 @@ instead of scheduling one.
 | "run X now", "run X and tell me when done" | just do it; a task is for a rule they stated |
 | "every now and then", "from time to time" | ask what they mean. Never invent a cadence |
 
+**Scheduling is not running.** When the user states a rule, create the task and stop
+there — do not execute the command now as well. The first fire is the run they asked
+for, and doing the work twice confuses the room about which answer is the scheduled
+one. Run it immediately only when they said "now" beside the rule ("start now and
+then every hour"), and say so when you do.
+
 ## The rule you send
 
 Exactly **one** rule shape per task: `every`, `cron`, `at`, or the calendar fields
