@@ -123,6 +123,7 @@ const en: Record<MessageKey, string> = {
   "schedule.skippedOffline": "⚠️ {name}: skipped {count} fire(s) while the bridge was down (no back-fill) · next {next}",
   "schedule.finished": "✅ schedule {id} · {name}: finished after {runs} run(s), it will not fire again",
   "schedule.failed": "⚠️ schedule {id} · {name} could not start: {error}",
+  "schedule.lastError.notInjected": "this room's pipeline refused the fire — its creator is not authorized here",
   "schedule.tool.added": "✅ scheduled {id} · {name} · {rule} · runs {times} · next {next}",
   "schedule.tool.unlimited": "unlimited",
   "schedule.tool.limit": "❌ this room already has {max} scheduled tasks — remove one first.",

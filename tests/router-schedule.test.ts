@@ -52,11 +52,12 @@ describe("/schedule and scheduled fires (spec #401)", () => {
       async (task) => {
         injected.push(task);
         // Same shape as the bridge's real injection: the command travels the
-        // inbound path, so a fire looks like its creator typing it.
-        await router.handleIncoming(
+        // inbound path, so a fire looks like its creator typing it — and the
+        // verdict is the pipeline's own, never a hardcoded success.
+        const outcome = await router.handleIncoming(
           makeMsg({ text: task.command, userId: task.userId, username: task.username, wasMentioned: true, origin: "schedule" })
         );
-        return true;
+        return outcome.accepted;
       },
       (chatId, transport, text) => sendReply(chatId, transport, text),
       { now: () => Date.now() }
@@ -169,6 +170,24 @@ describe("/schedule and scheduled fires (spec #401)", () => {
     expect(injected).toHaveLength(1);
     expect(store.byId(task.id)!.nextDueAt).toBe(BASE + HOUR);
     expect(lastReply()).toContain("已立即运行");
+  });
+
+  it("a fire its room will not authorize charges no run and stays armed", async () => {
+    // 真机回归(2026-12-02, lab):注入曾恒报成功,于是一个本房间不认的创建者
+    // 把触发一次次烧完,任务显示已完成而房间里一句也没出现过。
+    const task = seed({ userId: "matrix:@stranger:server", username: "stranger", nextDueAt: BASE + MIN });
+    clock.resync();
+    await vi.advanceTimersByTimeAsync(MIN + 1);
+    // 被拒的那次要等入站链路自己走完(挑战流程里还有 await),再让时钟走 1ms
+    // 才看得到它落盘的结果 —— 否则断言读到的是半程状态。
+    await vi.advanceTimersByTimeAsync(1);
+    expect(prompt).not.toHaveBeenCalled();
+    const row = store.byId(task.id)!;
+    expect(row.runs).toBe(0);
+    expect(row.done).toBe(false);
+    expect(row.lastError).toBeTruthy();
+    // Still armed: the next occurrence can work once the room trusts its creator.
+    expect(row.nextDueAt).toBe(BASE + MIN + HOUR);
   });
 
   it("a task with no room view never fires once its room is gone", async () => {

@@ -290,7 +290,7 @@ wiring (`schedulerSpawnArgs` on every instance, per-room
 `schedulerChildEnv`, guard `extraAllow` += the skills dir). 115 tests in
 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`.
 
-Five deltas from the text above:
+Six deltas from the text above:
 
 - **Only rooms served by the shared default process may move the serving-room
   marker.** Project rooms run their own pi process, whose inbox file name already
@@ -318,6 +318,15 @@ Five deltas from the text above:
   command. A recurring run is a scheduled proactive send, so letting a guest
   reach it through the tool would undo the `/remind` rule; the inbox checks the
   stored requester against `auth.isGuestUser` before applying anything.
+- **A fire is charged only when a delivery stage actually took the text.** The
+  bridge used to answer its own injection with `true`, so a fire stopped by
+  `authorizationGate` (a creator the room does not trust, e.g. a cross-bridged
+  identity) still burned a run: the task reported `done`, the room never saw a
+  word. `handleIncoming` now returns a `PipelineOutcome`, `delivers: true` marks
+  the stages that hand text to the room's agent (`loginCapture`,
+  `extensionCapture`, `prompt`), a refused fire charges nothing, keeps its next
+  occurrence, and writes `lastError` so `/schedule show <id>` can answer "why did
+  it stop?".
 - **No `doctor` check yet.** `doctor` does not currently verify that the spool
   directory is writable or that the clock armed. Tracked as a follow-up: a
   non-writable spool today shows up as the tool's own "no answer from the bridge"

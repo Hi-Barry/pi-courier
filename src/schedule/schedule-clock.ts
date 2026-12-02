@@ -230,9 +230,12 @@ export class ScheduleClock {
     }
 
     let accepted = false;
+    /** 抛错已写下真正原因,不能再被「管道拒绝」这行覆盖掉。 */
+    let threw = false;
     try {
       accepted = await this.inject(task);
     } catch (err) {
+      threw = true;
       const reason = errorMessage(err);
       logger.warn(`schedule: fire of task ${task.id} failed: ${reason}`);
       this.store.update(task.id, (row) => {
@@ -242,7 +245,14 @@ export class ScheduleClock {
     }
 
     if (!accepted || !opts.charge) {
-      if (!accepted) logger.warn(`schedule: task ${task.id} was not injected; no run is charged`);
+      if (!accepted && !threw) {
+        // 响亮且落盘:房间自己管道拒绝的那次触发,人在聊天里看不见,而
+        // `/schedule show` 正是下一个人会去查的地方 —— 不写就等于静默。
+        logger.warn(`schedule: task ${task.id} was not injected; no run is charged`);
+        this.store.update(task.id, (row) => {
+          row.lastError = t("schedule.lastError.notInjected");
+        });
+      }
       return accepted;
     }
 

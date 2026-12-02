@@ -714,9 +714,15 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     scheduleStore,
     // 注入 = 把存好的命令当成「这个房间的用户刚打进来」送进入站链路:实例
     // 选择、忙碌房间排队、回复绑定、typing、工具卡片、路径护栏全部复用。
+    // 诚实回执(spec #401 真机回归):这里曾恒返回 true,于是被 authorizationGate
+    // 吞掉的触发照样计入一次运行 —— 任务看着「已跑完」,房间却从未收到命令。
+    // 管道说没送进去,就不能记运行,任务继续排程等下一次。
     async (task) => {
-      await router.handleIncoming(await scheduledTaskMessage(task));
-      return true;
+      const outcome = await router.handleIncoming(await scheduledTaskMessage(task));
+      if (!outcome.accepted) {
+        logger.warn(`schedule: fire of task ${task.id} was consumed by pipeline stage "${outcome.consumedBy}" — no run is charged`);
+      }
+      return outcome.accepted;
     },
     (chatId, transport, text) => sendReply(chatId, transport, text)
   );

@@ -124,6 +124,7 @@ const zh = {
   "schedule.skippedOffline": "⚠️ {name}:桥停机期间跳过了 {count} 次触发(不补跑),下次 {next}",
   "schedule.finished": "✅ 定时任务 {id} · {name}:已跑完 {runs} 次,不再触发",
   "schedule.failed": "⚠️ 定时任务 {id} · {name} 没能开始:{error}",
+  "schedule.lastError.notInjected": "该房间的管道拒绝了这次触发:任务创建者在该房间未受信任",
   "schedule.tool.added": "✅ 已定定时任务 {id} · {name} · {rule} · 次数 {times} · 下次 {next}",
   "schedule.tool.unlimited": "不限",
   "schedule.tool.limit": "❌ 本房间的定时任务已达上限({max} 条),先删一条再定。",

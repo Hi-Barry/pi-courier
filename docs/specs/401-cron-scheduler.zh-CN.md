@@ -253,7 +253,7 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
 `schedulerSpawnArgs`、逐房间 `schedulerChildEnv`、护栏 `extraAllow` 加上技能目录)。
 115 个用例分布在 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`。
 
-与上文有五处偏差:
+与上文有六处偏差:
 
 - **只有真正由共享 default 进程服务的房间才能移动 serving-room marker。** 项目房
   跑自己的 pi 进程,收件箱文件名就已经写明房间号;让它改写 marker 等于把共享实例
@@ -275,5 +275,12 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
 - **访客被挡在调度器的每一个动作之外**, 不只是 slash 命令。周期运行是安排好的主动
   发送, 让访客经由工具走到它就等于推翻了 `/remind` 的规则; 收件箱在执行任何请求前,
   会拿存储下来的请求者去问 `auth.isGuestUser`。
+- **只有真正把命令交给 agent 的阶段才算跑了一轮。** 桥以前对自己的注入恒回
+  `true`,于是被 `authorizationGate` 拦下的触发(房间不认的创建者,例如跨桥
+  身份)照样计入一次运行:任务显示已完成,房间里一个字也没出现过。现在
+  `handleIncoming` 回一份 `PipelineOutcome`,`delivers: true` 标出哪几个阶段真的把
+  文本交给了本房间 agent(`loginCapture`、`extensionCapture`、`prompt`);被拒的
+  触发不记运行、保留下一次,并写下 `lastError` —— `/schedule show <id>` 能回答
+  「它为什么停了」。
 - **还没有 `doctor` 检查。** `doctor` 目前不验证 spool 目录可写、也不报告时钟是否已
   上弦。记为后续项: spool 不可写今天表现为工具自己的"桥没有回答"回执, 而不是启动告警。

@@ -202,9 +202,16 @@ interface StageContext {
   roomRpc: () => Promise<PiRpc>;
 }
 
+/** Outcome of one message through the pipeline (spec #401). A caller that
+ *  charges work for the delivery — the schedule clock — has to tell "the room's
+ *  agent received it" apart from "a stage swallowed it": a swallowed fire that
+ *  counts as a run is a task that stops working in silence. */
+export type PipelineOutcome = { accepted: true } | { accepted: false; consumedBy: string };
+
 export interface MessageRouter {
-  /** Handle an incoming messenger message */
-  handleIncoming(msg: ExternalMessage): Promise<void>;
+  /** Handle an incoming messenger message; the outcome names the stage that
+   *  stopped it, when a stage did. */
+  handleIncoming(msg: ExternalMessage): Promise<PipelineOutcome>;
   /**
    * reaction 统一入口(票02 #269):provider 的 onReaction 汇入后先做信任
    * 校验(fail-closed,与消息管道 authorizationGate 同一 isTrustedUser 判定
@@ -864,7 +871,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   const bootedAt = new Date();
   const restartGapDeclared = new Set<string>();
 
-  const stages: Array<PipelineStageView & { handle: (ctx: StageContext) => Promise<boolean> }> = [
+  /** `delivers` 标出真正把文本交给本房间 pi 进程的阶段(答题/登录/常规
+   *  prompt)—— 定时触发只能对它们记账(spec #401)。“阶段没报错”不等于
+   *  “房间收到了”:被授权门吐掉的那次触发曾经也当成跑过一轮。 */
+  const stages: Array<PipelineStageView & { handle: (ctx: StageContext) => Promise<boolean>; delivers?: boolean }> = [
     {
       name: "botFilter",
       preAuth: true,
@@ -1602,6 +1612,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "loginCapture",
+      delivers: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: false,
@@ -1622,6 +1633,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "extensionCapture",
+      delivers: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: true,
@@ -1637,6 +1649,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "prompt",
+      delivers: true,
       preAuth: false,
       consumesLedger: true,
       needsRpc: true,
@@ -1749,11 +1762,11 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         });
     },
 
-    async handleIncoming(msg: ExternalMessage): Promise<void> {
+    async handleIncoming(msg: ExternalMessage): Promise<PipelineOutcome> {
       const text = msg.payload.kind === "text" ? msg.payload.text.trim() : "";
       // 空文本本身直接返回 — 非文本载荷(附件/失败/不支持)必须继续走,
       // 否则就是又一个静默吞消息的点(issue #66 票3)。
-      if (msg.payload.kind === "text" && !text) return;
+      if (msg.payload.kind === "text" && !text) return { accepted: false, consumedBy: "emptyText" };
 
       // Project tagging (spec #34): a mapped room's lines carry its label;
       // everything else (single-project mode, DM, unmapped rooms) resolves to
@@ -1800,11 +1813,18 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
 
       try {
         for (const stage of stages) {
-          if (await stage.handle(ctx)) return;
+          if (await stage.handle(ctx)) {
+            // 只有真正把文本交给 agent 的阶段才算送达;其余都是半路吐掉。
+            return stage.delivers ? { accepted: true } : { accepted: false, consumedBy: stage.name };
+          }
         }
       } catch (err) {
         if (err !== RPC_ABORT) throw err;
+        // pi 进程起不来:回执已由 roomRpc 发出,这里只报告管道止步何处。
+        return { accepted: false, consumedBy: "rpcStart" };
       }
+      // 走到尽头仍无人接手(prompt 是末位且必消费,现实上到不了这里)。
+      return { accepted: false, consumedBy: "noStage" };
     },
 
     handleEvent(rawEvent: unknown, rpc: PiRpc): void {
