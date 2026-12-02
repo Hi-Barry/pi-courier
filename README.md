@@ -494,7 +494,9 @@ Supported: `m.image` / `m.file` / `m.audio` / `m.video` / stickers. Images are h
 - Encrypted rooms (E2EE) are supported — attachments are decrypted automatically
 - Unsupported types (e.g. location) get a polite notice; if the model itself lacks vision, pi will say so — that's the model, not the bridge
 
-**Group chats**: rooms with **more than 2 members** are silent by default — the bot posts a one-time hint when invited, then answers nothing until enabled. **Enable without the room ID**: send `/enable <all|mentions|trusted-only>` right in the group (trusted users only, defaults to `trusted-only`), or in a DM with `/enable <roomId> <mode>` (or add it during `setup`). Two-person rooms (you + the bot) answer automatically. Room IDs look like `!xxx:server`.
+**Group chats**: rooms with **more than 2 members** are silent by default — the bot posts a one-time hint when invited, then answers nothing until enabled. **Enable without the room ID**: send `/enable <all|mentions|mentions-trusted|trusted-only>` right in the group (trusted users only, defaults to `trusted-only`), or in a DM with `/enable <roomId> <mode>` (or add it during `setup`). Two-person rooms (you + the bot) answer automatically. Room IDs look like `!xxx:server`.
+
+Room modes decide what wakes the bridge in a group: `all` answers every member's message and only the admin may enable it; `mentions` answers only messages that mention the bot; `mentions-trusted` answers only messages that **both** mention the bot **and** come from a trusted user — the intersection of `mentions` and `trusted-only`, which is what you want in a shared channel where strangers can ping the bot: their @ costs no model call, your own people still have to ask explicitly; `trusted-only` answers every message from trusted users with no mention needed. A trusted user may enable the last three.
 
 ### Guest access: chat without the keys
 

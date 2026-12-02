@@ -221,6 +221,7 @@ pi 0.83.0 就绪。
 - 审计 trails(issue #124):`auditTrail` 统一记账口,八处接线(配对成败/trusted/revoke 经 admin-commands 纯模块返回的 `audit` 裁决字段;`!` `/bash` `/bashstop` `/reload` 按 slashCommands/bashBang 的命令名;`/login` 家族;`/pmctl rm`;queue.clear 走命令层的 audit 缝按真实语义上报;backlog.execute 在 执行 放行处)——登记表 `AUDIT_EVENTS` 集中常量,漏登记=快照测试红
 - 模型降级链(issue #121):turn_end 的 `stopReason==="error"` 喂 per-rpc 连败计数(其余轮次清零,工具循环中间轮算成功),连败 2 轮触发自动 `setModel` 沿链推进(项目房 `projectFallbacks` > 全局 `modelFallbackChain`,链空=功能关逐字节回归);回执带 from→to 与手动切回提示,审计 `model.fallback`(actor=system);链耗尽只提示一次(exhaustedNotified,成功轮重武装);切换失败(setModel 抛)发切换失败回执不计审计;计数 WeakMap 仅内存,重启归零可接受
 - typing 指示:`agent_start` / `turn_start` 触发 Matrix 输入中状态;管理房判定走 config 的 `managementRoomId` 派生、收养写走 `adoptManagementRoom`(spec #99/#102),收养品牌逻辑在 space.ts
+- 房间模式 mentions-trusted(点名 ∩ 信任):`CHANNEL_MODES` 是模式唯一登记表、`parseChannelMode` 是唯一解析点(/enable 两条路径、setup 向导与配置里的存储形式同源于此,新增一档只改一处);判定落进 `shouldRespondByMode` 的单一 switch —— `wasMentioned && trustedUsers.has(...)`:与 `mentions` 差一道信任门,与 `trusted-only` 差一道点名门;`/enable` 只把 `all` 留给管理员,所以这一档信任用户就能开(它是收紧,不是放宽);点名判定 = 文本 `@` 或 MSC3089 `content["m.mentions"].user_ids`(仅群聊分支计算,`contentMentionsBot` 对形状宽容、绝不抛)—— Element/FluffyChat 的点名牌与手打 MXID 等价(docs/specs/room-mode-mentions-trusted.md)
 
 **`src/rpc/queue-snapshots.ts`** —— 队列快照存储 + 启动消费(issue #115 阶段2)
 - `QueueSnapshotStore` 包在 JsonStateFile 上:按房间 replace-or-insert,空快照=移除(队列在任何活进程都不存在了,下次启动不得复活成丢失报告),残缺条目装载时静默跳过(与附件账本同一降级契约)
