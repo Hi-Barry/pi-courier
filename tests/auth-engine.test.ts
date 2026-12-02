@@ -409,7 +409,7 @@ describe("handleAdminCommand (pure in/out)", () => {
     expect(auth.isChannelEnabled("!other:server")).toBe(true);
   });
 
-  // The mode is an intersection, so /enable has to accept its name — and an unknown
+// The mode is an intersection, so /enable has to accept its name — and an unknown
   // spelling must still fall back to the usage line instead of quietly enabling a
   // different mode.
   it("/enable accepts mentions-trusted; unknown modes still fall back to the usage line", () => {
@@ -599,5 +599,42 @@ it("/togglefooter flips the status-footer visibility as an effect (same store co
     expect(text).toContain("/trusted");
     expect(text).toContain("/toggletools");
     expect(text).toContain("6 位验证码");
+  });
+});
+
+describe("/channels listing", () => {
+  // The listing is what an operator reads before guarding a room, so a guard it
+  // does not mention is a listing that lies by omission.
+  it("shows the guard beside the room it belongs to", () => {
+    const { auth } = makeEngine({ "!room:server": { enabled: true, mode: "mentions-trusted" } });
+    const result = handleAdminCommand(auth, {
+      text: "/channels",
+      userId: "@barry:server",
+      transport: "matrix",
+      chatId: "!dm:server",
+      channelStatus: (id) => (id === "!room:server" ? "🔒 guarded in /srv/guard/room" : undefined)
+    });
+    expect(result.handled).toBe(true);
+    expect(result.replies[0]).toContain("mentions-trusted");
+    expect(result.replies[0]).toContain("🔒 guarded in /srv/guard/room");
+  });
+
+  it("marks an alias key as the dead entry it is", () => {
+    const { auth } = makeEngine({ "#ghost:server": { enabled: true, mode: "mentions-trusted" } });
+    const result = handleAdminCommand(auth, {
+      text: "/channels",
+      userId: "@barry:server",
+      transport: "matrix",
+      chatId: "!dm:server",
+      channelStatus: () => "⚠️ alias key — nothing matches this; use the room id"
+    });
+    expect(result.replies[0]).toContain("alias key");
+  });
+
+  it("still lists rooms when the caller passes no status reader", () => {
+    const { auth } = makeEngine({ "!room:server": { enabled: true, mode: "mentions-trusted" } });
+    const result = handleAdminCommand(auth, { text: "/channels", userId: "@barry:server", transport: "matrix" });
+    expect(result.handled).toBe(true);
+    expect(result.replies[0]).toContain("!room:server");
   });
 });

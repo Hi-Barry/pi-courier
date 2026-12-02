@@ -11,6 +11,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AUDIT_EVENTS, type AuditLog } from "../audit/audit-log.js";
 import { handleAdminCommand } from "../auth/admin-commands.js";
 import { type ChallengeAuth, parseChannelMode } from "../auth/challenge-auth.js";
+import { normalizeChannelArgument } from "../auth/channel-keys.js";
 import { guestCommandVerdict } from "../auth/guest-policy.js";
 import { LoginManager } from "../auth/headless-login.js";
 import { BotRegistry } from "../collab/bot-registry.js";
@@ -1041,19 +1042,43 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
 // Help names are listings, not admin surface: `/help` is also swallowed by
         // Element's composer, which is why `/commands` and `/pi-help` exist.
         if (text.startsWith("/") && ["/help", "/commands", "/pi-help"].includes(cmdName)) return false;
+// `/enable #alias:server all` used to store the alias verbatim, and an
+        // alias key can never be hit by an exact room-id lookup — the room stayed
+        // disabled while the config said enabled. Resolve before writing, so the
+        // key matches the events it governs.
+        const commandText =
+          roomOps?.resolveRoomId && /^\/(enable|disable)(\s|$)/.test(text)
+            ? // Bound, not bare: resolveRoomId is a method, and passing it unbound
+            // loses `this`; the TypeError is swallowed downstream and the alias
+            // is stored verbatim, which is the bug this line exists to fix.
+            await normalizeChannelArgument(text, roomOps.resolveRoomId.bind(roomOps))
+            : text;
         const toolGrouping = resolveGrouping();
         const result = handleAdminCommand(auth, {
-          text,
+          text: commandText,
           userId: msg.userId,
           transport: msg.transport,
           chatId: msg.chatId,
           hideToolCalls: store.get().hideToolCalls,
-hideStatusFooter: store.get().hideStatusFooter,
+          hideStatusFooter: store.get().hideStatusFooter,
           mentionAsker: store.get().mentionAsker,
           mentionHandles: store.get().mentionHandles,
           // 缺省未写 = 开,所以这里传**生效值**而非原始字段:否则新鲜配置上第一次
           // 翻转会从「(未写)开」翻成「显式开」—— 看起来像命令没反应。
           readReceipts: store.get().readReceipts !== false,
+// /channels is a DM command, so the operator reads it to decide what a
+          // room is. Two facts the channel entry cannot answer on its own:
+          // whether that room is guarded (it lives on the project binding) and
+          // whether the key itself can ever match an event (alias keys are
+          // exact-match dead weight — see docs/specs/path-guard.md).
+          channelStatus: (chatId) => {
+            if (chatId.startsWith("#")) return t("router.channels.inertKey");
+            const bound = projectManager.listProjects().find(([id]) => id === chatId)?.[1];
+            if (!bound) return undefined;
+            return bound.guard
+              ? t("router.channels.guarded", { workdir: bound.workdir })
+              : t("router.channels.bound", { workdir: bound.workdir });
+          },
           toolGrouping: toolGrouping.grouping,
           toolGroupingReason: toolGrouping.groupingReason,
         });
@@ -1338,7 +1363,7 @@ hideStatusFooter: store.get().hideStatusFooter,
       handle: async (ctx) =>
         await handlePmctlFamily(
           { pmctl, auth, audit: auditTrail, reply: sendReply },
-          { text: ctx.text, msg: ctx.msg, isManagementRoom: ctx.isManagementRoom },
+          { text: ctx.text, msg: ctx.msg, isManagementRoom: ctx.isManagementRoom, multiProject: ctx.multiProject },
         ),
     },
     {
@@ -1866,7 +1891,7 @@ hideStatusFooter: store.get().hideStatusFooter,
       // 标志,杜绝跨对话误追加旧卡;代次随之递增(spec #242),作废在途
       // 步骤的迟到写回。重启失效另由 onRestarted 订阅兜底。
       if (event.type === "agent_start") {
-turnAskers.delete(rpc);
+        turnAskers.delete(rpc);
         const timeline = timelineFor(rpc);
         if (target) timeline?.beginRun(target);
         else timeline?.restart();

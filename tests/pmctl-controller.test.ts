@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Mock } from "vitest";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { homedir as osHomedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
@@ -14,10 +15,15 @@ import type { RoomOps } from "../src/transports/interface";
 /** Direct table tests for the /pmctl controller — the rm confirmation window
  *  and the gate order were historical bug territory and are pinned here
  *  without going through the router. */
+/** A spy whose signature is left open on purpose: this table calls these as plain
+ * functions and asserts on the arguments, and `ReturnType<typeof vi.fn>` alone is not
+ * callable at all. */
+type Spy = Mock<(...args: any[]) => any>;
+
 describe("PmctlController", () => {
   let tmpDir: string;
-  let pm: Record<string, ReturnType<typeof vi.fn>> & { isMultiProject: boolean };
-  let roomOps: Record<string, ReturnType<typeof vi.fn>>;
+  let pm: Record<string, Spy> & { isMultiProject: boolean };
+  let roomOps: Record<string, Spy>;
   let store: ConfigStore;
   let controller: PmctlController;
   let replies: string[];
@@ -45,6 +51,12 @@ describe("PmctlController", () => {
       isRunning: vi.fn().mockReturnValue(false),
       removeProject: vi.fn(),
       updateProjectWorkdir: vi.fn(),
+      setProjectGuard: vi.fn().mockImplementation((roomId: string, guard: boolean) => {
+        const e = projects.get(roomId);
+        if (!e) return;
+        if (guard) e.guard = true;
+        else delete e.guard;
+      }),
       renameProject: vi.fn(),
       stopAll: vi.fn(),
       sessionDirFor: vi.fn().mockImplementation((roomId: string) => {
@@ -78,6 +90,11 @@ describe("PmctlController", () => {
       getPowerLevels: vi.fn().mockResolvedValue(undefined),
       leaveRoom: vi.fn().mockResolvedValue(undefined),
       getBotUserId: vi.fn().mockReturnValue("@bot:server"),
+      // An operator pastes whatever the client shows them; binding stores the id
+      // an incoming event actually carries.
+      resolveRoomId: vi.fn(async (roomOrAlias: string) =>
+        roomOrAlias.startsWith("#") ? "!resolved:server" : roomOrAlias
+      ),
     };
     // instanceName is pinned so room-name assertions ("myapp(debian)") don't
     // depend on the machine's hostname (effectiveInstanceName falls back to
@@ -564,6 +581,20 @@ describe("PmctlController", () => {
       store,
       platform,
     });
+
+  // The path guard is declared POSIX-only, so arming it on Windows is refused
+  // rather than silently reporting protection the platform cannot give. Off has
+  // to keep working: a binding made on Linux is cleaned up where it is found.
+  it("guard on is refused on win32, guard off is not", async () => {
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
+    controller = withPlatform("win32");
+    await handle("/pmctl guard !room:server on");
+    expect(pm.setProjectGuard).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("Windows");
+    await handle("/pmctl guard !room:server off");
+    expect(pm.setProjectGuard).toHaveBeenCalledWith("!room:server", false);
+  });
 
   it("new on win32: DOS reserved workdir refused before any side effect", async () => {
     controller = withPlatform("win32");
@@ -1092,5 +1123,255 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
     expect(r2.at(-1)).toContain("worktree 创建失败");
   });
 });
+
+
+  // ---- binding a channel to a directory (docs/specs/path-guard.md) --------
+
+  // The headline rule: guarding one channel must not ask the operator to switch
+  // the whole bridge into multi-project mode, so the binding verbs survive
+  // single-project mode — from the admin's DM, which is the admin room there.
+  it("binds a channel in single-project mode from the admin DM", async () => {
+    pm.isMultiProject = false;
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    await handle("/pmctl bind !room:server " + guardDir, { isManagementRoom: false, adminRoom: true });
+    expect(pm.registerProject).toHaveBeenCalledWith("!room:server", resolve(guardDir), expect.any(String));
+    expect(replies.at(-1)).toContain("路径护栏: 未开");
+    // Single-project mode: an unguarded binding moves a working directory and
+    // nothing else, so the reply says the room shares one process instead of
+    // promising one it did not get.
+    expect(replies.at(-1)).toContain("共用同一个 pi 进程");
+  });
+
+  // Same command from a room nobody owns is still refused: the gate moved, it
+  // did not widen.
+  it("refuses to bind outside the admin room", async () => {
+    await handle("/pmctl bind !room:server /tmp", { isManagementRoom: false, adminRoom: false });
+    expect(pm.registerProject).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("仅可在管理房间");
+  });
+
+  // Non-admins are refused by the same gate the rest of /pmctl has — binding a
+  // directory belongs to whoever owns the bridge, never to a channel member.
+  it("refuses to bind for a non-admin in the admin room", async () => {
+    await handle("/pmctl bind !room:server /tmp", { adminRoom: true, isAdmin: false });
+    expect(pm.registerProject).not.toHaveBeenCalled();
+  });
+
+  it("stores the resolved room id, never the alias that was typed", async () => {
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    await handle(`/pmctl bind #smaltino:server ${guardDir}`);
+    expect(roomOps.resolveRoomId).toHaveBeenCalledWith("#smaltino:server");
+    expect(pm.registerProject).toHaveBeenCalledWith("!resolved:server", resolve(guardDir), expect.any(String));
+  });
+
+  it("guards a room named by alias, not only by the id Element could have copied", async () => {
+    // A directory that exists, because the guard-path rules run before anything
+    // is written and would (rightly) refuse an invented one first.
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!resolved:server", resolve(guardDir), "proj");
+    // Platform pinned: on a Windows runner arming a guard is correctly refused,
+    // and this test is about which name the room was found under.
+    controller = withPlatform("linux");
+    await handle("/pmctl guard #smaltino:server on");
+    expect(roomOps.resolveRoomId).toHaveBeenCalledWith("#smaltino:server");
+    expect(pm.setProjectGuard).toHaveBeenCalledWith("!resolved:server", true);
+  });
+
+  it("unbinds by alias for the same reason", async () => {
+    pm.registerProject("!resolved:server", "/srv/guard/room", "proj");
+    await handle("/pmctl unbind #smaltino:server");
+    expect(pm.removeProject).toHaveBeenCalledWith("!resolved:server");
+  });
+
+  it("names the alias it could not resolve instead of guarding nothing", async () => {
+    (roomOps.resolveRoomId as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
+    controller = withPlatform("linux");
+    await handle("/pmctl guard #ghost:server on");
+    expect(pm.setProjectGuard).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("找不到房间");
+  });
+
+  // An alias nobody can resolve would be stored as a key no event ever carries
+  // — the silent-injury bug /enable has with aliases today.
+  it("refuses an alias that does not resolve and stores nothing", async () => {
+    (roomOps.resolveRoomId as ReturnType<typeof vi.fn>).mockResolvedValueOnce(null);
+    await handle("/pmctl bind #ghost:server " + tmpDir);
+    expect(pm.registerProject).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("找不到房间");
+  });
+
+  it("refuses a directory that does not exist", async () => {
+    await handle("/pmctl bind !room:server " + join(tmpDir, "not-here"));
+    expect(pm.registerProject).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("该目录还不存在");
+  });
+
+  it("refuses a regular file, not only a missing directory", async () => {
+    const file = join(tmpDir, "not-a-directory.txt");
+    writeFileSync(file, "x");
+    await handle("/pmctl bind !room:server " + file);
+    expect(pm.registerProject).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("不是一个目录");
+  });
+
+  // A guard containing the bridge is the bridge guarded inside itself: from there
+  // a session can edit the bridge, its config and its access token.
+  it("refuses a root that contains the bridge itself", async () => {
+    // The bridge's own tree is the store's workdir, so the case is built by
+    // moving that root into the sandbox: guard root = tmpDir, bridge = tmpDir/proj.
+    mkdirSync(join(tmpDir, "proj"), { recursive: true });
+    store.update({ workdir: join(tmpDir, "proj") });
+    await handle(`/pmctl bind !room:server ${tmpDir}`);
+    expect(pm.registerProject).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("包含了桥自身");
+  });
+
+  it("refuses the home folder as a root", async () => {
+    await handle(`/pmctl bind !room:server ${osHomedir()}`);
+    expect(pm.registerProject).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("范围大到");
+  });
+
+  it("resolves a relative path against the project root, like the rest of /pmctl", async () => {
+    mkdirSync(join(tmpDir, "somewhere"), { recursive: true });
+    store.update({ workdir: tmpDir });
+    await handle("/pmctl bind !room:server ./somewhere");
+    expect(pm.registerProject).toHaveBeenCalledWith("!room:server", join(tmpDir, "somewhere"), expect.any(String));
+  });
+
+  // One directory, one guarded room. Sharing stays allowed while nobody is
+  // guarded — that is what sibling rooms and worktrees are for.
+  it("refuses a second guarded room over one directory, allows sharing when unguarded", async () => {
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!other:server", resolve(guardDir), "shared");
+    await handle(`/pmctl bind !room:server ${guardDir}`);
+    expect(pm.registerProject).toHaveBeenCalledTimes(2);
+
+    pm.setProjectGuard("!other:server", true);
+    await handle(`/pmctl bind !second:server ${guardDir}`);
+    expect(pm.registerProject).toHaveBeenCalledTimes(2);
+    expect(replies.at(-1)).toContain("已被护栏占用");
+  });
+
+  it("guard on flips the flag and writes a starting AGENTS.md", async () => {
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
+    controller = withPlatform("linux");
+    await handle("/pmctl guard !room:server on");
+    expect(pm.setProjectGuard).toHaveBeenCalledWith("!room:server", true);
+    expect(replies.at(-1)).toContain("已开启护栏");
+    expect(replies.at(-1)).toContain("路径护栏");
+    // pi reads context files from parent directories without project trust, so a
+    // a guarded room without its own AGENTS.md inherits whatever owns /srv.
+    expect(existsSync(join(resolve(guardDir), "AGENTS.md"))).toBe(true);
+  });
+
+  it("guard on never overwrites an AGENTS.md someone already wrote", async () => {
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    writeFileSync(join(resolve(guardDir), "AGENTS.md"), "mine\n", "utf8");
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
+    await handle("/pmctl guard !room:server on");
+    expect(readFileSync(join(resolve(guardDir), "AGENTS.md"), "utf8")).toBe("mine\n");
+  });
+
+  it("guard off is always allowed and keeps the instance", async () => {
+    pm.registerProject("!room:server", "/somewhere/outside/any/rules", "proj");
+    await handle("/pmctl guard !room:server off");
+    expect(pm.setProjectGuard).toHaveBeenCalledWith("!room:server", false);
+    expect(replies.at(-1)).toContain("已关闭护栏");
+  });
+
+  it("unbind releases the room and names the directory it left alone", async () => {
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
+    await handle("/pmctl unbind !room:server");
+    expect(pm.removeProject).toHaveBeenCalledWith("!room:server");
+    expect(replies.at(-1)).toContain(resolve(guardDir));
+  });
+
+
+  // Dropping a guarded binding's record would leave the directory on disk with
+  // no guard configured anywhere — a directory that looks guarded and
+  // is not, which is worse than an ordinary binding:
+  // it looks like one.
+  it("refuses /pmctl rm on a guarded project and points at unbind", async () => {
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
+    pm.setProjectGuard("!room:server", true);
+    await handle("/pmctl rm proj");
+    expect(pm.removeProject).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("guard");
+  });
+
+  // Unbinding deletes the record the guard is written on. One mistyped room
+  // address must not be able to take the fence away from a running session, so
+  // it takes the two steps: guard off, then unbind.
+  it("refuses to unbind a guarded room and asks for the guard off first", async () => {
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
+    pm.setProjectGuard("!room:server", true);
+    await handle("/pmctl unbind !room:server");
+    expect(pm.removeProject).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("已开启守护");
+    expect(replies.at(-1)).toContain("/pmctl guard !room:server off");
+  });
+
+  // bind refusing /srv while mv accepts it is a rule with a door in it: the same
+  // directory rules apply when a guarded room is moved.
+  it("refuses to move a guarded room onto a directory the rules refuse", async () => {
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
+    pm.setProjectGuard("!room:server", true);
+    await handle(`/pmctl mv proj ${osHomedir()}`);
+    expect(pm.updateProjectWorkdir).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("范围大到");
+  });
+
+  // Nested guards are one area with two fences: the outer session writes the
+  // inner root, its AGENTS.md, anything.
+  it("refuses to move a guarded room inside another guarded directory", async () => {
+    const outer = mkdtempSync(join(tmpDir, "outer-"));
+    const inner = mkdtempSync(join(outer, "inner"));
+    mkdirSync(inner, { recursive: true });
+    pm.registerProject("!other:server", resolve(outer), "outer");
+    pm.setProjectGuard("!other:server", true);
+    pm.registerProject("!room:server", resolve(mkdtempSync(join(tmpDir, "free-"))), "proj");
+    pm.setProjectGuard("!room:server", true);
+    await handle(`/pmctl mv proj ${inner}`);
+    expect(pm.updateProjectWorkdir).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("嵌套");
+    // Moving it out of the outer root is allowed.
+    await handle(`/pmctl mv proj ${join(tmpDir, "free-2")}`);
+    expect(replies.at(-1)).toContain("该目录还不存在");
+  });
+
+  // A guard root that is a symlink is a directory two callers disagree about.
+  it("refuses a symlink as a guard root and names the real path", async () => {
+    const real = mkdtempSync(join(tmpDir, "real-"));
+    const link = join(tmpDir, "link");
+    symlinkSync(real, link);
+    await handle(`/pmctl bind !room:server ${link}`);
+    expect(pm.registerProject).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("它是指向");
+    expect(replies.at(-1)).toContain(resolve(real));
+  });
+
+  // The same bind in multi-project mode does get a process of its own, so it
+  // keeps the plain wording; single-project mode must not promise one.
+  it("keeps the plain guard-off wording where the room really gets its own process", async () => {
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    await handle("/pmctl bind !room:server " + guardDir);
+    expect(replies.at(-1)).toContain("独立 cwd 本身不是隔离");
+    expect(replies.at(-1)).not.toContain("共用同一个 pi 进程");
+  });
+
+  it("marks a guarded project in /pmctl list", async () => {
+    const guardDir = mkdtempSync(join(tmpDir, "guard-"));
+    pm.registerProject("!room:server", resolve(guardDir), "proj");
+    pm.setProjectGuard("!room:server", true);
+    await handle("/pmctl list");
+    expect(replies.at(-1)).toContain("已开护栏");
+    expect(replies.at(-1)).toContain(resolve(guardDir));
+  });
 
 });

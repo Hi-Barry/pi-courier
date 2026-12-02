@@ -1,4 +1,6 @@
 import * as path from "node:path";
+import { mkdtempSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfigStore } from "../src/config";
 import { logger } from "../src/logger";
@@ -35,7 +37,8 @@ function fakePresetRpc(
 function makePM(
   projects: Record<string, ProjectConfig>,
   multiProject = true,
-  presetFace?: { setModel: ReturnType<typeof vi.fn>; setThinkingLevel: ReturnType<typeof vi.fn>; models: Array<{ provider: string; id: string }> }
+  presetFace?: { setModel: ReturnType<typeof vi.fn>; setThinkingLevel: ReturnType<typeof vi.fn>; models: Array<{ provider: string; id: string }> },
+  platform: NodeJS.Platform = "linux"
 ) {
   const rpcs: ReturnType<typeof fakeRpc>[] = [];
   const spawnOpts: Array<{ cwd?: string; args?: string[]; label?: string }> = [];
@@ -56,6 +59,10 @@ function makePM(
       return r as unknown as PiRpc;
     }) as unknown as NonNullable<ConstructorParameters<typeof ProjectManager>[0]["rpcFactory"]>,
     notifyRoom: (roomId, text) => notices.push({ roomId, text }),
+    // The path guard is POSIX-only, so the guard tests have to pin the platform
+    // they describe: inheriting the host would make the same file assert two
+    // different things on the two CI legs.
+    platform,
   });
   return { pm, rpcs, defaultRpc, store, notices, spawnOpts };
 }
@@ -71,9 +78,84 @@ describe("ProjectManager.labelForRoom", () => {
     expect(pm.labelForRoom("!c:s")).toBeUndefined(); // unmapped
   });
 
-  it("is always undefined in single-project mode", () => {
+  it("is undefined in single-project mode — except for a guarded room", () => {
+    // A guard is per process, so a guarded room is never the shared instance,
+    // not even in single-project mode: the label follows the same rule as the
+    // routing below, or the logs would attribute its work to the default.
     const { pm } = makePM({ "!a:s": { name: "ai-api", workdir: "/w/x" } }, false);
     expect(pm.labelForRoom("!a:s")).toBeUndefined();
+    const guarded = makePM({ "!a:s": { name: "ai-api", workdir: "/w/x", guard: true } }, false);
+    expect(guarded.pm.labelForRoom("!a:s")).toBe("ai-api");
+  });
+});
+
+describe("ProjectManager.getRpcForRoom and the path guard", () => {
+  // docs/specs/path-guard.md: the guard is an extension plus an environment
+  // variable on the child process, so a guarded room sharing an instance with
+  // anybody else would run its tools under the wrong root.
+  it("keeps an unguarded room on the shared instance in single-project mode", async () => {
+    const { pm, defaultRpc, rpcs } = makePM({ "!a:s": { workdir: "/w/a" } }, false);
+    expect(await pm.getRpcForRoom("!a:s")).toBe(defaultRpc);
+    expect(rpcs).toHaveLength(0);
+  });
+
+  it("gives a guarded room its own process in single-project mode, rooted at its directory", async () => {
+    // A real directory: the spawn re-validates the guard root, and a binding
+    // whose directory is gone must not start at all (see the test below).
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "pm-guard-")));
+    const { pm, defaultRpc, rpcs, spawnOpts, store } = makePM({ "!a:s": { name: "guard", workdir: root } }, false);
+    // The flag is set the way the product sets it (a write through the store),
+    // so the assertion covers the config layer too: a guard flag that does not
+    // survive the round-trip is a guard that quietly stops existing.
+    store.update({ projects: { "!a:s": { name: "guard", workdir: root, guard: true } } });
+    expect(pm.projectMap()["!a:s"]!.guard).toBe(true);
+    const rpc = await pm.getRpcForRoom("!a:s");
+    expect(rpc).not.toBe(defaultRpc);
+    expect(rpcs).toHaveLength(1);
+    expect(spawnOpts[0]?.cwd).toBe(root);
+    // Other rooms keep the shared instance.
+    expect(await pm.getRpcForRoom("!other:s")).toBe(defaultRpc);
+  });
+
+  it("refuses to start a guarded room whose directory stopped being usable", async () => {
+    // The binding can rot after it was saved — hand-edited config, a moved
+    // checkout, a directory that is now a symlink. Starting anyway would run the
+    // session with the fence silently gone, which is the failure the guard exists
+    // to prevent, so the spawn has to fail loudly instead.
+    const gone = path.join(realpathSync(mkdtempSync(path.join(tmpdir(), "pm-guard-"))), "moved-away");
+    const { pm, rpcs, store } = makePM({ "!a:s": { name: "guard", workdir: gone } }, false);
+    store.update({ projects: { "!a:s": { name: "guard", workdir: gone, guard: true } } });
+    await expect(pm.getRpcForRoom("!a:s")).rejects.toThrow(/guard|守护/);
+    expect(rpcs).toHaveLength(0);
+  });
+
+  // The refusal to arm a guard on Windows is half the POSIX-only declaration, and
+  // until the platform was injectable it was the one rule in this file that no
+  // test could reach from a Linux runner.
+  it("refuses to start a guarded room on win32 instead of running it unguarded", async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "pm-guard-")));
+    const { pm, rpcs, store } = makePM({ "!a:s": { name: "guard", workdir: root } }, false, undefined, "win32");
+    store.update({ projects: { "!a:s": { name: "guard", workdir: root, guard: true } } });
+    await expect(pm.getRpcForRoom("!a:s")).rejects.toThrow(/Windows|POSIX/);
+    expect(rpcs).toHaveLength(0);
+  });
+
+  it("an unguarded room still starts on win32 (the guard is opt-in)", async () => {
+    const root = realpathSync(mkdtempSync(path.join(tmpdir(), "pm-guard-")));
+    const { pm, defaultRpc, store } = makePM({ "!a:s": { name: "plain", workdir: root } }, false, undefined, "win32");
+    expect(await pm.getRpcForRoom("!a:s")).toBe(defaultRpc);
+  });
+
+  it("starts the same room unguarded once the guard is switched off", async () => {
+    // The refusal is about the guard, not a ban on the directory: with the flag
+    // off the room is an ordinary binding and must start.
+    const gone = path.join(realpathSync(mkdtempSync(path.join(tmpdir(), "pm-guard-"))), "moved-away");
+    const { pm, defaultRpc, rpcs, store } = makePM({ "!a:s": { name: "guard", workdir: gone, guard: true } }, false);
+    store.update({ projects: { "!a:s": { name: "guard", workdir: gone } } });
+    expect(pm.projectMap()["!a:s"]!.guard).toBeUndefined();
+    // Single-project mode with no guard: the shared instance, and no refusal.
+    expect(await pm.getRpcForRoom("!a:s")).toBe(defaultRpc);
+    expect(rpcs).toHaveLength(0);
   });
 });
 

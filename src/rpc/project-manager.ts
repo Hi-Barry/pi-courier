@@ -12,8 +12,9 @@
 import * as crypto from "node:crypto";
 import * as path from "node:path";
 import type { RpcClient, RpcEventListener } from "@earendil-works/pi-coding-agent";
-import { type ConfigStore, effectiveWorkdir, projectFallbackChain } from "../config.js";
+import { attachmentsDirectory, type ConfigStore, effectiveWorkdir, projectFallbackChain } from "../config.js";
 import { errorMessage } from "../errors.js";
+import { guardExtensionPath, guardRootProblem, guardSpawnOptions } from "../guard/spawn.js";
 import { t } from "../i18n/index.js";
 import { logger } from "../logger.js";
 import { projectLabelOf } from "../project-labels.js";
@@ -41,6 +42,10 @@ export interface ProjectManagerOptions {
   /** 项目房单行提示(issue #119:预设应用/失败回执)。组合根接线到
    *  sendReply;缺省 = 静默(测试与无传输部署)。 */
   notifyRoom?: (roomId: string, text: string) => void;
+  /** Platform seam for the guard's POSIX-only rule (tests pin it; production
+   *  leaves it undefined and gets `process.platform`). Without it the rule that
+   *  exists for Windows could only ever be executed on Windows. */
+  platform?: NodeJS.Platform;
 }
 
 /** 项目会话目录的固定缺省名(单一持有:派生名与回退路径都从它拼 —— 审计工程批 票19)。 */
@@ -87,6 +92,17 @@ export function projectSessionDirFor(
   return path.join(entry.workdir, deriveSessionDirName(roomId));
 }
 
+/** Why a saved guard root stopped being usable, in the operator's words. */
+const SPAWN_GUARD_PROBLEMS: Record<string, string> = {
+  missing: "it does not exist",
+  notDirectory: "it is not a directory",
+  symlink: "it is a symlink, so the guard cannot say which directory it owns",
+  tooBroad: "it is too broad to confine anything",
+  credentials: "it covers a credential directory",
+  bridge: "it contains the bridge itself",
+  state: "it covers the bridge's own config, state or credentials"
+};
+
 export class ProjectManager {
   private defaultRpc: PiRpc;
   private baseOptions: PiRpcOptions;
@@ -95,6 +111,7 @@ export class ProjectManager {
   private store: ConfigStore;
   private newRpc: (options: PiRpcOptions) => PiRpc;
   private notifyRoom: (roomId: string, text: string) => void;
+  private platform: NodeJS.Platform;
   /** roomId -> PiRpc for project rooms (lazily started). */
   private projectRpcs = new Map<string, PiRpc>();
 
@@ -106,6 +123,7 @@ export class ProjectManager {
     this.store = opts.store;
     this.newRpc = opts.rpcFactory ?? ((options) => new PiRpc(options));
     this.notifyRoom = opts.notifyRoom ?? (() => {});
+    this.platform = opts.platform ?? process.platform;
   }
 
   /** Current projects mapping (roomId -> entry) — in-memory, no disk read. */
@@ -124,9 +142,12 @@ export class ProjectManager {
    * - Multi-project: mapped project room -> project process; else default.
    */
   async getRpcForRoom(roomId: string): Promise<PiRpc> {
-    if (!this.multiProject) return this.defaultRpc;
     const entry = this.projectMap()[roomId];
-    if (entry) {
+    // A guarded binding is authoritative in every mode. The path guard lives in
+    // the child process, so a guarded room sharing an instance with anybody else
+    // would run that room's tools under the wrong root — the one combination
+    // that looks configured and is not confined (docs/specs/path-guard.md).
+    if (entry && (this.multiProject || entry.guard)) {
       return this.getProjectRpc(roomId, entry);
     }
     return this.defaultRpc;
@@ -136,9 +157,9 @@ export class ProjectManager {
    *  undefined when the room is not a mapped project / single-project mode.
    *  The same projectLabelOf rule the CLI filter matches against (spec #34). */
   labelForRoom(roomId: string): string | undefined {
-    if (!this.multiProject) return undefined;
     const entry = this.projectMap()[roomId];
-    return entry ? projectLabelOf(entry) : undefined;
+    if (!entry) return undefined;
+    return this.multiProject || entry.guard ? projectLabelOf(entry) : undefined;
   }
 
   /** Whether this room is a mapped project room (only meaningful in multi-project). */
@@ -204,11 +225,43 @@ export class ProjectManager {
     args.push("--session-dir", projectSessionDir);
 
     const label = projectLabelOf(entry);
+
+    // A guarded binding gets the path guard and a guard of its own
+    // (docs/specs/path-guard.md). Three parts, all of them load-bearing:
+    //   -e <guard>      the extension that refuses tool calls reaching outside
+    //   --no-approve    never load project resources from inside the guard: a
+    //                   session that can author `.pi/extensions/evil.ts` in the
+    //                   directory it controls gets it executed at the next spawn
+    //   guard env        $HOME, the agent-directory exception, and the roots
+    // Re-validate the guard here, not only when it was configured. A binding can
+    // rot — config edited by hand, directory moved, workdir symlinked elsewhere —
+    // and a room whose entry still says `guard: true` must fail loudly rather
+    // than run with the fence silently gone. The router already turns a throw
+    // from here into a reply in that room.
+    if (entry.guard) {
+      if (this.platform === "win32") {
+        // Declared POSIX-only, so a guarded binding that arrives here (armed on
+        // Linux, config copied over) must not start unconstrained on a platform
+        // where none of the rules describe the filesystem.
+        logger.withLabel(label).error("⛔ the path guard is POSIX-only; refusing to start a guarded room on win32");
+        throw new Error(t("pmctl.guard.win32"));
+      }
+      const problem = guardRootProblem(entry.workdir);
+      if (problem) {
+        const why = SPAWN_GUARD_PROBLEMS[problem];
+        logger.withLabel(label).error(`⛔ guard root unusable (${problem}): ${entry.workdir} — refusing to start unguarded`);
+        throw new Error(t("pmctl.guard.rootGone", { path: entry.workdir, why }));
+      }
+    }
+    const guardOptions = entry.guard
+      ? guardSpawnOptions(entry.workdir, roomId, [this.attachmentReadRoot()].filter((x): x is string => x !== undefined))
+      : undefined;
     const rpc = this.newRpc({
       ...this.baseOptions,
       cwd: entry.workdir,
-      args,
+      args: entry.guard ? [...args, "-e", guardExtensionPath(), "--no-approve"] : args,
       label,
+      ...(guardOptions ? { guard: guardOptions } : {})
     });
 
     const listener: RpcEventListener = (event) => {
@@ -229,6 +282,18 @@ export class ProjectManager {
     await rpc.start();
     await this.applyPresets(roomId, rpc);
     return rpc;
+  }
+
+  /** The bridge's attachment directory, which a guarded session must still be
+   *  able to read: an image sent to the room is the thing the session is being
+   *  asked about, and refusing it would make attachments silently unusable in
+   *  guarded rooms. Read-only, added through the guard's allow list. */
+  private attachmentReadRoot(): string | undefined {
+    try {
+      return attachmentsDirectory(this.store.get());
+    } catch {
+      return undefined;
+    }
   }
 
   /** 项目房覆盖的降级链(issue #121,已归一):undefined = 未配置,用全局链。 */
@@ -334,6 +399,35 @@ export class ProjectManager {
   }
 
   /** Update a project's workdir (used by /pmctl mv). */
+  /** Turn the path guard on or off for a bound room (docs/specs/path-guard.md).
+   *
+   *  The guard is decided at spawn — an extension plus an environment variable on
+   *  the child process — so switching it always costs the running instance: it is
+   *  stopped here and takes the new shape on the next message, exactly like
+   *  /pmctl mv changing the workdir. */
+  async setProjectGuard(roomId: string, guard: boolean): Promise<void> {
+    const entry = this.projectMap()[roomId];
+    if (!entry) return;
+    this.updateProjects((projects) => {
+      const next = { ...projects[roomId] };
+      if (guard) next.guard = true;
+      else delete next.guard;
+      projects[roomId] = next;
+    });
+    const running = this.projectRpcs.get(roomId);
+    if (running) {
+      logger
+        .withLabel(running.label)
+        .info(
+          `🛑 project pi process stopped (/pmctl guard ${guard ? "on" : "off"}; next message starts ${
+            guard ? "guarded in" : "unguarded in"
+          } ${entry.workdir})`
+        );
+      await this.stopWithWarn(running);
+      this.projectRpcs.delete(roomId);
+    }
+  }
+
   async updateProjectWorkdir(roomId: string, workdir: string): Promise<void> {
     const entry = this.projectMap()[roomId];
     if (!entry) return;
