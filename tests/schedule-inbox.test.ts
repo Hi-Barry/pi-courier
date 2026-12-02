@@ -40,7 +40,15 @@ describe("ScheduleInbox (spec #401)", () => {
     rejectFile: paths.rejectFile,
     seen: new JsonStateFile<string[]>(paths.seenFile, []),
     store,
-    clock: new ScheduleClock(store, async (task) => void injected.push(task.command), () => {}, { now: () => Date.now() }),
+    clock: new ScheduleClock(
+      store,
+      async (task) => {
+        injected.push(task.command);
+        return true;
+      },
+      () => {},
+      { now: () => Date.now() }
+    ),
     roomOfInstance: (key: string) => (key === "default" ? undefined : { chatId: key, transport: "matrix" }),
     claimsRoomFor: (_key: string, chatId: string) => serving === chatId,
     transportOf: () => "matrix",
