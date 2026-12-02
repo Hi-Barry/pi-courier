@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { resolveLayout } from "../src/paths";
 import type { RoomOps } from "../src/transports/interface";
 import { AVATAR_POOL_SIZE, AVATAR_SET_VERSION, pickPoolAvatarFile, readAvatarBundled } from "../src/space-identity";
 
@@ -46,6 +47,9 @@ describe("bot profile avatar heal", () => {
       return { ...actual, homedir: () => tmpDir };
     });
     const config = await import("../src/config");
+    // CI 上 vi.doMock("os") 对 src/config 内部 import 不生效(见 src/config.ts
+    // 布局缝注释),显式钉布局才能保证 update() 只写临时目录(issue #383)。
+    config.setRuntimeLayoutForTests(resolveLayout({ platform: process.platform, homedir: tmpDir, env: {} }), tmpDir);
     const space = await import("../src/space-topology");
     return { config, space };
   }

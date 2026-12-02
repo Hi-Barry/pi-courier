@@ -107,7 +107,11 @@ async function makeFixture(
   });
   const { router, rpc, store } = makeRouterFixture({
     rpc: makeFakeRpc(),
-    store: new ConfigStore({ workflowProgressCardThrottleMs: 1, ...storeOpts }),
+    // persist 缝必须是 no-op(与 tests/helpers.ts 夹具同源):默认 saveConfig
+    // 会写真实用户配置。本文件第 204 行 store.update() 是 v1.9.0 引入的
+    // (spec #366 票3),漏传第二参时一次 vitest run 就会覆盖
+    // ~/.config/pi-courier/pi-courier.json(issue #383)。
+    store: new ConfigStore({ workflowProgressCardThrottleMs: 1, ...storeOpts }, () => {}),
     sendReply: async (_chatId: string, _transport: string, text: string) => {
       replies.push(text);
       order.push(`reply:${text.slice(0, 8)}`);
@@ -423,7 +427,7 @@ describe("可见性与逃生口", () => {  it("hide 只过滤工具行：旁白�
     const replies: string[] = [];
     const { router, rpc } = makeRouterFixture({
       rpc: makeFakeRpc(),
-      store: new ConfigStore({ workflowProgressCardThrottleMs: 1 }),
+      store: new ConfigStore({ workflowProgressCardThrottleMs: 1 }, () => {}),
       sendReply: async (_chatId: string, _transport: string, text: string) => {
         replies.push(text);
       },

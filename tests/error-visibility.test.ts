@@ -55,12 +55,14 @@ function makeFixtures(opts: { projectRoom?: boolean; notifyEmptyTurn?: boolean }
   const { router } = makeRouterFixture({
     rpc,
     projectManager,
+    // 内存 store(不落盘):即便将来这条路径触发 update,也绝不写真实配置
+    // (issue #383 的同类漏缝;当前用例本身不走 update)。
     store: new ConfigStore({
       managementRooms: ["!dm:server"],
       projects: {},
       multiProject: true,
       ...(opts.notifyEmptyTurn === undefined ? {} : { notifyEmptyTurn: opts.notifyEmptyTurn }),
-    }),
+    }, () => {}),
     sendReply: async (chatId: string, transport: string, text: string) => {
       replies.push({ chatId, transport, text });
     },
