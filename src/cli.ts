@@ -13,6 +13,7 @@
  *   pi-courier logs     tail the service logs (optional: <project...> [--level])
  *   pi-courier update   update this project (git pull + npm install + build)
  *   pi-courier doctor   local health check & safe fixes (--fix/--json/--offline)
+ *   pi-courier verify   encryption view (--json); --bootstrap creates a cross-signing identity, --sign signs devices with it
  *   pi-courier -v       show the installed version (--version / version)
  *
  * pi itself is managed independently on the system (npm i -g ...); this
@@ -41,6 +42,7 @@ import { beginManualStopIntent, type ManualStopIntent } from "./resilience/manua
 import { busFailureHint, dirOwnerUid, serviceManagementSupported } from "./systemd-hint.js";
 import { WINDOWS_TASK_NAME, windowsRestartCommand } from "./update/updater.js";
 import { detectInstalledViaNpm, runUpgrade } from "./update/upgrade.js";
+import { parseVerifyArgs } from "./verify/cli-flags.js";
 import { readBridgeVersion } from "./version.js";
 import { suppressKnownWarnings } from "./warnings.js";
 
@@ -381,6 +383,77 @@ async function cmdDoctor(args: string[]): Promise<void> {
 }
 
 // ===========================================================================
+// verify
+// ===========================================================================
+
+/**
+ * `pi-courier verify` —— 把「别人到底怎么看这台设备的加密」摊成一页:whoami
+ * 认账号,keys/query 认设备与跨签名身份,再看本地密钥包在不在、权限紧不紧
+ * (spec:verify-device.md)。
+ *
+ * 只读:不签任何东西,也不碰桥的 crypto store —— 那扇门由 Rust 绑定独占,
+ * 0.4 的 schema 新绑定又读不了。签名/上传的另一半在 spec 里记着实测边界。
+ */
+async function cmdVerify(args: string[]): Promise<void> {
+  // 代理接线与 setup/doctor 同源:这一步要出网。
+  const { applyProxySettings } = await import("./proxy.js");
+  applyProxySettings(loadConfig());
+  const config = loadConfig();
+  const homeserver = config.matrix?.homeserverUrl?.replace(/\/+$/, "");
+  const accessToken = config.matrix?.accessToken;
+  if (!homeserver || !accessToken) {
+    console.error(t("verify.status.noConfig"));
+    process.exitCode = 1;
+    return;
+  }
+  // Parsed once, and every flag has to be consumed by the parse: `--sign=ID`
+  // used to pass validation while the dispatcher tested `args.includes("--sign")`
+  // and dropped the id, so the command printed the read-only report and exited 0
+  // as though it had signed something.
+  const parsed = parseVerifyArgs(args);
+  if (!parsed.ok) {
+    console.error(t(parsed.error.key, parsed.error as unknown as Record<string, string>));
+    process.exitCode = 2;
+    return;
+  }
+  const flags = parsed.args;
+  const { fetchKeyReport, keyBundleStatus, statusLines } = await import("./verify/cross-signing.js");
+  const bundlePath = path.join(LAYOUT.stateDir, "cross-signing.json");
+  if (flags.sign) {
+    const { runSignDevices } = await import("./verify/bootstrap-runner.js");
+    process.exitCode = await runSignDevices({ fetch, homeserver, accessToken, bundlePath, deviceIds: flags.deviceIds });
+    return;
+  }
+  if (flags.bootstrap) {
+    const { runBootstrap } = await import("./verify/bootstrap-runner.js");
+    process.exitCode = await runBootstrap({
+      fetch,
+      homeserver,
+      accessToken,
+      bundlePath,
+      dryRun: flags.dryRun,
+      force: flags.force,
+      assumeYes: flags.yes,
+      deviceFilter: flags.device,
+      passwordFile: flags.passwordFile
+    });
+    return;
+  }
+  try {
+    const report = await fetchKeyReport({ fetch, homeserver, accessToken });
+    const bundle = keyBundleStatus(bundlePath);
+    if (flags.json) {
+      console.log(JSON.stringify({ ...report, bundle }, null, 2));
+      return;
+    }
+    for (const line of statusLines(report, bundle)) console.log(line);
+  } catch (err) {
+    console.error(t("verify.status.failed", { message: errorMessage(err) }));
+    process.exitCode = 1;
+  }
+}
+
+// ===========================================================================
 // update
 // ===========================================================================
 
@@ -549,6 +622,9 @@ async function main(): Promise<void> {
       break;
     case "doctor":
       await cmdDoctor(rest);
+      break;
+    case "verify":
+      await cmdVerify(rest);
       break;
     case "update":
       await cmdUpdate();

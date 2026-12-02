@@ -795,6 +795,7 @@ Usage:
                        pi-courier logs <project> [project...] [--level debug|info|warn|error]
   pi-courier disable   uninstall the service (stop + remove from autostart + delete the unit file)
   pi-courier update    update this project (git pull + install deps + rebuild)
+  pi-courier verify    how this account's encryption looks from the outside (--json machine-readable)
   pi-courier doctor    local health check & report (--fix safe fixes / --json machine-readable /
                        --offline skip network checks)
   pi-courier -v        show the installed version (--version / version also work)
@@ -802,6 +803,60 @@ Usage:
 Note: pi itself is installed and upgraded independently on the system
 (npm i -g @earendil-works/pi-coding-agent); this project only ever updates itself.`,
   "cli.unknownCommand": "\n❌ Unknown command: {cmd}",
+  "verify.status.user": "Account: {userId}",
+  "verify.status.noIdentity": "No cross-signing identity published — nothing can mark this account's devices as verified.",
+  "verify.status.identityLine": "  identity  {usage}  {keyId}  valid until {validUntil}",
+  "verify.status.deviceSigned": "  device    {deviceId}  signed by {signers}",
+  "verify.status.deviceUnsigned": "  device    {deviceId}  unsigned — signers: {signers}",
+  "verify.status.noSigners": "none",
+  "verify.status.bundlePresent": "Local key bundle: {path} (mode {mode})",
+  "verify.status.bundleWorldReadable": "Local key bundle: {path} (mode {mode}) — readable by others, tighten it",
+  "verify.status.bundleMissing": "Local key bundle: none at {path}",
+  "verify.status.noConfig": "❌ Nothing configured yet — run `pi-courier setup` first.",
+  "verify.status.failed": "❌ Could not read the account's keys: {message}",
+  "verify.canonical.noFloats": "canonical JSON has no floating point numbers",
+  "verify.canonical.unsupported": "cannot put a value of type {type} into signed JSON",
+  "verify.sign.noDevices": "❌ this account publishes no device to sign — nothing was done. The bridge's own device appears once it has logged in.\n",
+  "verify.devices.queryFailed": "cannot read this account's devices (HTTP {status}): {error}",
+  "verify.httpError": "HTTP {status}",
+  "verify.bootstrap.keyIdCollision": "refusing to upload: cross-signing key {keyId} collides with an existing device id",
+  "verify.bootstrap.usage": "\n`pi-courier verify --bootstrap` gives the account a cross-signing identity and signs the bridge's own device with it — that signature is what clears the \"unverified\" warning in other clients. Keys are generated here and written to {path} (0600); the server only ever sees public parts.\n",
+  "verify.bootstrap.plan": "Plan\n  1. generate master / self-signing / user-signing keys locally\n  2. save the private keys to {path} (0600) — before anything leaves this machine\n  3. upload them (POST /keys/device_signing/upload, PUT if this server insists)\n  4. sign {count} device(s) with the self-signing key\n  5. push those signatures (POST /keys/signatures/upload)\n",
+  "verify.bootstrap.dryRun": "\n--dry-run: nothing was uploaded. What would go up:\n{payload}\n",
+  "verify.bootstrap.uiaaNeeded": "\nThe homeserver wants user-interactive auth for this upload (offered: {types}). Pass --password-file <path on 0600>, or run it in a terminal where you can type it.\n",
+  "verify.bootstrap.passwordPrompt": "Password for {userId} (input hidden): ",
+  "verify.bootstrap.uploadFailedKept": "The key bundle is kept at {path}: nothing was published, so the account is unchanged. Fix the cause and run `verify --bootstrap --force` again, or delete that file to start from scratch.\n",
+  "verify.bootstrap.identityUploaded": "  identity uploaded ({method})\n",
+  "verify.bootstrap.deviceSigned": "  device {deviceId} signed\n",
+  "verify.bootstrap.signatureRejected": "  ❌ {deviceId}: {error}\n",
+  "verify.bootstrap.saved": "  keys saved to {path} (0600)\n",
+  "verify.bootstrap.bundleWriteFailed": "\u274c cannot write the key bundle to {path}: {error}\nNothing was uploaded — an identity whose private keys cannot be stored locally is an identity you cannot use or reset.\n",
+  "verify.bootstrap.bundleBackup": "  previous bundle kept at {path}\n",
+  "verify.bootstrap.bundleBackupFailed": "\u274c --force would replace {path} and the copy to {backup} failed: {error}\nNothing was uploaded or changed.\n",
+  "verify.bootstrap.forcePrompt": "\u26a0\ufe0f  --force resets a cross-signing identity: this account's existing identity is replaced, every device that verified against it has to verify again, and the current key bundle is overwritten (a copy is kept at {backup}).\nType yes to continue: ",
+  "verify.bootstrap.forceNeedsTerminal": "\u274c --force needs a yes, and there is no terminal to ask for one in. Re-run interactively, or add --yes when nothing else can do it.\n",
+  "verify.bootstrap.forceNotConfirmed": "Cancelled — the existing identity and key bundle are untouched.\n",
+
+  "verify.bootstrap.backUp": "\nBack that file up. Without it the identity cannot sign anything new, and other clients will see a reset the next time you bootstrap.\n",
+  "verify.bootstrap.bundleExists": "❌ {path} already holds a key bundle; uploading again would orphan the identity it describes.\n",
+  "verify.bootstrap.identityExists": "❌ this account already has a cross-signing identity ({keyId}). Bootstrap only creates one — resetting an identity is something to do deliberately in the client you normally verify with.\n",
+  "verify.bootstrap.selfCheckFailed": "❌ self-check failed: the {part} signature does not verify against its own public key. Nothing was uploaded.\n",
+  "verify.bootstrap.cancelled": "Cancelled — nothing was uploaded.\n",
+  "verify.bootstrap.done": "\nDone — Element needs a minute (and often a reopen) before it shows the device as verified.\n",
+  "verify.bootstrap.noDevices": "❌ this account publishes no devices, so there is nothing to sign — log the bridge in first (it creates its device keys on start).\n",
+  "verify.bootstrap.noSuchDevice": "❌ no device {deviceId} on this account. Known: {known}.\n",
+  "verify.bootstrap.passwordFilePermissive": "warning: {path} is readable by group or other (mode {mode}) — chmod 600 it, or the password is as good as public\n",
+  "verify.bootstrap.passwordFileUnreadable": "❌ cannot read {path} — pass a file you can read (and keep it 0600).",
+  "verify.usage.badFlag": "❌ unknown option {flag} for `pi-courier verify`. Known: --json, --bootstrap, --dry-run, --force, --yes, --sign [device…], --device <id>, --password-file <path>.",
+  "verify.usage.flagTakesNoValue": "❌ {flag} takes no value — drop the `=` and what follows it.",
+  "verify.usage.missingValue": "❌ {flag} needs a value, e.g. `{flag} <value>`.",
+  "verify.usage.unexpectedArgument": "❌ unexpected argument {argument} — `pi-courier verify` takes no bare arguments (device ids go after --sign).",
+  "verify.sign.usage": "\nSigning devices with the self-signing key from {path}.\n",
+  "verify.sign.alreadySigned": "  device {deviceId} already signed — nothing to do\n",
+  "verify.sign.summary": "\n{signed} signed, {already} already were, {failed} failed.\n",
+  "verify.sign.noBundle": "❌ no key bundle at {path} — run `pi-courier verify --bootstrap` once to create the identity.\n",
+  "verify.sign.bundleIncomplete": "❌ {path} holds no usable self-signing key, so nothing can be signed with it.\n",
+
   "cli.enable.nodeTooOld":
     "⚠️  Node is v{version}; pi's undici needs Node >= 21. Install v24 via nvm and re-run this command.",
   "cli.enable.unitWritten": "📝 Wrote {path}",

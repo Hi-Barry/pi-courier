@@ -591,6 +591,9 @@ pi-courier start               # 启动
 pi-courier disable             # 卸载服务
 pi-courier update              # 更新 pi-courier 自身
 pi-courier doctor              # 本地体检与健康报告(--fix 修安全项 / --json 机器可读 / --offline 跳过网络检查)
+pi-courier verify              # 从外部视角看这个账号的加密状态(--json 机器可读)
+pi-courier verify --bootstrap  # 给账号生成 cross-signing 身份并签自己那台(些)设备
+pi-courier verify --sign [设备]  # 用包里的私钥给还缺签名的设备补签
 pi-courier -v                  # 显示当前版本(--version/version 亦可)
 ```
 
@@ -630,6 +633,55 @@ pi-courier restart
 ```
 
 pi.dev 托管安装(`~/.pi/agent`)同样支持:pi-courier 会把 `bin/pi` 包装脚本自动解析到当前版本的真实 JS 入口,pi 升级后无需改配置(0.3.1 起)。
+
+### Verify:别人怎么看这个账号的加密
+
+```bash
+pi-courier verify           # 设备、谁签过它们、cross-signing 身份、本地密钥包
+pi-courier verify --json    # 同一份报告,机器可读
+```
+
+一页只读事实,说的是桥登录的那个账号:有哪些设备、每台的签名者是谁、账号有没有发布
+cross-signing 身份及其有效期、本地密钥包在不在且权限够不够紧。这里「已签名」指的是
+被本账号的 self-signing key 签过 —— 正是客户端所谓「已验证」;设备自己的签名也会
+显示,但每台设备都自签,所以它不算证据。它不写任何东西,也绝不打开 crypto store。
+Element 那句「此会话未验证」需要一个可比对的身份;`verify` 告诉你有没有。
+
+### 给桥一个 cross-signing 身份
+
+```bash
+pi-courier verify --bootstrap --dry-run   # 本地生成并自检密钥,什么都不上传
+pi-courier verify --bootstrap             # 上传身份,并用它签桥自己那台(些)设备
+```
+
+这就是写的那一半,也是让警告消失的那一步:本地生成三把 Ed25519 密钥,master 签
+self-signing 与 user-signing,三份一起上传(`POST /keys/device_signing/upload`,服务端只认 PUT
+就用 PUT),
+再用 self-signing key 去签本账号自己的设备文档(`POST /keys/signatures/upload`)。
+私钥写到 `~/.local/state/pi-courier/cross-signing.json` —— 文件 0600,命令也会当面
+提醒:请备份,丢了它就是丢了这份身份。
+
+通常不需要密码:MSC3967 规定「首次」上传 cross-signing 密钥不要求 UIA,所以只有
+这个 homeserver 主动要的时候才问 —— 走 `--password-file <路径>` 或终端隐藏输入,
+用一次,绝不写进日志与返回值。也不需要设备亲自签一次:MSC1756 说 master key
+「可以(may)」被设备签,而当前锁定的 crypto 绑定根本没有对外签名入口。
+
+```bash
+pi-courier verify --sign                 # 给所有还没签上的设备补签名
+pi-courier verify --sign ABCDEFG1        # …或只签这一台
+```
+
+来了新设备(state 目录被清、换了 `XDG_STATE_HOME`)就用密钥包里那把 self-signing
+key 去签,绝不另起一份身份:`--sign` 只读包里的私钥、补上缺的签名,签过的不碰。
+
+`--device <id>` 只签指定那一台,默认签账号名下所有设备。本地已有密钥包时命令拒绝
+运行,账号已有 cross-signing 身份时也拒绝 —— 重置身份是件需要想清楚的事。
+`--force` 可以越过这两道,但它是「重置」而不是「绕过检查」:所有验证过旧身份的
+设备都要重新验证,所以它会当面要一个 `yes`(没有终端可问时加 `--yes`),并在覆盖
+前把旧密钥包留底成 `cross-signing.json.bak`。私钥在任何字节离开本机之前就已落盘,
+因此跑到一半被打断,也不会留下「身份已发布、本地无私钥」的账号。emoji(SAS)验证在这层 crypto 上仍然
+做不到:没有任何已发布的 Node 绑定会说 `m.key.verification.*`。这背后的实测都记在
+`docs/specs/verify-device.md`。
 
 ### 进程挂了怎么办:systemd 与看门狗
 
