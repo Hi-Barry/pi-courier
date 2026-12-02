@@ -437,7 +437,7 @@ describe("runBootstrap", () => {
     expect(await runBootstrap(c.options)).toBe(0);
     const backup = `${a.options.bundlePath}.bak`;
     expect(fs.existsSync(backup)).toBe(true);
-    expect(fs.statSync(backup).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(fs.statSync(backup).mode & 0o777).toBe(0o600);
     expect(fs.readFileSync(backup, "utf8")).toBe(original);
     expect(fs.readFileSync(a.options.bundlePath, "utf8")).not.toBe(original);
   });

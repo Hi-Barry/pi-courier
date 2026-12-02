@@ -218,7 +218,10 @@ export function writeKeyBundle(bundlePath: string, bundle: unknown): void {
   // mkdir 的 mode 只在新建时生效,而且还受 umask 影响。私钥放着的目录如果本来
   // 是 0755(别人先建过、或曾被别的工具建过),0600 的文件也照样被人列目录;
   // 与其解释「为什么这目录能看」,不如根本不需要解释。
-  if ((fs.statSync(dir).mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
+  // Mode bits mean nothing the same way on Windows (a directory reports 0o777 or
+  // 0o555 at best), and chmod there only toggles the read-only flag — so this
+  // tightening is a POSIX rule and is applied as one.
+  if (process.platform !== "win32" && (fs.statSync(dir).mode & 0o077) !== 0) fs.chmodSync(dir, 0o700);
   // 唯一的临时名:两个进程(两次 verify、或一个脚本开了两份)同时落盘时,共用
   // `cross-signing.json.tmp` 会互相覆盖 —— 最后 rename 的赢,另一个的私钥就此
   // 消失,而磁盘上那份是**别人那份身份**的字节。
