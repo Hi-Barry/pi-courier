@@ -359,6 +359,7 @@ pi 0.83.0 就绪。
   - `turn_end` 回发 ✓
   - 工具调用轮次保留 pending、最终轮清空 ✓
   - typing 指示 ✓
+- **夹具规范(issue #383)**:凡会调用 `ConfigStore.update()` 的夹具 store 必须是内存 store——显式传 `new ConfigStore(initial, () => {})`;确需验证落盘的用例必须先用 `setRuntimeLayoutForTests()` 把布局钉进临时目录。测试进程默认禁止写真实 `configPath`,违反会直接抛错(守卫位置:`src/config.ts`;回归用例:`tests/config-write-guard.test.ts`)。
 
 ---
 
