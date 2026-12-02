@@ -45,6 +45,8 @@ export interface AdminCommandInput {
   hideToolCalls?: boolean;
   /** Current grouping mode (spec #366): card timeline vs legacy per-turn. */
   toolGrouping?: "card" | "stream";
+  /** Why grouping is stream: config-off / no-seam; card carries no reason. */
+  toolGroupingReason?: "card" | "config-off" | "no-seam";
 }
 
 export interface AdminCommandResult {
@@ -189,14 +191,23 @@ export function handleAdminCommand(auth: ChallengeAuth, input: AdminCommandInput
       const arg = parts[1]?.toLowerCase();
       if (arg === "status") {
         const shown = input.hideToolCalls !== true;
+        const groupingLabel =
+          input.toolGrouping === "stream"
+            ? t("cmd.toggletools.grouping.stream")
+            : t("cmd.toggletools.grouping.card");
+        const groupingReason =
+          input.toolGroupingReason === "config-off"
+            ? t("cmd.toggletools.grouping.configOff")
+            : input.toolGroupingReason === "no-seam"
+              ? t("cmd.toggletools.grouping.noSeam")
+              : "";
+        const grouping = groupingReason ? `${groupingLabel}(${groupingReason})` : groupingLabel;
         return handled({
           replies: [
             t("cmd.toggletools.status", {
               state: shown ? t("cmd.toggletools.shown") : t("cmd.toggletools.hidden"),
-              grouping:
-                input.toolGrouping === "stream"
-                  ? t("cmd.toggletools.grouping.stream")
-                  : t("cmd.toggletools.grouping.card"),
+              reason: shown ? t("cmd.toggletools.reason.default") : t("cmd.toggletools.reason.globalHide"),
+              grouping,
             }),
           ],
           notifications: [],

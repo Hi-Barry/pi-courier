@@ -44,16 +44,9 @@ export class BotRegistry {
     }
   }
 
-  /** 已缓存(未过期)的登记簿快照:同步读,供活卡/typing 的模式解析用
-   *  (spec #299 票06 —— "含客座的协作房默认关工具流"需同步判定;缓存由
-   *  botFilter 对每条消息的读自然保温)。未缓存/过期 → undefined。 */
-  cached(roomId: string): Set<string> | undefined {
-    const hit = this.cache.get(roomId);
-    return hit && Date.now() - hit.at < CACHE_TTL_MS ? hit.bots : undefined;
-  }
-
   /** 最后一次已知登记簿(忽略 TTL):供 run 起点冻结 auto 判定(spec #366)。
-   *  过期快照比"过期 = 无对端 bot"更接近真实房间;run 期间不随 TTL 翻转。 */
+   *  过期快照比"过期 = 无对端 bot"更接近真实房间;run 期间不随 TTL 翻转。
+   *  cached() 已由本方法取代(旧活卡模式解析下线,避免死方法)。 */
   lastKnown(roomId: string): Set<string> | undefined {
     return this.cache.get(roomId)?.bots;
   }

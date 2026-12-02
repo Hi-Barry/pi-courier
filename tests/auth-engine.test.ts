@@ -395,11 +395,13 @@ describe("handleAdminCommand (pure in/out)", () => {
       transport: "matrix",
       hideToolCalls: false,
       toolGrouping: "stream",
+      toolGroupingReason: "no-seam",
     });
     expect(status.effects).toEqual([]);
     expect(status.replies[0]).toContain("全局工具流");
     expect(status.replies[0]).toContain("显示");
     expect(status.replies[0]).toContain("逐条消息");
+    expect(status.replies[0]).toContain("编辑缝缺失");
 
     const bad = handleAdminCommand(auth, {
       text: "/toggletools wat",
