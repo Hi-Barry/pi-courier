@@ -476,11 +476,11 @@ export function bashOutputLimit(cfg: MsgBridgeConfig): number {
 
 /** 工具调用参数展示上限默认值(字符,每个参数值独立计算)。 */
 export const TOOL_CALL_ARG_LIMIT_DEFAULT = 100;
-/** 工具调用参数展示上限硬顶(字符):活卡按 4000 字符滚动分片,500 约占
+/** 工具调用参数展示上限硬顶(字符):时间线卡按 4000 字符滚动分片,500 约占
  *  一张卡的八分之一 —— 再长单个参数会淹没整张卡的工具时间线。 */
 export const TOOL_CALL_ARG_LIMIT_MAX = 500;
 
-/** 工具调用参数展示上限(字符;逐条回复与聚合活卡共用):缺省/非法值回落
+/** 工具调用参数展示上限(字符;逐条回复与时间线卡共用):缺省/非法值回落
  *  默认,超过硬顶按硬顶使用(超限配置直接忽略)。不足 1 的小数经 floor 会
  *  成 0(truncate 只剩省略号),按非法值回落默认 —— 与 bashTimeoutMinutes
  *  的亚分钟守卫同口径。 */
@@ -684,7 +684,7 @@ export function recapOnNew(cfg: MsgBridgeConfig): boolean {
 }
 
 /** 工具循环中间回合聚合(issue #235):默认开 —— 聚合进同一张持续刷新的
- *  活卡;false = 完全旁路,退回逐条旧行为(与旧版逐字节一致)。 */
+ *  时间线卡;false = 完全旁路,退回逐条旧行为(与旧版逐字节一致)。 */
 export function aggregateToolTurns(cfg: MsgBridgeConfig): boolean {
   return cfg.aggregateToolTurns !== false;
 }

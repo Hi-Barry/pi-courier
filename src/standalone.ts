@@ -16,6 +16,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { AUDIT_EVENTS, AuditLog } from "./audit/audit-log.js";
 import { ChallengeAuth } from "./auth/challenge-auth.js";
+import { migrateAliasChannelKeys } from "./auth/channel-keys.js";
 import {
   attachmentsDirectory,
   attachmentsMaxBytes,
@@ -65,6 +66,7 @@ import { FileEventLedger } from "./transports/event-ledger.js";
 import type { RoomOps } from "./transports/interface.js";
 import { MatrixProvider } from "./transports/matrix.js";
 import { createMatrixClient } from "./transports/matrix-client.js";
+import type { SendOptions } from "./types.js";
 import { consumePendingUpdate, PendingUpdateStore, pendingUpdatePath } from "./update/pending-update.js";
 import { UpdateOrchestrator } from "./update/updater.js";
 import { runUpgrade } from "./update/upgrade.js";
@@ -405,19 +407,20 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // ---- message routing ------------------------------------------------------
   // 发送内核(票 #210 评审收尾):失败必须抛出 —— 上线欢迎卡靠它把失败
   // 带进 /pmctl new 的管理房回执附注;其余调用方一律经 sendReply 静默。
-  const sendReplyStrict = async (chatId: string, text: string): Promise<void> => {
+  const sendReplyStrict = async (chatId: string, text: string, opts?: SendOptions): Promise<void> => {
     const provider = matrix;
     if (!provider) throw new Error("Transport matrix not found");
     if (!provider.isConnected) throw new Error("Transport matrix not connected");
-    await provider.sendMessage(chatId, text);
+    await provider.sendMessage(chatId, text, opts);
   };
-  const sendReply = async (chatId: string, transport: string, text: string): Promise<void> => {
+  const sendReply = async (chatId: string, transport: string, text: string, opts?: SendOptions): Promise<void> => {
     try {
       // transport 参数仅诊断显示(下方日志与错误文案拼贴),不参与 adapter
       // 查找 —— C8 退役注册表后,全文已无按 transport 名寻址的消费方
       // (grep 证实:仅剩字符串插值);签名保留以维持日志口径不变。
       // ExternalMessage.transport 字段本身是路由元数据,照旧携带。
-      await sendReplyStrict(chatId, text);
+      // opts(spec #364)只有终答点名一处给,其余调用点不传 = 逐字节不变。
+      await sendReplyStrict(chatId, text, opts);
       logger
         .withLabel(projectManager.labelForRoom(chatId))
         .debug(`📤 [${transport}] ${truncateLine(text, 500)}`);
@@ -429,6 +432,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // 票06(spec #299):active=false 供工具流关闭的房间回合结束即停 typing。
   const sendTyping = async (chatId: string, _transport: string, active = true): Promise<void> => {
     if (matrix?.isConnected) await matrix.sendTyping(chatId, active);
+  };
+  // 已读回执(spec:docs/specs/read-receipts.md):同样是尽力而为 —— 没连上就什幺
+  // 也不发生,transport 自己吞错,回执永远不是回复的前置条件。
+  const markRead = async (chatId: string, messageId: string): Promise<void> => {
+    if (matrix?.isConnected) await matrix.markRead(chatId, messageId);
   };
   const disconnectAll = (): Promise<unknown> => (matrix ? matrix.disconnect() : Promise.resolve());
 
@@ -629,6 +637,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     auth,
     sendReply,
     sendTyping,
+    markRead,
     roomOps,
     store,
     pmctl,
@@ -719,6 +728,25 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       throw new Error(`matrix connection failed: ${errorMessage(err)}`);
     });
     logger.info(`✅ transports connected: matrix=${matrix?.isConnected ? "up" : "down"}`);
+
+    // Channel keys written as `#alias:server` never match an event — authorisation
+    // looks rooms up by exact room id — so those rooms sit disabled while the
+    // config and `/channels` both claim otherwise. This repairs them, and it must
+    // run AFTER connect(): resolving an alias goes over the client, which does not
+    // exist before the transport connects — running it earlier made every lookup
+    // fail and left every alias key in place. Unresolvable aliases are left alone:
+    // a transient failure must not delete an operator's decision.
+    if (roomOps?.resolveRoomId && config.auth?.channels && Object.keys(config.auth.channels).length > 0) {
+      const repaired = await migrateAliasChannelKeys(config.auth.channels, (alias) => roomOps!.resolveRoomId!(alias));
+      if (!repaired.unchanged) {
+        store.update({ auth: { ...store.get().auth!, channels: repaired.channels } });
+        auth.loadFromConfig(store.get().auth!);
+        logger.info(
+          `[channel-keys] rewrote ${repaired.moved.length} alias key(s) to room ids, dropped ${repaired.dropped.length} duplicate(s)` +
+            (repaired.unresolved.length ? `, ${repaired.unresolved.length} still unresolved` : "")
+        );
+      }
+    }
   } catch (err) {
     logger.warn("⚠️ some transports failed to connect:", errorMessage(err));
     // Friendly diagnostics for the two common E2EE/device-state failures so

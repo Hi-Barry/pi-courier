@@ -12,7 +12,8 @@
  * boundary).
  */
 
-import { existsSync } from "node:fs";
+import * as fs from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ChallengeAuth } from "../auth/challenge-auth.js";
@@ -32,8 +33,10 @@ import {
   effectiveWorkdir,
   projectAvatarPath,
   projectFallbackChain,
+  runtimeLayout,
 } from "../config.js";
 import { errorMessage } from "../errors.js";
+import { piAgentDir } from "../guard/spawn.js";
 import { t } from "../i18n/index.js";
 import { isCancelInput } from "../i18n/parse.js";
 import { logger } from "../logger.js";
@@ -54,6 +57,10 @@ export interface PmctlCall {
   senderMxid: string;
   /** Whether this room is the management room. */
   isManagementRoom: boolean;
+  /** Admin room in either mode: the management room in multi-project mode, the
+   *  admin's DM in single-project mode (where there is no management room).
+   *  Binding verbs accept it; the rest of /pmctl still wants isManagementRoom. */
+  adminRoom?: boolean;
   /** 工单 sec-pmctl-admin-gate:发送者是否 admin(auth.isAdminUser 的判定
    *  结果,由调用方按消息算好传入 —— 控制器不持有 auth 依赖)。必填:
    *  漏传是类型错误而不是静默放行,与 /login /mcp 同一授权面。 */
@@ -103,6 +110,21 @@ function splitFirst(s: string): [string, string] {
   return sp === -1 ? [s.trim(), ""] : [s.slice(0, sp).trim(), s.slice(sp + 1).trim()];
 }
 
+/** Whether two paths name the same directory on this host. Comparison follows
+ *  the platform's case sensitivity (paths are case-sensitive on Linux, not on
+ *  Windows), after resolving separators and trailing slashes. */
+function sameWorkdir(a: string, b: string): boolean {
+  const na = path.resolve(a).replace(/[/\\]+$/, "");
+  const nb = path.resolve(b).replace(/[/\\]+$/, "");
+  return process.platform === "win32" ? na.toLowerCase() === nb.toLowerCase() : na === nb;
+}
+
+/** Whether `child` is `root` itself or sits below it. */
+function inside(child: string, root: string): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(child));
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
 /** 票 #210:急启动后的会话状态里的当前模型 → `provider/id` 单引用。
  *  客户端未就绪(requireClient/getState 抛)或状态缺字段 → undefined,
  *  欢迎卡省模型行照发 —— 卡片不该被一行模型信息卡住。 */
@@ -144,31 +166,10 @@ export class PmctlController {
 
     const projectManager = this.opts.projectManager;
 
-    // In single-project mode /pmctl is not available.
-    if (projectManager.isMultiProject === false) {
-      await reply(t("pmctl.singleProjectMode"));
-      return true;
-    }
-    // Management commands are only available in the management room
-    // (the first paired DM). Project rooms are for conversation only.
-    if (!call.isManagementRoom) {
-      await reply(t("pmctl.managementRoomOnly"));
-      return true;
-    }
-    // 工单 sec-pmctl-admin-gate:第四道门 —— 与同房间 /login /mcp 对齐的
-    // admin 授权面。缺了它,space 模式下配对成功的非 admin trusted 用户被
-    // 邀入管理房后即可 /pmctl rm(停进程/删映射/退房)/mv/rename。排在管理
-    // 房门之后:管理房外的请求照旧回房间限制,不向非 admin 泄露授权状态。
-    if (!call.isAdmin) {
-      await reply(t("pmctl.adminOnly"));
-      return true;
-    }
-    const { roomOps } = this.opts;
-    if (!roomOps) {
-      await reply(t("pmctl.matrixOnly"));
-      return true;
-    }
-
+    // Which verb was asked for decides which gates apply, so parsing runs first:
+    // the binding commands work in single-project mode too, because guarding one
+    // channel does not ask the operator to switch the whole bridge into
+    // multi-project mode just to own one room's directory.
     const spaceIndex = trimmed.indexOf(" ");
     const args = spaceIndex === -1 ? "" : trimmed.slice(spaceIndex + 1).trim();
 
@@ -183,6 +184,35 @@ export class PmctlController {
     } else {
       [op, rest] = splitFirst(args);
       if (!op) op = "list";
+    }
+    const binding = op === "bind" || op === "unbind" || op === "guard";
+
+    // In single-project mode the rest of /pmctl is not available.
+    if (projectManager.isMultiProject === false && !binding) {
+      await reply(t("pmctl.singleProjectMode"));
+      return true;
+    }
+    // Management commands are only available in the management room
+    // (the first paired DM). Project rooms are for conversation only. For the
+    // binding verbs the admin room of either mode counts, since a guard is set
+    // from wherever the admin talks to the bridge — a DM in single-project mode
+    // (the same reading /update uses).
+    if (!call.isManagementRoom && !(binding && call.adminRoom)) {
+      await reply(t("pmctl.managementRoomOnly"));
+      return true;
+    }
+    // 工单 sec-pmctl-admin-gate：第四道门 —— 与同房间 /login /mcp 对齐的
+    // admin 授权面。缺了它,space 模式下配对成功的非 admin trusted 用户被
+    // 邀入管理房后即可 /pmctl rm（停进程/删映射/退房）/mv/rename。排在管理
+    // 房门之后：管理房外的请求照旧回房间限制,不向非 admin 泄露授权状态。
+    if (!call.isAdmin) {
+      await reply(t("pmctl.adminOnly"));
+      return true;
+    }
+    const { roomOps } = this.opts;
+    if (!roomOps) {
+      await reply(t("pmctl.matrixOnly"));
+      return true;
     }
 
     switch (op) {
@@ -212,6 +242,15 @@ export class PmctlController {
         return true;
       case "wt":
         await this.wt(rest, call, reply, roomOps);
+        return true;
+      case "bind":
+        await this.bind(rest, reply, roomOps);
+        return true;
+      case "unbind":
+        await this.unbind(rest, reply, roomOps);
+        return true;
+      case "guard":
+        await this.guard(rest, reply, roomOps);
         return true;
       default:
         await reply(t("pmctl.unknownOp", { op }));
@@ -413,7 +452,11 @@ export class PmctlController {
     }
     const lines = projects.map(([roomId, p]) => {
       const status = pm.isRunning(roomId) ? t("pmctl.statusRunning") : t("pmctl.statusStopped");
-      return `• ${projectLabelOf(p)} — ${status}\n  ${p.workdir} (${roomId})`;
+      // The guard marker belongs on the same line as the directory it covers:
+      // "own instance" and "confined to it" are different facts, and a list
+      // that hides the difference invites exactly that mistake.
+      const marker = p.guard ? ` ${t("pmctl.listGuarded")}` : "";
+      return `• ${projectLabelOf(p)} — ${status}${marker}\n  ${p.workdir} (${roomId})`;
     });
     return t("pmctl.list", { count: projects.length, lines: lines.join("\n") });
   }
@@ -475,6 +518,16 @@ export class PmctlController {
       await reply(had ? t("pmctl.rm.cancelled") : t("pmctl.rm.nothingPending"));
       return;
     }
+    // A guarded binding's directory outlives the record: /pmctl rm would drop
+    // the mapping, stop the instance and leave a guard nobody owns any more —
+    // files still on disk, guard still configured nowhere. /pmctl unbind says
+    // the same thing out loud and leaves the directory named in the reply.
+    const guarded = this.findProject(target.trim());
+    if (guarded?.[1].guard) {
+      this.pendingRm.delete(call.chatId);
+      await reply(t("pmctl.rm.guarded", { name: projectLabelOf(guarded[1]), workdir: guarded[1].workdir }));
+      return;
+    }
     const found = this.findProject(target);
     if (!found) {
       this.pendingRm.delete(call.chatId);
@@ -525,6 +578,244 @@ export class PmctlController {
     await reply(t("pmctl.rm.confirm", { name: projectLabelOf(entry) }));
   }
 
+  /**
+   * `/pmctl bind <chatId|#alias> <path>` — give a room the bridge did not create
+   * its own pi instance, rooted at <path> (docs/specs/path-guard.md). The
+   * address accepts what an operator can copy out of a client, including an
+   * alias; what gets stored is always the room id, because that is the key every
+   * incoming event carries.
+   */
+  private async bind(rest: string, reply: Reply, roomOps: RoomOps): Promise<void> {
+    const [target, workdirArg] = splitFirst(rest);
+    if (!target || !workdirArg) {
+      await reply(t("pmctl.bind.usage"));
+      return;
+    }
+    const roomId = await this.resolveTargetRoom(target, roomOps, reply);
+    if (!roomId) return;
+
+    const workdir = this.resolveProjectPath(workdirArg);
+    if (workdir === null) {
+      await reply(t("pmctl.pathEscape", { path: workdirArg }));
+      return;
+    }
+    const problem = this.guardPathProblem(workdir);
+    if (problem) {
+      await reply(problem);
+      return;
+    }
+    // One directory, one guarded room. Ordinary (unguarded) bindings may share
+    // a checkout — that is what /pmctl wt and sibling rooms are for — but a
+    // guard whose root is also somebody else's working directory confines
+    // nothing, so it is refused instead.
+    const bindings = this.opts.projectManager.listProjects();
+    const existing = bindings.find(([id]) => id === roomId)?.[1];
+    const clash = bindings.find(([id, p]) => id !== roomId && sameWorkdir(p.workdir, workdir))?.[1];
+    // A room that is already guarded keeps its guard: re-binding it elsewhere
+    // must not smuggle the guard root onto a directory that was never checked.
+    if (clash?.guard || existing?.guard) {
+      await reply(t("pmctl.bind.guarded", { name: clash ? projectLabelOf(clash) : "", workdir }));
+      return;
+    }
+
+    const label = path.basename(workdir.replace(/[/\\]+$/, "")) || roomId;
+    if (existing) {
+      await this.opts.projectManager.updateProjectWorkdir(roomId, workdir);
+    } else {
+      this.opts.projectManager.registerProject(roomId, workdir, label);
+    }
+    const nowGuarded = this.opts.projectManager.listProjects().find(([id]) => id === roomId)?.[1]?.guard;
+    // Say what the room actually got. In single-project mode an unguarded
+    // binding changes a working directory and nothing else — no process of its
+    // own — and promising one here is how an operator ends up believing a room
+    // is confined when it is only relocated.
+    const guardText = nowGuarded
+      ? t("pmctl.bind.guardOn")
+      : this.opts.projectManager.isMultiProject
+        ? t("pmctl.bind.guardOff")
+        : t("pmctl.bind.sharedInstance");
+    await reply(
+      t(existing ? "pmctl.bind.moved" : "pmctl.bind.done", {
+        roomId,
+        workdir,
+        guard: guardText
+      })
+    );
+  }
+
+  /** `/pmctl unbind <chatId|#alias>` — release a room's own instance. The
+   *  directory survives: unbinding is about the binding, never about files. */
+  private async unbind(rest: string, reply: Reply, roomOps: RoomOps): Promise<void> {
+    const [target] = splitFirst(rest);
+    if (!target) {
+      await reply(t("pmctl.unbind.usage"));
+      return;
+    }
+    const resolved = await this.resolveTargetRoom(target, roomOps, reply);
+    if (!resolved) return;
+    const found = this.findProject(resolved);
+    if (!found) {
+      await reply(t("pmctl.notFound", { target }));
+      return;
+    }
+    const [roomId, entry] = found;
+    // A guard is a promise about where a session may reach. Unbinding deletes the
+    // binding the promise is written on, so it must be a second, deliberate
+    // step: one mistyped room address should not be able to take the fence away
+    // from a session that is running right now.
+    if (entry.guard) {
+      await reply(t("pmctl.unbind.guarded", { name: projectLabelOf(entry), room: roomId }));
+      return;
+    }
+    await this.opts.projectManager.removeProject(roomId);
+    await reply(t("pmctl.unbind.done", { name: projectLabelOf(entry), workdir: entry.workdir }));
+  }
+
+  /** `/pmctl guard <chatId|#alias> <on|off>` — the guard switch on a binding.
+   *  Off is always allowed; on requires the directory rules, because a guard
+   *  rooted at a directory that contains the bridge, the home folder or a
+   *  credential store is a guard with the door wired open. */
+  private async guard(rest: string, reply: Reply, roomOps: RoomOps): Promise<void> {
+    const [target, state] = splitFirst(rest);
+    if (!target || (state !== "on" && state !== "off")) {
+      await reply(t("pmctl.guard.usage"));
+      return;
+    }
+    // The guard is declared POSIX-only. Its rules are POSIX path rules — the
+    // read-only set is /usr, /etc, /bin; the walk follows POSIX symlinks; the
+    // child is given a POSIX-looking $HOME — and on Windows those do not
+    // describe the filesystem pi runs on, so arming it there would report
+    // protection that is not there. Off always works, including to clean up a
+    // binding made on another machine.
+    if (state === "on" && (this.opts.platform ?? process.platform) === "win32") {
+      await reply(t("pmctl.guard.win32"));
+      return;
+    }
+    // Same address space as bind: Element copies a `#alias:server`, and a room
+    // can only be guarded by naming it the way the client names it.
+    const resolved = await this.resolveTargetRoom(target, roomOps, reply);
+    if (!resolved) return;
+    const found = this.findProject(resolved);
+    if (!found) {
+      await reply(t("pmctl.notFound", { target }));
+      return;
+    }
+    const [roomId, entry] = found;
+    if (state === "on") {
+      const problem = this.guardPathProblem(entry.workdir);
+      if (problem) {
+        await reply(problem);
+        return;
+      }
+      const clash = this.opts.projectManager
+        .listProjects()
+        .find(([id, p]) => id !== roomId && p.guard && sameWorkdir(p.workdir, entry.workdir));
+      if (clash) {
+        await reply(t("pmctl.bind.guarded", { name: projectLabelOf(clash[1]), workdir: entry.workdir }));
+        return;
+      }
+      const nested = this.nestedGuardProblem(roomId, entry.workdir);
+      if (nested) {
+        await reply(nested);
+        return;
+      }
+    }
+    await this.opts.projectManager.setProjectGuard(roomId, state === "on");
+    // Arming a guard also gives it instructions of its own. pi reads context files
+    // from the working directory *and its parents* without requiring project
+    // trust, so a guard at /srv/guard/room inherits /srv/AGENTS.md, /AGENTS.md —
+    // whoever's machine that is. Writing a starting file is what makes the
+    // instructions in a shared channel's session ones you chose. Never
+    // overwriting: an existing AGENTS.md is someone's decision.
+    const instructions = state === "on" ? armGuardInstructions(entry.workdir) : "kept";
+    await reply(
+      t(state === "on" ? "pmctl.guard.on" : "pmctl.guard.off", {
+        name: projectLabelOf(entry),
+        workdir: entry.workdir,
+        instructions
+      })
+    );
+  }
+
+  /** Room id for a `#alias:server` / `!id:server` / project-label argument, or
+   *  null after replying. An alias that cannot be resolved is reported, never
+   *  stored: a binding keyed by an alias matches no incoming event, which is the
+   *  same silent-injury bug /enable has today with aliases. */
+  private async resolveTargetRoom(target: string, roomOps: RoomOps, reply: Reply): Promise<string | null> {
+    const found = this.findProject(target);
+    if (found) return found[0];
+    if (target.startsWith("!") || target.startsWith("#")) {
+      const resolved = roomOps.resolveRoomId ? await roomOps.resolveRoomId(target) : target.startsWith("!") ? target : null;
+      if (!resolved) {
+        await reply(t("pmctl.bind.unknownRoom", { target }));
+        return null;
+      }
+      return resolved;
+    }
+    await reply(t("pmctl.bind.unknownRoom", { target }));
+    return null;
+  }
+
+  /** Rules a directory must satisfy to be a guard root. Deliberately stricter
+   *  than resolveProjectPath: a guard whose root is an ancestor of the bridge is
+   *  the bridge guarded inside itself, and one over ~/.ssh or ~/.pi would protect
+   *  nothing worth naming. */
+  private guardPathProblem(workdir: string): string | null {
+    const home = os.homedir();
+    const bridgeRoot = path.resolve(this.opts.store.get().workdir ?? process.cwd());
+    // Danger first, existence last: a root that would put the bridge inside itself or the
+    // credential folders is refused whether or not it happens to exist, so the
+    // answer never depends on what is on disk at the moment of typing.
+    if (!path.isAbsolute(workdir)) return t("pmctl.bind.notAbsolute", { path: workdir });
+    if (workdir === path.parse(workdir).root) return t("pmctl.bind.tooBroad", { path: workdir });
+    if (path.resolve(workdir) === path.resolve(home)) return t("pmctl.bind.tooBroad", { path: workdir });
+    for (const [sensitive, key] of [
+      [path.join(home, ".ssh"), "ssh"],
+      [path.join(home, ".pi"), "pi"]
+    ] as const) {
+      if (inside(workdir, sensitive) || inside(sensitive, workdir)) {
+        return t("pmctl.bind.credentials", { path: workdir, what: key });
+      }
+    }
+    // A root that *contains* the bridge's own directory lets the guarded session
+    // edit the bridge, its config and its access token. The opposite direction —
+    // a guard inside the bridge's tree — is fine and is where guards usually live.
+    if (inside(bridgeRoot, workdir)) return t("pmctl.bind.containsBridge", { path: workdir, bridge: bridgeRoot });
+    // The bridge's own config, state and credential directories, and pi's agent
+    // directory: a guard rooted there is enforced from inside the area it
+    // confines, and the session can rewrite the rules it is judged by.
+    const layout = runtimeLayout();
+    for (const own of [layout.configDir, layout.stateDir, layout.dataDir, piAgentDir()]) {
+      if (inside(workdir, own) || inside(own, workdir)) {
+        return t("pmctl.bind.bridgeState", { path: workdir });
+      }
+    }
+    if (!existsSync(workdir)) return t("pmctl.bind.missing", { path: workdir });
+    // A root that is a link is a directory two callers disagree about: the guard
+    // decides with the path it was handed, the kernel walks somewhere else, and
+    // two rooms can share one real directory behind two different spellings.
+    const real = realpathSync(workdir);
+    if (real !== path.resolve(workdir)) {
+      return t("pmctl.bind.symlink", { path: workdir, real });
+    }
+    if (!fs.statSync(real).isDirectory()) return t("pmctl.bind.notDirectory", { path: workdir });
+    return null;
+  }
+
+  /** One guarded directory, one room — including the nesting the exact-equality
+   *  check cannot see. `/srv/guard` guarded and `/srv/guard/room` guarded is one
+   *  area with two fences: the outer session writes the inner one's root, its
+   *  AGENTS.md, anything. */
+  private nestedGuardProblem(roomId: string, workdir: string): string | null {
+    for (const [id, entry] of this.opts.projectManager.listProjects()) {
+      if (id === roomId || !entry.guard) continue;
+      if (inside(workdir, entry.workdir) || inside(entry.workdir, workdir)) {
+        return t("pmctl.bind.nested", { workdir, name: projectLabelOf(entry) });
+      }
+    }
+    return null;
+  }
+
   private async mv(rest: string, reply: Reply): Promise<void> {
     const [target, newWorkdir] = splitFirst(rest);
     if (!target || !newWorkdir) {
@@ -542,6 +833,28 @@ export class PmctlController {
       return;
     }
     const [roomId, entry] = found;
+    // A guarded binding carries a promise about its directory, so moving it is
+    // the place the rules have to be re-checked: `bind` refusing /srv and `mv`
+    // accepting it a minute later is a rule with a door in it.
+    if (entry.guard) {
+      const problem = this.guardPathProblem(resolvedWorkdir);
+      if (problem) {
+        await reply(problem);
+        return;
+      }
+      const clash = this.opts.projectManager
+        .listProjects()
+        .find(([id, p]) => id !== roomId && p.guard && sameWorkdir(p.workdir, resolvedWorkdir));
+      if (clash) {
+        await reply(t("pmctl.bind.guarded", { name: projectLabelOf(clash[1]), workdir: resolvedWorkdir }));
+        return;
+      }
+      const nested = this.nestedGuardProblem(roomId, resolvedWorkdir);
+      if (nested) {
+        await reply(nested);
+        return;
+      }
+    }
     // win32-only: hostability + duplicate check against OTHER projects (the
     // project's own current workdir is not a clash) — issue #190.
     const pathError = this.win32WorkdirError(resolvedWorkdir, roomId);
@@ -834,5 +1147,37 @@ export class PmctlController {
     } catch (err) {
       await reply(`${renamed}${avatarNote}${t("pmctl.rename.roomFailed", { message: errorMessage(err) })}`);
     }
+  }
+}
+
+/**
+ * Drop a starting `AGENTS.md` into a directory being armed as a guard.
+ *
+ * Returns the word the reply reports: "written", "kept" (a file already stands
+ * there, or this is a disarm), or "unwritable" when the directory refuses it —
+ * worth saying out loud, because a guard whose instructions come from a parent
+ * directory is sharing behaviour with whatever owns that parent.
+ */
+function armGuardInstructions(workdir: string): "written" | "kept" | "unwritable" {
+  const target = path.join(workdir, "AGENTS.md");
+  if (fs.existsSync(target)) return "kept";
+  try {
+    fs.writeFileSync(
+      target,
+      [
+        "# Instructions for this workspace",
+        "",
+        "This directory is a guarded workspace: an assistant works in it on behalf of",
+        "people in a chat room, from a process that is confined to it.",
+        "",
+        "Write the instructions for that room here. Anything in a parent directory",
+        "would apply to every project on this machine, and this file applies here only.",
+        ""
+      ].join("\n"),
+      "utf8"
+    );
+    return "written";
+  } catch {
+    return "unwritable";
   }
 }

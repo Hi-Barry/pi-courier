@@ -36,7 +36,8 @@ const zh = {
   "recap.card.context": "📜 上下文占用:{context}",
   "recap.cc.prefix": "📋 {project} 交接卡(项目干活日志)",
   // ── 桥管理命令回复(admin-commands.ts,此前为硬编码英文的 i18n 缺口)──
-  "cmd.enable.usage": "用法: /enable <chatId> <all|mentions|trusted-only>",
+"auth.enable.allAdminOnly": "❌ all 模式仅管理员可用(受信用户可设 trusted-only、mentions 或 mentions-trusted)",
+  "cmd.enable.usage": "用法: /enable <chatId> <all|mentions|mentions-trusted|trusted-only>",
   "cmd.enable.ok": "✅ 频道 {chatId} 已启用(mode: {mode})",
   "cmd.enable.notify": "频道 {chatId} 已启用({mode})",
   "cmd.disable.usage": "用法: /disable <chatId>",
@@ -45,9 +46,29 @@ const zh = {
   "cmd.channels.empty": "暂未配置任何频道",
   "cmd.trusted.list": "信任用户({count}):\n{users}",
   "cmd.trusted.none": "无",
-  "cmd.toggletools.ok": "🔧 工具调用已在远程消息中{state}",
+  "cmd.toggletools.ok": "🔧 全局工具调用已{state}",
   "cmd.toggletools.hidden": "隐藏",
   "cmd.toggletools.shown": "显示",
+"cmd.togglefooter.ok": "📝 回复末尾状态脚注已{state}",
+  "cmd.togglefooter.hidden": "隐藏",
+  "cmd.togglefooter.shown": "显示",
+  "cmd.togglemention.ok": "📣 终答开头点名提问者:{state}",
+  "cmd.togglemention.on": "已开启",
+  "cmd.togglemention.off": "已关闭",
+  "cmd.toggletags.ok": "🏷 点名终答中提到的人:{state}",
+  "cmd.toggletags.on": "已开启",
+  "cmd.toggletags.off": "已关闭",
+  "cmd.togglereads.ok": "👁 已读回执:{state}",
+  "cmd.togglereads.on": "已开启(对方能看到自己那条已被读)",
+  "cmd.togglereads.off": "已关闭(桥不再标记任何已读)",
+  "cmd.toggletools.usage": "用法: /toggletools [on|off|status](不带参数为切换)",
+  "cmd.toggletools.status": "🔧 全局工具流: {state}({reason});分组: {grouping}",
+  "cmd.toggletools.reason.default": "默认显示",
+  "cmd.toggletools.reason.globalHide": "全局隐藏开关",
+  "cmd.toggletools.grouping.card": "时间线卡",
+  "cmd.toggletools.grouping.stream": "逐条消息",
+  "cmd.toggletools.grouping.configOff": "配置关闭",
+  "cmd.toggletools.grouping.noSeam": "编辑缝缺失",
   "cmd.revoke.usage": "用法: /revoke <userId> 或 /revoke <transport:userId>",
   "cmd.revoke.ok": "🔓 已撤销 {userId} 的信任",
   "cmd.revoke.notify": "已撤销:{userId}",
@@ -296,6 +317,7 @@ const zh = {
     "• `/reload` — 重启 pi 进程(装插件/改配置后使用);`/reload all` — 重启本实例全部进程(空闲才重启,忙碌跳过)",
   "cmd.help.group.bridge":
     "**桥增强命令**(pi TUI 没有,本项目实现):\n" +
+    "(Element Web 会在输入框拦截 `/help` —— 收不到时请改打 `/commands`。)\n" +
     "\n" +
     "【会话导航与回顾】\n" +
     "• `/sessions` — 列出最近会话(按修改时间)\n" +
@@ -380,6 +402,8 @@ const zh = {
   // ── router(管道回执,message-router.ts)──────────────────────────────
   "common.unknownError": "未知错误",
   "router.turn.failed": "❌ 本轮失败: {message}",
+  "router.turn.empty": "⚠️ 本回合没有回答 —— 上下文耗尽或模型未返回内容。请再发一次。",
+  "router.turn.empty.compacted": "⚠️ 本回合没有回答 —— 上下文耗尽并已压缩。请再发一次，或先 /compact。",
   "router.attach.inject": "用户发来附件(请用 read 工具查看):",
   "router.attach.inject.sourced": "用户 {user} 在房间 {room} 发来附件(请用 read 工具查看):",
   "router.quote.prefix": "「引用自 @{user} 的历史消息:{excerpt}」",
@@ -396,7 +420,7 @@ const zh = {
   "resilience.rpcLabelDefault": "默认进程",  "guest.denied": "🚫 此命令需要信任用户权限:{command}",
   "router.attach.saved": "📎 附件已保存: {path}({bytes})\n下一条消息发送时会自动附上它。",
   "router.payload.unsupported": "🤷 暂不支持的消息类型({msgtype}),已忽略。文字、图片和文件都可以直接发给我。",
-  "router.enable.usage": "用法: /enable <all|mentions|trusted-only>(本房间)",
+  "router.enable.usage": "用法: /enable <all|mentions|mentions-trusted|trusted-only>(本房间)",
   "router.unknownRoom.notice": "🤝 本 bot 被拉进未绑定项目的群聊 {room},按安全默认保持静默不接活。确认要协作后,把它绑定为项目房即自动上岗(协作认领流开发中,spec #299)。",
   "pmctl.new.metaFailed": "\n⚠️ 项目房元数据写入失败(不影响项目创建): {message}",
   "collab.claim.card":
@@ -416,8 +440,21 @@ const zh = {
   "collab.mailbox.digest":
     "📬 你上一轮之后房间里的增量消息({count} 条{droppedSuffix}):\n{lines}\n\n—— 以下为本次消息 ——\n{text}",
   "collab.mailbox.droppedSuffix": ",另有更早的 {count} 条因超限未保留",
-  "collab.tools.usage": "用法: /toggletools <auto|on|off>(仅项目房内;auto=按房间类型,on/off=强制覆盖)",
-  "collab.tools.ok": "✅ 本房间工具流显示: {mode}",
+  "collab.tools.usage": "用法: /toggletools <auto|on|off|status>(仅项目房内;auto=按房间类型,on/off=强制覆盖)",
+  "collab.tools.ok": "✅ 本房间工具流已设为 {mode}(当前:{visibility},原因:{reason})",
+  "collab.tools.status": "🔧 本房间工具流:{visibility}({reason});分组:{grouping}",
+  "collab.tools.visibility.shown": "显示",
+  "collab.tools.visibility.hidden": "隐藏",
+  "collab.tools.grouping.card": "时间线卡",
+  "collab.tools.grouping.stream": "逐条消息",
+  "collab.tools.grouping.configOff": "配置关闭",
+  "collab.tools.grouping.noSeam": "编辑缝缺失",
+  "collab.tools.reason.owner": "owner 单 bot 房",
+  "collab.tools.reason.guest": "guest 协作房",
+  "collab.tools.reason.peerBot": "登记簿有对端 bot",
+  "collab.tools.reason.roomOn": "本房间强制显示",
+  "collab.tools.reason.roomOff": "本房间强制隐藏",
+  "collab.tools.reason.globalHide": "全局隐藏开关",
   "collab.mailbox.restartGap": "⚠️ 本进程自 {at} 重启,期间的房间消息可能未完整进入增量信箱。",
   "pmctl.share.usage": "用法: /pmctl share <项目> <bot MXID>(把对端 bot 拉进该项目房;对端接受后走它的认领流上岗)",
   "pmctl.share.ok": "✅ 已邀请 {mxid} 进入项目房 {room}。它接受邀请后,会在它的管理房收到认领确认卡。",
@@ -425,7 +462,7 @@ const zh = {
   "pmctl.wt.usage": "用法: /pmctl wt <项目> <分支>(从该项目仓库现开 worktree 到项目根/<名>-<分支>,并开新项目房)",
   "pmctl.wt.exists": "❌ 目录已存在: {dir}(换分支名或先清理)",
   "pmctl.wt.fail": "❌ worktree 创建失败: {message}",
-  "router.enable.allAdminOnly": "❌ all 模式仅管理员可用(可采用 trusted-only 或 mentions)",
+  "router.enable.allAdminOnly": "❌ all 模式仅管理员可用(可采用 trusted-only、mentions 或 mentions-trusted)",
   "router.enable.ok": "✅ 本房间已启用 (mode: {mode})",
   "router.multiproject.forbidden": "❌ 无权限(仅信任用户可切换多工程模式)",
   "router.multiproject.currentOn": "多工程模式(开启)",
@@ -434,6 +471,9 @@ const zh = {
   "router.multiproject.switched": "✅ 已{state}多工程模式。\n重启生效:运行 `pi-courier restart`({detail})",
   "router.multiproject.detailOn": "重启后将启用管理房间/项目房间 /pmctl",
   "router.multiproject.detailOff": "重启后所有房间直接连默认 pi",
+  "router.channels.inertKey": "• ⚠️ 别名键 —— 永不匹配,请用房间 ID",
+  "router.channels.guarded": "• 🔒 路径护栏已开启(超出 {workdir} 的工具调用会被拒绝)",
+  "router.channels.bound": "• 📁 已绑定 {workdir}",
   "router.multiproject.usage": "当前: {current}\n\n用法:\n/multiproject on  — 开启多工程(重启生效)\n/multiproject off — 关闭多工程,回到单工程(重启生效)",
   "router.login.forbidden": "❌ 无权限(仅管理员可管理 provider 登录)",
   "router.login.roomRestricted": "❌ 登录管理仅可在管理房间使用(单工程模式下与 bot 的私聊即可)",
@@ -490,17 +530,23 @@ const zh = {
     "• `/auth` — 查看已保存的 provider 凭据\n" +
     "\n" +
     "【权限与房间】(信任用户)\n" +
-    "• `/enable <房间> <all|mentions|trusted-only>` — 在指定房间启用 bot(群聊里可直接发 `/enable <模式>`;all 模式需管理员)\n" +
+    "• `/enable <房间> <all|mentions|mentions-trusted|trusted-only>` — 在指定房间启用 bot(群聊里可直接发 `/enable <模式>`;all 模式需管理员;mentions-trusted 只接受信成员的 @ 点名)\n" +
     "• `/disable <房间>` — 停用指定房间\n" +
     "• `/channels` — 列出已启用的房间及模式\n" +
     "• `/trusted` — 列出信任用户名单\n" +
     "• `/revoke <用户>` — 撤销某用户的信任身份\n" +
     "• `/toggletools` — 切换工具调用的显示/隐藏(隐藏后群里不刷 tool call)\n" +
+    "• `/togglefooter` — 切换回复末尾状态脚注的显示/隐藏(终答下方 `📂 路径 · 📜 上下文 · 🤖 模型` 那一行)\n" +
+    "• `/togglemention` — 切换终答开头是否点名提问者(`@user:server` + 真实点名标记,对方一定能收到通知)\n" +
+    "• `/toggletags` — 切换是否点名终答里手写提到的人(`@claude`、`@ada:example.org`):能对上的本房成员一并附在开头并通知\n" +
+    "• `/togglereads` — 切换已读回执(那条「已读」标记 —— 缺省开)\n" +
     "\n" +
     "【多工程与项目】(管理房间)\n" +
     "• `/multiproject on|off` — 多工程模式开关(重启生效)\n" +
     "• `/pmctl new <名称> <路径>` — 创建项目\n" +
     "• `/pmctl list` — 项目列表\n" +
+    "• `/pmctl bind <#别名|房间ID> <路径>` — 为该房开自己的 pi 进程,工作目录 = <路径>\n" +
+    "• `/pmctl guard <#别名|房间ID|名> <on|off>` — 将该房的工具调用限制在其绑定目录内,或解除(管理房)\n" +
     "• `/pmctl show|rm|mv|rename` — 项目详情/删除/迁移/重命名(rm 需二次确认,确认后停止进程并退出房间)\n" +
     "\n" +
     "**认证**: 首次私聊 bot → bot 终端与管理房间会显示 6 位验证码 → 在收到提示的那个聊天里输入验证码即成为信任用户(第一个信任用户 = 管理员)。群聊由信任用户在群里发 `/enable <模式>` 启用。",
@@ -553,6 +599,8 @@ const zh = {
     "📁 **项目管理**(仅本房间可用)\n" +
     "• `/pmctl new <名称> [路径]` — 创建项目(自动建私有房间并拉你进入)\n" +
     "• `/pmctl list` — 项目列表\n" +
+    "• `/pmctl bind <#别名|房间ID> <路径>` — 为该房开自己的 pi 进程,工作目录 = <路径>\n" +
+    "• `/pmctl guard <#别名|房间ID|名> <on|off>` — 将该房的工具调用限制在其绑定目录内,或解除(管理房)\n" +
     "• `/pmctl show|rm|mv|rename` — 项目详情/删除/迁移/重命名\n\n" +
     "⚡ **常用命令**\n" +
     "• `/stop` — 停止当前任务\n" +
@@ -615,7 +663,9 @@ const zh = {
   "pmctl.statusLazy": "⏸️ 未启动(lazy)",
   "pmctl.list": "**项目列表** ({count}):\n{lines}",
   "pmctl.show.usage": "用法: /pmctl show <项目名|房间ID>",
-  "pmctl.notFound": "❌ 未找到项目: {target}(用 /pmctl list 查看)",
+  "pmctl.listGuarded": "🔒 已开护栏",
+  "pmctl.rm.guarded": "❌ {name} 已开启护栏: {workdir} —— /pmctl rm 只会删掉记录,把那个目录留成没人护栏的孤儿。\n先 /pmctl guard {name} off,再用 /pmctl unbind 释放该房(回执会写明目录位置)。",
+"pmctl.notFound": "❌ 未找到项目: {target}(用 /pmctl list 查看)",
   "pmctl.show.ok": "📁 项目: {name}\n• 房间: {room}\n• 工作目录: {workdir}\n• 状态: {status}\n• 会话: {session}\n• 预设: {presets}",
   "pmctl.show.noPresets": "未配置(跟随全局默认)",
   "pmctl.rm.usage": "用法: /pmctl rm <项目名|房间ID>",
@@ -628,6 +678,31 @@ const zh = {
   "pmctl.leaveReason": "项目已删除",
   "pmctl.rm.confirm": "⚠️ 确认删除项目「{name}」?\n\n再次发送 `/pmctl rm {name}` 确认删除。\n确认后我会停止进程并主动退出该房间。\n(发送 `/pmctl rm cancel` 取消)",
   "pmctl.mv.usage": "用法: /pmctl mv <项目名|房间ID> <新路径>(相对路径基于工程根)",
+  "pmctl.bind.usage": "用法: /pmctl bind <#别名|房间ID> <路径> —— 为该房开一个自己的 pi 进程,工作目录 = <路径>。相对路径基于工程根。",
+  "pmctl.bind.done": "✅ 已绑定 {roomId}\n• 工作目录: {workdir}\n• 路径护栏: {guard}",
+  "pmctl.bind.moved": "✅ 已把 {roomId} 改绑到 {workdir}\n• 正在跑的进程已停;下一条消息在新目录开始\n• 路径护栏: {guard}",
+  "pmctl.bind.guardOn": "已开 —— 伸出该目录的工具调用会被拒绝",
+  "pmctl.bind.guardOff": "未开(只限定了目录 —— 独立 cwd 本身不是隔离)",
+  "pmctl.bind.guarded": "❌ {workdir} 已被护栏占用{name} —— 一个目录只能为一个房间开护栏。请改指到子目录,或先 /pmctl guard 关掉那边。",
+  "pmctl.bind.unknownRoom": "❌ 找不到房间 {target} —— 请给房间 ID(!…)、服务器能解析的别名(#…),或已绑定的项目名。",
+  "pmctl.bind.symlink": "❌ 拒绝守护 {path}:它是指向 {real} 符号链接。守护根目录必须本身是目录,一条路径对应一块受限区域——请绑定真实路径。",
+  "pmctl.bind.bridgeState": "❌ 拒绝守护 {path}:它覆盖桥接器自身的配置、状态或凭据目录,守护就等于在被守护的东西里面执法。",
+  "pmctl.bind.nested": "❌ {workdir} 与 {name} 的守护目录相互嵌套——嵌套守护会让一个会话写进另一个的根目录。请选其外的目录。",
+  "pmctl.bind.sharedInstance": "未开(只限定了目录 —— 单项目模式下该房间仍与其他房间共用同一个 pi 进程;/pmctl guard on 才会独立进程)",
+  "pmctl.unbind.guarded": "❌ {name} 已开启守护,解绑会让正在运行的会话失去限制。请先执行 /pmctl guard {room} off——两种方式都不会动目录和文件。",
+  "pmctl.guard.rootGone": "❌ {path} 已不能作为守护目录({why})。宁可不启动会话,而不是无守护启动它:/pmctl mv 换一个可用目录,或有意识地 /pmctl guard 关闭。",
+  "pmctl.bind.notAbsolute": "❌ 护栏根目录必须是绝对路径: {path}",
+  "pmctl.bind.missing": "❌ 该目录还不存在: {path}\n请先自己建好 —— 护栏应当指向你有意的目录,而不是打错字打出来的。",
+  "pmctl.bind.notDirectory": "❌ 这不是一个目录: {path}\n护栏只能指向目录,不能指向文件。",
+  "pmctl.bind.tooBroad": "❌ 拒绝把 {path} 设为 guard:范围大到包含一切,等于没有隔离。",
+  "pmctl.bind.credentials": "❌ 拒绝把 {path} 设为 guard:它包含了你的 {what} 目录,拦不住任何值得提的东西。",
+  "pmctl.bind.containsBridge": "❌ 拒绝把 {path} 设为 guard:它包含了桥自身({bridge}),那样被隔离的会话就能改桥、改配置、拿密钥。",
+  "pmctl.unbind.usage": "用法: /pmctl unbind <#别名|房间ID|项目名>(目录与其中文件不动)",
+  "pmctl.unbind.done": "✅ 已释放 {name} —— 自己的进程已停,该房回到默认进程\n• 目录保持原样: {workdir}",
+  "pmctl.guard.win32": "❌ Windows 上没有可用的路径护栏。它的规则是 POSIX 路径规则(/usr、/etc、符号链接、$HOME),在这套文件系统上并不成立,此处开启只会报出并不存在的保护。需要在 Windows 上守护房间,请改用 Linux(含 WSL)运行桥接器。",
+  "pmctl.guard.usage": "用法: /pmctl guard <#别名|房间ID|项目名> <on|off>",
+  "pmctl.guard.on": "🔒 {name} 已开启护栏: {workdir}\n• 从下一条消息起,伸出该目录的工具调用会被拒绝(AGENTS.md:{instructions});拒绝来自路径护栏,不是因为工作目录在那里",
+  "pmctl.guard.off": "🔓 {name} 已关闭护栏(仍在 {workdir} 保留自己的进程)",
   "pmctl.pathEscape": "❌ 路径逃出工程根:{path}\n请用工程根内的名字;确实要指到别处,请给绝对路径或以 ~/ 开头的路径",
   "pmctl.mv.done": "🚚 项目「{name}」已迁移\n• 新工作目录: {workdir}\n• 会话将重新开始(旧会话保留在旧目录 {sessionDir})",
   "pmctl.rename.usage": "用法: /pmctl rename <项目名|房间ID> <新名称>",
@@ -733,6 +808,7 @@ const zh = {
                        pi-courier logs <项目> [项目...] [--level debug|info|warn|error]
   pi-courier disable   卸载服务(停止 + 取消自启 + 删除 unit 文件)
   pi-courier update    更新本项目(git pull + 安装依赖 + 重新构建)
+  pi-courier verify    从外部视角看这个账号的加密状态(--json 机器可读)
   pi-courier doctor    本地体检与健康报告(--fix 修安全项 / --json 机器可读 /
                        --offline 跳过网络检查)
   pi-courier -v        显示版本号(--version / version 亦可)
@@ -740,6 +816,59 @@ const zh = {
 说明:pi 由系统独立安装与升级(npm i -g @earendil-works/pi-coding-agent),
 本项目只更新自身。`,
   "cli.unknownCommand": "\n❌ 未知命令: {cmd}",
+  "verify.status.user": "账号:{userId}",
+  "verify.status.noIdentity": "尚未发布 cross-signing 身份 —— 没有任何东西能把本账号的设备标成已验证。",
+  "verify.status.identityLine": "  身份      {usage}  {keyId}  有效期至 {validUntil}",
+  "verify.status.deviceSigned": "  设备      {deviceId}  签名者:{signers}",
+  "verify.status.deviceUnsigned": "  设备      {deviceId}  未签名 —— 签名者:{signers}",
+  "verify.status.noSigners": "无",
+  "verify.status.bundlePresent": "本地密钥包:{path}(权限 {mode})",
+  "verify.status.bundleWorldReadable": "本地密钥包:{path}(权限 {mode})—— 别人也能读,请收紧",
+  "verify.status.bundleMissing": "本地密钥包:{path} 不存在",
+  "verify.status.noConfig": "❌ 还没有配置 —— 先跑 `pi-courier setup`。",
+  "verify.status.failed": "❌ 读取账号密钥失败:{message}",
+  "verify.canonical.noFloats": "canonical JSON 里没有浮点数",
+  "verify.canonical.unsupported": "类型为 {type} 的值进不了要签名的 JSON",
+  "verify.sign.noDevices": "❌ 这个账号名下没有任何可签的设备 —— 什么都没做。桥自己的设备要在它登录之后才出现。\n",
+  "verify.devices.queryFailed": "读不到这个账号的设备(HTTP {status}):{error}",
+  "verify.httpError": "HTTP {status}",
+  "verify.bootstrap.keyIdCollision": "拒绝上传:cross-signing 密钥 {keyId} 与已有设备 id 撞名",
+  "verify.bootstrap.usage": "\n`pi-courier verify --bootstrap` 给账号一个 cross-signing 身份,并用它签桥自己那台设备 —— 别的客户端认的就是这道签名。密钥在这里生成,写进 {path}(0600),服务端只见公钥。\n",
+  "verify.bootstrap.plan": "步骤\n  1. 本地生成 master / self-signing / user-signing 三把密钥\n  2. 私钥先落盘 {path}(0600)—— 在任何东西离开这台机器之前\n  3. 上传(POST /keys/device_signing/upload,服务端只认 PUT 就换 PUT)\n  4. 用 self-signing key 签 {count} 台设备\n  5. 推签名(POST /keys/signatures/upload)\n",
+  "verify.bootstrap.dryRun": "\n--dry-run:什么都没上传。要上传的是:\n{payload}\n",
+  "verify.bootstrap.uiaaNeeded": "\n这步上传服务端要 user-interactive auth(可用:{types})。用 --password-file <0600 的路径>,或者在能输密码的终端里跑。\n",
+  "verify.bootstrap.passwordPrompt": "{userId} 的密码(输入不回显): ",
+  "verify.bootstrap.uploadFailedKept": "密钥包留在 {path}:什么都没上传,账号保持原样。修好原因后重跑 `verify --bootstrap --force`,或者删掉那个文件从头再来。\n",
+  "verify.bootstrap.identityUploaded": "  身份已上传({method})\n",
+  "verify.bootstrap.deviceSigned": "  设备 {deviceId} 已签名\n",
+  "verify.bootstrap.signatureRejected": "  ❌ {deviceId}:{error}\n",
+  "verify.bootstrap.saved": "  密钥已存到 {path}(0600)\n",
+  "verify.bootstrap.bundleWriteFailed": "❌ 密钥包写不进 {path}:{error}\n什么都没上传 —— 私钥存不下的身份,既用不了也重置不了。\n",
+  "verify.bootstrap.bundleBackup": "  旧密钥包已留底到 {path}\n",
+  "verify.bootstrap.bundleBackupFailed": "❌ --force 会替换 {path},而复制到 {backup} 失败:{error}\n什么都没上传,什么都没改。\n",
+  "verify.bootstrap.forcePrompt": "⚠️  --force 会重置 cross-signing 身份:这个账号现有的身份将被替换,所有已验证过它的设备都要重新验证,现有密钥包会被覆盖(留底一份到 {backup})。\n输入 yes 继续: ",
+  "verify.bootstrap.forceNeedsTerminal": "❌ --force 需要一个 yes,而这里没有终端可以问。请回到终端里跑,实在没有别的办法再加 --yes。\n",
+  "verify.bootstrap.forceNotConfirmed": "已取消 —— 现有身份与密钥包都没有动。\n",
+
+  "verify.bootstrap.backUp": "\n请把这份文件备份。丢了它就再也签不出新东西,下次 bootstrap 时别的客户端会看到身份被重置。\n",
+  "verify.bootstrap.bundleExists": "❌ {path} 已经有一份密钥包;再上传一次会让它描述的那个身份变成孤儿。\n",
+  "verify.bootstrap.identityExists": "❌ 这个账号已经有 cross-signing 身份({keyId})。bootstrap 只负责创建;重置身份请在你平时做验证的客户端里谨慎操作。\n",
+  "verify.bootstrap.selfCheckFailed": "❌ 自检没过:{part} 的签名对自己的公钥验不过。什么都没上传。\n",
+  "verify.bootstrap.cancelled": "已取消 —— 没有上传任何东西。\n",
+  "verify.bootstrap.done": "\n好了 —— Element 通常要等一会儿(有时要重开)才会把设备显示成已验证。\n",
+  "verify.bootstrap.noDevices": "❌ 这个账号没有公布任何设备,没有可签的东西 —— 先把桥登录一次(启动时它才生成设备密钥)。\n",
+  "verify.bootstrap.noSuchDevice": "❌ 这个账号上没有设备 {deviceId}。已知:{known}。\n",
+  "verify.bootstrap.passwordFilePermissive": "⚠️  {path} 同组或其他用户可读(mode {mode})—— 请 chmod 600,否则这个密码等同于公开\n",
+  "verify.bootstrap.passwordFileUnreadable": "❌ 读不到 {path} —— 给一个你读得了的文件(并保持 0600)。",
+  "verify.usage.badFlag": "❌ `pi-courier verify` 不认 {flag}。可用:--json、--bootstrap、--dry-run、--force、--sign [设备…]、--device <id>、--password-file <路径>。",
+  "verify.usage.flagTakesNoValue": "❌ {flag} 不带值 —— 请把 `=` 和它后面的内容一起去掉。",
+  "verify.usage.missingValue": "❌ {flag} 需要一个值,例如 `{flag} <值>`。",
+  "verify.usage.unexpectedArgument": "❌ 多余参数 {argument} —— `pi-courier verify` 不收裸参数(设备 id 要跟在 --sign 后面)。",
+  "verify.sign.usage": "\n用 {path} 里的 self-signing key 给设备签名。\n",
+  "verify.sign.alreadySigned": "  设备 {deviceId} 早已签过 —— 什么都不做\n",
+  "verify.sign.summary": "\n签成 {signed} 台,{already} 台本来就签着,{failed} 台失败。\n",
+  "verify.sign.noBundle": "❌ {path} 没有密钥包 —— 先跑一次 `pi-courier verify --bootstrap` 生成身份。\n",
+  "verify.sign.bundleIncomplete": "❌ {path} 里没有可用的 self-signing key,签不出任何东西。\n",
   "cli.enable.nodeTooOld": "⚠️  当前 Node 版本为 v{version},pi 的 undici 需要 Node >= 21。建议用 nvm 安装 v24 后重新执行本命令。",
   "cli.enable.unitWritten": "📝 已写入 {path}",
   "cli.enable.failed": "❌ 服务未能启用(unit 文件已写入,但 systemd 操作失败: {steps})。",

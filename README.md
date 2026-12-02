@@ -263,7 +263,7 @@ You are now a trusted user (the first trusted user also becomes admin). In multi
 | `/reload` | Restart pi (after installing extensions/config); `/reload all` restarts every idle pi process of the instance |
 | `/help` | Full help |
 
-**Bridge admin commands**: `/trusted`, `/revoke <userId>`, `/channels`, `/enable [chatId] <mode>`, `/disable <chatId>`, `/toggletools` (project rooms: `/toggletools <auto|on|off>` overrides tool-call display per room — `auto` keeps owner rooms on and guest collaboration rooms off; spec #299)
+**Bridge admin commands**: `/trusted`, `/revoke <userId>`, `/channels`, `/enable [chatId] <mode>`, `/disable <chatId>`, `/toggletools` (project rooms: `/toggletools <auto|on|off|status>` overrides tool-call display per room — `auto` shows in owner rooms and hides in guest rooms or rooms with a peer bot; `on`/`off` force shown/hidden; `status` reports the effective reason and grouping. In DMs, `/toggletools [on|off|status]` controls the global switch; no argument toggles; spec #299/#366), `/togglefooter` (switches the reply status footer — `📂 working directory · 📜 context usage · 🤖 model·thinking` under every final answer — on and off; global, persisted as `hideStatusFooter`), `/togglemention` (tags whoever asked at the top of every final answer — their `@user:server` in the text plus MSC3089 `m.mentions`, which is the part that actually notifies them; global, persisted as `mentionAsker`), `/toggletags` (tags the people an answer mentions by hand — every `@name` that matches a member of that room joins the mention line above; global, persisted as `mentionHandles`), `/togglereads` (switches the read receipt that marks your message as seen once the bridge accepts it; global, persisted as `readReceipts`, on by default)
 
 **Anything else** starting with `/` passes through to pi directly — extension commands, `/skill:name`, prompt templates. Plain text is a normal conversation turn.
 
@@ -278,11 +278,18 @@ Since 0.1.39 sending mirrors pi's TUI. A plain text message is always sent with 
 
 **What happens to the queue, stated up front**: since 0.3.8 `/stop` and `/interrupt` mirror the TUI's Esc — the queue is cleared **before** the abort, and the reply lists exactly which queued messages were dropped, so nothing disappears unseen. On a pi older than 0.84.4 (no `clear_queue` RPC) the old behaviour applies: the queue survives and fires on the **next** turn; the reply says so explicitly (`⚠️ N queued message(s) will take effect on the next turn:`). Since 0.5.0 even **involuntary** loss is visible: if the queue is non-empty when the subprocess restarts (/reload or a crash respawn), the bot proactively posts `⚠️ Subprocess restarted — N queued message(s) never ran` with the full list — a queue you cleared yourself via `/stop` never triggers the warning. Service-level restarts (systemd/machine) are covered too, for **project rooms in multi-project mode**: the snapshot lives in the state dir (`~/.local/state/pi-courier/queue-snapshots.json` on Linux, `%APPDATA%\pi-courier\state\queue-snapshots.json` on Windows), and the next start posts `⚠️ Service restarted — N queued message(s) never ran` per project room before wiping it (a queue already reported by `/reload` is never reported twice; the single-project default process is out of scope — its room binding is a runtime DM).
 
-### Tool-loop aggregation: one "working" card, continuously refreshed
+### Tool-call timeline: one card per run
 
-While the agent works through long tasks, the **intermediate tool-loop turns no longer flood the room**: the first turn posts a single "working" card **containing only the tool-call lines**, and every following turn edits **that same card in place** (Matrix message edits, MSC2676; Element X / Element Web / FluffyChat all render edits in place) — progress is visible at a glance, and phones stop getting pinged by every intermediate turn. Narration text the model emits between tool calls **never enters the card**: it goes out as its own regular message, the current tool card is finalized there, and the next tool calls open a fresh card that keeps updating. The **final answer** is still its own standalone message (with the status footer), so the notification that matters is never swallowed by an edit. On a client without edit support you'll see the full text with a `* ` prefix (the classic fallback — nothing is lost). When the card approaches the single-message ceiling (4000 characters) the old card is finalized and a new one continues (only the newest card is ever edited); if an edit fails, the bridge automatically **falls back to the old one-message-per-turn behaviour**, so nothing is ever lost. With `/toggletools` (hideToolCalls) hiding tool lines, aggregation is bypassed entirely — byte-for-byte the old behaviour.
+While the agent works through long tasks, **the whole run keeps a single progress card**: tool-call lines and the model's narration between them are appended **in order to the same card**, which is edited in place (Matrix message edits, MSC2676; Element X / Element Web / FluffyChat all render edits in place). `write`, multi-line `bash`, and `edit` each occupy one line — they **no longer become separate messages and no longer break the card**. The **final answer** is still its own standalone message (with the status footer), so the notification that matters is never swallowed by an edit. On a client without edit support you'll see the full text with a `* ` prefix (the classic fallback — nothing is lost). The **status footer** riding the final answer is switched the same way: `/togglefooter` (hideStatusFooter) turns it off, and the final answer then goes out exactly as it did before footers existed.
 
-**Deployment note (Synapse rate limiting)**: aggregation raises the bot's posting rate considerably (one N-turn tool loop ≈ N edits). Synapse rate-limits accounts by default via `rc_message` (0.2 messages/second, burst 10) — when throttled, the worst case is **edits arriving late**: the card refreshes slower but still converges to the final state, losing nothing (and the automatic fallback covers outright failures). Self-hosting? Either raise the global limit in `homeserver.yaml`:
+- **Errors and auto-retries do not clear the card**: the failure line goes out as its own message, the current card continues, and tool calls resume in the same card after a successful retry.
+- **The card only rolls over near the single-message ceiling (4000 characters)**: the old card is finalized and a new one continues; only the newest card is ever edited.
+- **Edit failures** retry with 1/2/4/8/16s backoff; after exhaustion the pending content moves to a new card; `finalize` waits at most 2 seconds before releasing the final answer, then batch-sends anything left — nothing is lost.
+- **Hiding tool lines**: `/toggletools off` (or global `hideToolCalls`) only filters tool lines; narration still goes into the card. It does not fall back to per-turn messages.
+- `/toggletools status` shows the effective visibility, reason, and grouping (timeline card / per-turn).
+- Prefer the old one-message-per-turn mode? Set `aggregateToolTurns: false` (below).
+
+**Deployment note (Synapse rate limiting)**: the timeline raises the bot's posting rate (one N-turn tool loop ≈ N edits, plus a 3-second edit throttle). Synapse rate-limits accounts by default via `rc_message` (0.2 messages/second, burst 10) — when throttled, edits arrive late and the bridge retries with 1/2/4/8/16s backoff; exhaustion moves content to a new card, and `finalize` releases the final answer after at most 2 seconds — nothing is lost. Self-hosting? Either raise the global limit in `homeserver.yaml`:
 
 ```yaml
 rc_message:
@@ -305,6 +312,32 @@ Authorization: Bearer <admin access token>
 { "aggregateToolTurns": false }
 ```
 
+### The "typing…" heartbeat is the progress signal
+
+While pi is working on your turn, the bot holds up the room's **`…is typing…`** indicator. Matrix keeps a typing flag alive for 10 s, so pi-courier keeps pushing it: turn events renew it (5 s throttle) and a **7 s heartbeat during the turn** covers the quiet stretches — most importantly a long tool call, which produces no turn events at all and used to let the indicator die silently mid-task (#363). It stops on `turn_end`, on a session restart, and when a room switches back to live tool cards.
+
+In a quiet setup that single line *is* the progress surface: with tool calls hidden (`/toggletools`) and the status footer off (`/togglefooter`), typing means still working, no typing means the answer is in. `/status` and `/model` still give the numbers the footer used to show.
+
+The other half of that signal is a **read receipt**: when the bridge accepts your message it marks the room read up to it, so your client's `seen` marker moves — "typing…" says it is busy, the receipt says which of your messages it has. Receipts go out for accepted messages only (what a room mode ignores stays unread on purpose), they never delay or gate a reply, and one `/togglereads` switches them off (`readReceipts: false` in the config, on by default).
+
+If a turn produces no answer at all — context exhausted, or a model that returned thinking and no text — you get one line saying so (`⚠️ No answer this turn — …`) instead of silence, since silence is indistinguishable from being ignored. Turns you stopped with `/stop` and turns still waiting on tool calls stay quiet, and `"notifyEmptyTurn": false` in the config restores silence everywhere (spec #365).
+### Notifications: a final answer can tag whoever asked
+
+By default an answer is a plain message — nothing pulls a particular person back to the room. Turn it on with `/togglemention` (persisted as `mentionAsker`) and every **final answer** opens with the asker's full `@user:server` **and** carries MSC3089 `m.mentions` on that same event: the tag is the part you see, `m.mentions` is the part your client's push rules actually read. In a shared room that is the difference between "the bot answered at some point" and "my task is done".
+
+Three deliberate limits: only final answers — intermediate tool-loop turns and the live tool card never tag, so a 20-step task notifies once instead of twenty; exactly one event per answer, even when a long answer is split into several messages; and the tag follows whoever asked *this* turn, not whoever spoke last.
+
+### Notifications: an answer that names a person can tag them too
+
+`/toggletags` (persisted as `mentionHandles`) covers the other half of the same problem. pi writes people into prose — "claude already reviewed this", "ask @ada:example.org" — and on Matrix an `@name` in a message body notifies nobody: push rules read the structured MSC3089 `m.mentions` field. With it on, the bridge scans a final answer for handles, matches each one against who is actually in that room, and adds everyone it recognises to the mention line above the answer, beside the asker and in the same event:
+
+```
+@barry:server                      ← who asked (mentionAsker)
+@claude:cluephone.org              ← named by the answer, matched to a room member
+Reviewed with claude, who signed it off — see @claude:cluephone.org.
+```
+
+The room is the namespace, which is what keeps this safe to leave on. A handle is tagged only when exactly one member of that room answers to it; `@ada` with two Adas present, `@nobody` who is not in the room, the bridge's own name, and anything past the eighth handle are all left as plain text (the debug log says which and why). Code is not prose: fenced blocks and `inline code` are skipped, and a `/` ends a candidate, so `@Override`, `@keyframes` in a stylesheet and npm scopes such as `@matrix-org/…` never become mentions. The membership read is cached for a minute and gives up after two seconds — a room whose member list cannot be read produces an answer identical to one with the feature off. The full rule set is in `docs/specs/mention-handles.md`.
 ### Workflow progress live card
 
 When pi runs a dynamic workflow (multi-phase runs with subagents), the bot posts a **single live card** and refreshes it in place as the run progresses — the title line shows the status icon, workflow name, phase progress (`x/y`), and running token/cost totals; a phase chain (`✅ Alpha  ⏳ Beta  ○ Gamma`) tracks first-seen phases; a Markdown table lists subagents with their phase, status, and token counts. Finished/skipped subagents never disappear from the card: running ones always stay visible, plus the 4 most recently finished — anything older collapses into a single count line, so the card never scrolls into a new message. On the final state the card shows the run's result preview and stays in the room as the record.
@@ -352,7 +385,7 @@ Bash replies (`!` / `!!` / `/bash`) truncate their output before posting: the ca
 { "bashOutputLimit": 50000 }
 ```
 
-Each argument value in a tool-call line (`🔧 bash (command=...)`) is capped at `toolCallArgLimit` characters (default 100). Values above 500 are used as 500 (the excess setting is ignored); values below 1, NaN and other invalid values fall back to the default, and fractions of 1 or more round down. Direct replies and the aggregated live card share this cap. This field is also **not** part of the setup wizard — edit the config by hand and restart:
+Each argument value in a tool-call line (`🔧 bash (command=...)`) is capped at `toolCallArgLimit` characters (default 100). Values above 500 are used as 500 (the excess setting is ignored); values below 1, NaN and other invalid values fall back to the default, and fractions of 1 or more round down. Direct replies and the timeline card share this cap. This field is also **not** part of the setup wizard — edit the config by hand and restart:
 
 ```json
 { "toolCallArgLimit": 200 }
@@ -487,14 +520,18 @@ Supported: `m.image` / `m.file` / `m.audio` / `m.video` / stickers. Images are h
 - Encrypted rooms (E2EE) are supported — attachments are decrypted automatically
 - Unsupported types (e.g. location) get a polite notice; if the model itself lacks vision, pi will say so — that's the model, not the bridge
 
-**Group chats**: rooms with **more than 2 members** are silent by default — the bot posts a one-time hint when invited, then answers nothing until enabled. **Enable without the room ID**: send `/enable <all|mentions|trusted-only>` right in the group (trusted users only, defaults to `trusted-only`), or in a DM with `/enable <roomId> <mode>` (or add it during `setup`). Two-person rooms (you + the bot) answer automatically. Room IDs look like `!xxx:server`.
+**Group chats**: rooms with **more than 2 members** are silent by default — the bot posts a one-time hint when invited, then answers nothing until enabled. **Enable without the room ID**: send `/enable <all|mentions|mentions-trusted|trusted-only>` right in the group (trusted users only, defaults to `trusted-only`), or in a DM with `/enable <roomId> <mode>` (or add it during `setup`). Two-person rooms (you + the bot) answer automatically. Room IDs look like `!xxx:server`.
+
+Room modes decide what wakes the bridge in a group: `all` answers every member's message and only the admin may enable it; `mentions` answers only messages that mention the bot; `mentions-trusted` answers only messages that **both** mention the bot **and** come from a trusted user — the intersection of `mentions` and `trusted-only`, which is what you want in a shared channel where strangers can ping the bot: their @ costs no model call, your own people still have to ask explicitly; `trusted-only` answers every message from trusted users with no mention needed. A trusted user may enable the last three.
+
+Mention detection accepts the written form (`@bot`, `@bot:server`) **and** the client's structured `m.mentions` pill (MSC3089) — clicking the bot's name in Element/FluffyChat triggers even when the message body only carries the display name — and the mention itself is stripped from the text before pi sees it.
 
 ### Guest access: chat without the keys
 
 Sharing the bot with teammates doesn't have to mean sharing admin power. List guests by hand in `auth.guestUsers` (MXIDs in the same `matrix:@user:server` form as `trustedUsers`; takes effect on restart), and they get a middle tier:
 
 - **Guests can** chat, send attachments, use read-only commands (`/help` `/status` `/cost` `/models` `/queue` …) in DMs and in groups enabled for everyone;
-- **Guests cannot** touch the dangerous surface — the bridge rejects it **before** anything runs, with a polite `🚫 This command requires trusted-user permission: <command>`: shell execution (`!` `!!` `/bash` `/bashstop`), project management (`/pmctl*`), auth (`/login` `/logout` `/auth`), lifecycle (`/reload` `/stop` `/interrupt` `/enable` `/disable` `/switch` `/multiproject`), the trust list (`/trusted` `/revoke` `/toggletools`), proactive sends (`/remind`) and session mirror (`/attach` `/detach`);
+- **Guests cannot** touch the dangerous surface — the bridge rejects it **before** anything runs, with a polite `🚫 This command requires trusted-user permission: <command>`: shell execution (`!` `!!` `/bash` `/bashstop`), project management (`/pmctl*`), auth (`/login` `/logout` `/auth`), lifecycle (`/reload` `/stop` `/interrupt` `/enable` `/disable` `/switch` `/multiproject`), the trust list (`/trusted` `/revoke` `/toggletools` `/togglefooter` `/togglemention` `/toggletags` `/togglereads`), proactive sends (`/remind`) and session mirror (`/attach` `/detach`);
 - Every denial is logged to the audit trail (see below); the boundary is the bridge, not the model's manners — though note the honest limit: a guest's *conversation* can still drive the agent's own tools (pi has no per-session tool switch; that's upstream territory);
 - Room modes keep their semantics: a `trusted-only` group keeps guests outside entirely (mode first, tier second), and guests never trigger the pairing challenge — pre-listed, they just chat.
 
@@ -551,6 +588,18 @@ One bot account can serve multiple projects — each project gets its own privat
 - **Per-project presets** (since 0.7.0; `model` / `thinkingLevel` / `fallbacks`, all optional): each project remembers its own default model and thinking level — project A on a cheap fast model, project B on a strong reasoner, zero re-setup when you switch rooms. The process applies them once after every start **and** every `/reload` (one `📋 Project presets applied: …` line in the room). A preset is a **start-up default, not a lock**: manual `/model` / `/thinking` win afterwards and stay until the next restart returns you to the preset. Application failures never block the process — one warning line, then set things by hand. Levels: `off minimal low medium high xhigh max`; `model` uses the same `provider/id` form as `/model` (a bare id is resolved against the available-models list). `fallbacks` is that project's failover chain (see "Model fallback chain" above) — project chain wins over the global one. `/pmctl show` displays a project's presets.
 - Each project room lazily starts its own pi process (~300MB RAM each) with `--session-dir <workdir>/.pi-session`, so sessions survive restarts per project.
 
+### Path guard: keeping one channel's tool calls in one directory
+
+Sharing a channel with other people raises one question the rest of the bridge answers well and this one did not: which directory may that conversation's pi session touch? `/pmctl bind <#alias|room ID> <path>` gives a room — including one the bridge did not create — its own pi process rooted at `<path>`, and `/pmctl guard <room> on` puts a path guard on it: every tool call that resolves outside that directory is refused, with the reason logged as `[pi-courier guard] blocked read: …`. `/pmctl unbind` releases a room (refused while it is guarded — a fence is not removed by one mistyped address), leaving the directory named in the reply and untouched; `/pmctl list` marks guarded projects with `🔒 guarded`. All three are **management-room commands** (in single-project mode: your DM with the bot, and they work there too — guarding one channel never asks you to switch the bridge into multi-project mode), and all three are admin-only: whoever can guard a channel is whoever owns the bridge, and a member can never widen their own sandbox.
+
+Addressing accepts what a client can copy for you — `#alias:server` or `!opaque:server` — and what gets stored is always the room id, because that is the key every incoming event carries; an alias the homeserver cannot resolve is reported and nothing is written. A guarded room never shares a process with anything else, even with `multiProject` off: the guard lives in the child process, so sharing would run that room's tools under somebody else's root.
+
+Which directories may be guarded is checked before anything is written, and again when a guarded room is moved: absolute and existing, not `/` or your home folder, not over `~/.ssh`, `~/.pi`, the bridge's config/state/data or pi's agent directory, not containing the bridge's own directory, not a symlink, and not nested inside or around another guarded directory. `/pmctl rm` refuses a guarded project rather than leaving a directory that looks guarded and is not: `guard off`, then `unbind`. A guarded instance whose directory stopped satisfying those rules refuses to start instead of starting unconstrained.
+
+A **binding** buys a separate process, session and default directory — pi's security documentation is explicit that the working folder "does not prevent commands from accessing other paths available to the Pi process". The **path guard** is what makes the directory a limit: the instance starts with `-e <path>/guard/extension.js --no-approve`, its `$HOME` is a bridge-owned directory of its own (so `~/.ssh` inside a guarded room does not exist), its environment is an allow-list because pi merges the parent environment it cannot withhold, and pi's own configuration is offered read-only at just the resources it loads — `skills/`, `prompts/`, `AGENTS.md` — never the directory holding `auth.json` and `extensions/`. Paths are resolved before they are judged: `~` against the guard home, `@` and `file://` the way pi resolves them, `..` applied to the directory the walk actually reached, symlinks followed, and a command judged on where it writes as well as what it reads.
+
+**What it does not do, said plainly:** it checks tool calls, it does not contain the process. Same user, same filesystem, same network — so it stops the accidental `~/secrets` edit, a confused guest and an injected instruction that names a path, and it does not stop a hostile channel member who is patient about it. Against that adversary the answer is one container per guarded room with only that directory mounted; until that exists, treat the guard as a fence. Full rules, the threat model and the read-only set: `docs/specs/path-guard.md`. The guard is POSIX-only by declaration: on Windows `/pmctl guard on` is refused with that reason rather than reporting protection the platform cannot give.
+
 ### TUI ↔ Matrix session mirror (two-way sync)
 
 Keep working in the terminal while the bot echoes everything into Matrix. In a room, send:
@@ -585,6 +634,9 @@ pi-courier start          # start
 pi-courier disable        # uninstall the service
 pi-courier update         # update pi-courier itself
 pi-courier doctor         # local health check & report (--fix safe fixes / --json machine-readable / --offline skip network checks)
+pi-courier verify           # how this account's encryption looks from the outside (--json machine-readable)
+pi-courier verify --bootstrap  # create the account's cross-signing identity and sign its own device(s)
+pi-courier verify --sign [device]  # sign devices still missing that signature, with the stored key
 pi-courier -v             # show the installed version
 ```
 
@@ -632,6 +684,66 @@ pi-courier restart
 ```
 
 A pi.dev managed install (`~/.pi/agent`) is supported too: pi-courier resolves the `bin/pi` wrapper script to the current version's real JS entry automatically, so pi upgrades need no config changes (0.3.1+).
+
+### Verify: how this account's encryption looks from outside
+
+```bash
+pi-courier verify           # devices, who signed them, cross-signing identity, local key bundle
+pi-courier verify --json    # the same report machine-readable
+```
+
+One page of read-only facts about the account the bridge logs in as: which
+devices it has and who signed each one, whether the account published a
+cross-signing identity and when those keys expire, and whether a local key bundle
+exists with tight permissions. "Signed" here means signed by the account's
+self-signing key, which is exactly what a client calls verified — a device's own
+signature is printed too, but every device self-signs, so it is not evidence. It
+writes nothing and never opens the crypto store. Element's "this session is not
+verified" needs an identity to check against; `verify` tells you whether there is
+one.
+
+### Give the bridge a cross-signing identity
+
+```bash
+pi-courier verify --bootstrap --dry-run   # generate and self-check the keys, upload nothing
+pi-courier verify --bootstrap             # upload the identity and sign the bridge's own device(s)
+```
+
+This is the write half, and it is what clears the warning: three Ed25519 keys are
+generated locally, the master key signs the self-signing and user-signing keys,
+all three are uploaded (`POST /keys/device_signing/upload`, falling back to PUT), and the self-signing
+key then signs the account's own device documents
+(`POST /keys/signatures/upload`). The private keys go to
+`~/.local/state/pi-courier/cross-signing.json` — file 0600, and the command says
+so out loud: back it up, because losing it means losing the identity.
+
+A password is normally not needed: MSC3967 makes the *first* cross-signing upload
+UIA-free, so the command only asks when this homeserver asks — through
+`--password-file <path>` or a hidden terminal prompt, used once and never written
+to a log or a return value. A device signature from the bridge itself is not
+required either: MSC1756 says a master key *may* be signed by a device, and the
+pinned crypto binding exposes no signing call at all.
+
+```bash
+pi-courier verify --sign                 # sign every device still missing the signature
+pi-courier verify --sign ABCDEFG1        # …or just this one
+```
+
+A new device — after a wiped state dir, a different `XDG_STATE_HOME` — is signed
+with the key from that bundle, never by a fresh identity: `--sign` loads the stored
+self-signing key, pushes the missing signatures and leaves the rest alone.
+
+`--device <id>` signs one device instead of all of the account's devices. The
+command refuses to run when a local bundle already exists, or when the account already
+published an identity. `--force` overrides both, and it is a reset rather than a
+bypass — every device that verified against the old identity has to verify again — so
+it asks for a typed `yes` (or `--yes`, when there is no terminal to ask in) and keeps
+the previous bundle at `cross-signing.json.bak` before overwriting. Private keys are
+written before anything is uploaded, so an interrupted run cannot leave a published
+identity with no keys behind. Emoji (SAS)
+verification stays impossible on this crypto layer: no published Node binding
+speaks `m.key.verification.*`. `docs/specs/verify-device.md` records the
+measurements behind all of this.
 
 ### What happens when the bridge dies: systemd vs. watchdog
 

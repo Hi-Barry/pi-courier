@@ -505,7 +505,10 @@ describe("修复执行器单元", () => {
 // ── #348:修复动作从检查清单派生(门槛挂 entry、checkId 权威 = entry.id)────
 
 describe("collectFixActions · 派生语义(#348)", () => {
-  it("warn 档触发:配置 0644 → C3 动作;checkId 恒等于报告里该检查结果的 id", async () => {
+// 这组用例强制模拟 Linux 布局并断言 POSIX mode(0600/0700);Windows 宿主的
+  // chmod 只能表达只读位,stat.mode 恒为 0666/0444。生产 checks 在 win32 已把
+  // C3/D1/D2 标 ⏭️,所以按宿主跳过,Linux 覆盖不变。
+  it.skipIf(process.platform === "win32")("warn 档触发:配置 0644 → C3 动作;checkId 恒等于报告里该检查结果的 id", async () => {
     writeConfig({ workdir: home });
     fs.chmodSync(configPath(), 0o644); // 过松 → C3 ⚠️
     const first = await doctorReport();
@@ -522,7 +525,7 @@ describe("collectFixActions · 派生语义(#348)", () => {
     expect(fs.statSync(configPath()).mode & 0o777).toBe(0o600);
   });
 
-  it("不触发档:配置 0600 且自管目录健在 → 无 C3/D1/D2 动作", async () => {
+  it.skipIf(process.platform === "win32")("不触发档:配置 0600 且自管目录健在 → 无 C3/D1/D2 动作", async () => {
     writeConfig({ workdir: home }); // writeConfig 以 0600 落盘
     const first = await doctorReport();
     expect(resultById(first.report, "C3")?.severity).toBe("ok");
@@ -533,7 +536,7 @@ describe("collectFixActions · 派生语义(#348)", () => {
     }
   });
 
-  it("D1/D2 按 target 选目录:删 stateDir → 只有 D1 动作,执行后目录重建(0700)", async () => {
+  it.skipIf(process.platform === "win32")("D1/D2 按 target 选目录:删 stateDir → 只有 D1 动作,执行后目录重建(0700)", async () => {
     writeConfig({ workdir: home });
     fs.rmSync(makeDoctorLayout("linux", home).stateDir, { recursive: true, force: true });
     const first = await doctorReport();
@@ -552,7 +555,7 @@ describe("collectFixActions · 派生语义(#348)", () => {
     expect(fs.statSync(stateDir).mode & 0o777).toBe(0o700);
   });
 
-  it("dataDir 缺失 → 只有 D2 动作(与 D1 互不串目录)", async () => {
+  it.skipIf(process.platform === "win32")("dataDir 缺失 → 只有 D2 动作(与 D1 互不串目录)", async () => {
     writeConfig({ workdir: home });
     fs.rmSync(makeDoctorLayout("linux", home).dataDir, { recursive: true, force: true });
     const first = await doctorReport();

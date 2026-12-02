@@ -84,6 +84,18 @@ export const COMMAND_REGISTRY: readonly CommandPolicy[] = [
   { name: "/trusted", guest: "blocked", stage: "adminCommands" },
   { name: "/revoke", guest: "blocked", stage: "adminCommands" },
   { name: "/toggletools", guest: "blocked", stage: "roomToolsToggle" },
+  // 全局显示偏好(DM 管理面):项目房内无覆盖 —— 脚注只挂终答,逐房开关
+  // 没有意义(与 hideToolCalls 的房级覆盖不同)。
+  { name: "/togglefooter", guest: "blocked", stage: "adminCommands" },
+  // 同样是全局显示/通知偏好(spec #364):它改变的是「谁被通知」,所以
+  // 访客一样硬拦 —— 别人不能替房间打开对他的点名。
+  { name: "/togglemention", guest: "blocked", stage: "adminCommands" },
+  // 同一开关的另一半:它把答案里点到的人真的 @ 出去(spec mention-handles.md)。
+  // 未登记的命令对访客是放行的,所以漏一行就等于给访客开了点名。
+  { name: "/toggletags", guest: "blocked", stage: "adminCommands" },
+  // 已读回执同属这一族(spec:read-receipts.md):它说的是「谁的消息被读了」,
+  // 同样轮不到访客来定。
+  { name: "/togglereads", guest: "blocked", stage: "adminCommands" },
   // 主动外发(访客禁)
   { name: "/remind", guest: "blocked", stage: "slashCommands" },
   // MCP 服务器管理(spec #246,访客禁:配 MCP = 给 agent 加工具/外发通道,
@@ -111,6 +123,10 @@ export const COMMAND_REGISTRY: readonly CommandPolicy[] = [
  *  钉住;/find(#118)与 /recap(#122)这类只读命令落地即在此列。 */
 export const GUEST_READ_ONLY_DOC: readonly string[] = [
   "/help",
+  // Aliases for the same listing: Element Web intercepts `/help` in its composer,
+  // so a room cannot always reach it by that name.
+  "/commands",
+  "/pi-help",
   "/status",
   "/cost",
   "/models",

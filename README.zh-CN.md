@@ -263,7 +263,7 @@ pi-courier enable     # 安装 systemd 服务:开机自启 + 立即启动(Linux;
 | `/reload` | 重启 pi(装完扩展/配置后);`/reload all` 重启本实例全部空闲 pi 进程 |
 | `/help` | 完整帮助 |
 
-**bridge 管理命令**:`/trusted`、`/revoke <userId>`、`/channels`、`/enable [chatId] <模式>`、`/disable <chatId>`、`/toggletools`(项目房内:`/toggletools <auto|on|off>` 按房间覆盖工具流显示 —— auto=owner 房开/guest 协作房关,spec #299)
+**bridge 管理命令**:`/trusted`、`/revoke <userId>`、`/channels`、`/enable [chatId] <模式>`、`/disable <chatId>`、`/toggletools`(项目房内:`/toggletools <auto|on|off|status>` 按房间覆盖工具流显示 —— `auto`=owner 房显示、guest 房或登记簿有对端 bot 时隐藏;`on`/`off` 强制显示/隐藏;`status` 显示生效原因与分组。DM 内 `/toggletools [on|off|status]` 控制全局,不带参数为切换;spec #299/#366)、`/togglefooter`(开关回复末尾状态脚注 —— 终答下方 `📂 工作目录 · 📜 上下文占用 · 🤖 模型·思考` 那一行;全局生效,落盘为 `hideStatusFooter`)、`/togglemention`(终答开头点名提问者 —— 正文里的 `@user:server` 加上 MSC3089 `m.mentions`,后者才是客户端发通知的依据;全局生效,落盘为 `mentionAsker`)、`/toggletags`(终答里手写提到的人一并点名 —— 每个能对上本房成员的 `@name` 都会加入开头的点名行;全局生效,落盘为 `mentionHandles`)、`/togglereads`(开关已读回执 —— 桥受理你那条消息后把它标成已读;全局生效,落盘为 `readReceipts`,缺省开)
 
 **其他任何 `/` 开头的内容**都直接透传给 pi —— 扩展命令、`/skill:名称`、提示词模板由 pi 展开。普通文本就是正常对话。
 
@@ -278,11 +278,18 @@ pi-courier enable     # 安装 systemd 服务:开机自启 + 立即启动(Linux;
 
 **队列何去何从,提前说明**:0.3.8 起 `/stop` 与 `/interrupt` 对齐 TUI 的 Esc —— 先**清空队列**再中止,回复中逐条列出被清掉的消息,不会有消息悄悄消失。pi 低于 0.84.4(无 `clear_queue` RPC)时保持旧有行为:队列保留并在**下一轮**生效,回复会显式注明(`⚠️ 队列中仍有 N 条消息将在下一轮生效`)。0.5.0 起连**非自愿**丢失也可见:子进程重启(/reload、崩溃拉起)时若队列非空,bot 主动发 `⚠️ 子进程重启,队列中 N 条消息未执行` 逐条清单——自己 `/stop` 清掉的不告警。服务级重启(systemd/机器重启)同样覆盖,限**多工程模式的项目房**:队列快照落盘状态目录(Linux:`~/.local/state/pi-courier/queue-snapshots.json`;Windows:`%APPDATA%\pi-courier\state\queue-snapshots.json`),下次启动逐项目房补发 `⚠️ 服务重启,队列中 N 条消息未执行`,发完即清(被 `/reload` 报过的队列绝不二次误报;单工程默认进程不在覆盖范围——它绑定的是运行时私聊)。
 
-### 工具循环聚合:一张「工作中」的卡片持续刷新
+### 工具调用时间线：一个任务一张卡
 
-agent 跑长任务时,工具循环的**中间回合不再逐条刷屏**:首回合发一张「工作中」卡片,**卡里只有工具调用行**,之后的每个中间回合对**同一张卡就地编辑刷新**(Matrix 消息编辑,MSC2676;Element X / Element Web / FluffyChat 均就地渲染)—— 进度一眼可见,手机通知不再被中间轮轰炸。模型夹在工具调用之间的**旁白文本不进卡**:它独立成一条普通消息,当前工具卡就此定稿,后续工具调用开新卡继续刷新。**终答回合**照旧是独立新消息(挂状态脚注),重要结论的通知不会被编辑吞掉。用不支持编辑的旧客户端?你看到的是带 `* ` 前缀的全文 fallback,内容一点不少。卡片内容逼近单条消息上限(4000 字符)时自动**定稿旧卡、开新卡继续**(任意时刻只有最新一张卡会被刷新);编辑失败自动**退回逐条发消息**的旧行为,内容绝不丢。`/toggletools` 隐藏工具行(hideToolCalls)时聚合整体旁路,与旧版逐字节一致。
+agent 跑长任务时,**整个 run 只维护一张进度卡**:工具调用行与模型夹在中间的**旁白按发生顺序追加进同一张卡**,并就地编辑刷新(Matrix 消息编辑,MSC2676;Element X / Element Web / FluffyChat 均就地渲染)。`write`、多行 `bash`、`edit` 也只占卡里一行,**不再各自独立成消息、不再打断卡片**。**终答**仍是独立新消息(挂状态脚注),重要结论的通知不会被编辑吞掉。用不支持编辑的旧客户端?你看到的是带 `* ` 前缀的全文 fallback,内容一点不少。终答携带的**状态脚注**同样可关:`/togglefooter`(hideStatusFooter)关掉后,终答与脚注功能出现之前逐字节一致。
 
-**部署提示(Synapse 限速)**:聚合会让 bot 的发帖频率显著升高(一次 N 轮工具循环 ≈ N 次编辑)。Synapse 默认按账号限速 `rc_message`(0.2 条/秒,突发 10)—— 被限速的最坏表现是**编辑延迟到达**:卡片刷新变慢,但编辑总会收敛到最终态,内容不丢(真不支持编辑时还有自动降级兜底)。自建 homeserver 可二选一豁免 —— 全局调高 `homeserver.yaml`:
+- **错误/自动重试不清卡**:失败行作为独立消息直达,当前卡继续;重试成功后工具调用接着追加。
+- **只有逼近单条消息上限(4000 字符)才滚动**:定稿旧卡、开新卡继续;任意时刻只有最新一张卡可编辑。
+- **编辑失败**按 1/2/4/8/16 秒退避重试;耗尽后带未落卡内容换新卡;finalize 最多等 2 秒就放行终答,失败再批量补发,内容不丢。
+- **隐藏工具行**:`/toggletools off`(或全局 `hideToolCalls`)只过滤工具行,旁白仍进卡;不是退回逐条。
+- `/toggletools status` 查看当前可见性、原因与分组模式(时间线卡/逐条)。
+- 想退回旧版逐条模式:`aggregateToolTurns: false`(见下)。
+
+**部署提示(Synapse 限速)**:时间线会让 bot 的发帖频率升高(一次 N 轮工具循环 ≈ N 次编辑,另有 3 秒编辑节流)。Synapse 默认按账号限速 `rc_message`(0.2 条/秒,突发 10)—— 被限速时编辑会延迟,桥按 1/2/4/8/16 秒退避重试;重试耗尽会换新卡,finalize 最多等 2 秒后放行终答,内容不丢。自建 homeserver 可二选一豁免 —— 全局调高 `homeserver.yaml`:
 
 ```yaml
 rc_message:
@@ -305,6 +312,30 @@ Authorization: Bearer <管理员 access_token>
 { "aggregateToolTurns": false }
 ```
 
+### 「正在输入……」就是进度面
+
+pi 在处理你这一轮时,bot 会把房间的 **`……正在输入……`** 招牌挂住。Matrix 的 typing 标记只活 10 s,所以桥一直在推:回合事件续期(5 s 节流),再加一个**回合期间的 7 s 心跳**兜住空档 —— 最关键的就是长跑的工具调用:它一个回合事件都不产生,以前招牌会在任务进行到一半时无声消失(issue #363)。`turn_end`、会话重启、以及本房改回工具流活卡,都会主动停掉心跳。
+
+安静模式下这一行就是**全部**进度面:工具调用已关(`/toggletools`)、状态脚注已关(`/togglefooter`)之后 —— 在输入 = 还在干,不在输入 = 答案已到。需要脚注那几个数字时,`/status` 与 `/model` 随时可查。
+
+另一半信号是**已读回执**:桥受理你那条消息后,会把本房读序标到那里,你客户端里的那个「已读」因此会动 —— 「正在输入」说它在忙,回执说它看到了哪条。只有被受理的消息才发回执(被房间模式挡下的那些故意不算读),回执永远不会拖慢或拦住回复;一条 `/togglereads` 即可关掉(配置里 `readReceipts: false`,缺省是开)。
+### 通知:终答可以点名提问者
+
+默认终答就是一条普通消息 —— 任何东西都不会把某个具体的人拉回房间。用 `/togglemention` 打开(落盘为 `mentionAsker`)后,每条**终答**行首附上提问者的完整 `@user:server`,并且**同一条事件**带上 MSC3089 的 `m.mentions`:你看到的是前面那个名字,客户端推送规则真正读的是后面那个字段。共享房间里,「桥不知道什么时候回过了」与「我的任务跑完了」的差别就在这里。
+
+三处刻意限制:只点终答 —— 工具循环的中间回合与活卡从不点名,所以二十步的任务只通知一次而不是二十次;每条回答只落在一个事件上,长文分片也不会多出通知;而且点的是**本回合**提问的人,不是上一条消息的发言人。
+
+### 通知:终答里提到的人也能点名
+
+`/toggletags`(落盘为 `mentionHandles`)管的是同一枚硬币的另一面。pi 会把人写进正文 —— 「claude 已经看过了」、「去问 @ada:example.org」—— 而在 Matrix 上,正文里的 `@name` 不会通知任何人:推送规则读的是结构化的 MSC3089 `m.mentions` 字段。打开后,桥在终答里找出这些手写名字,逐个拿到当前房间的在房成员里对,对上的人全部加入开头那行点名(和提问者同属一条事件):
+
+```
+@barry:server                      ← 提问者(mentionAsker)
+@claude:cluephone.org              ← 终答里提到,并对上了房间成员
+和 claude 一起 review 过了,她已经签字 —— 见 @claude:cluephone.org。
+```
+
+房间就是命名空间,这也是它能安全开着的原因。只有一个房间成员能对上的名字才会被点名:房间里有两位 Ada 时的 `@ada`、不在房间的 `@nobody`、桥自己的名字,以及第八个之后的名字都保持为普通文本(debug 日志会写明是哪一种、为什么)。代码不是正文:代码块与 `行内代码` 会先被隔除,`/` 直接结束一个候选 —— 所以 `@Override`、样式表里的 `@keyframes` 和 `@matrix-org/…` 这类 npm 作用域都不会变成点名。成员查询缓存 60 秒、2 秒未果即放弃;读不到成员的房间,终答与未开启时逐字节一致。详见 `docs/specs/mention-handles.md`。
 ### 工作流进度活卡
 
 pi 跑动态工作流(多阶段、带子代理)时,bot 只发**一张活卡**并随进度就地刷新 —— 标题行是状态图标 + 工作流名 + 阶段进度(`x/y`)+ 累计 tokens/成本;阶段链(`✅ Alpha  ⏳ Beta  ○ Gamma`)按首见顺序记录各阶段;Markdown 表格列出子代理的阶段、状态与 token 计数。完成/跳过的子代理不会从卡上消失:运行中的始终全保留,另加最近完成的 4 个 —— 更早的折叠成一行计数,卡片永远不会滚开成新消息。终态时卡片附上运行结果预览,留在房间里作为记录。
@@ -352,7 +383,7 @@ bash 回帖(`!` / `!!` / `/bash`)发帖前会截断输出:上限 `bashOutputLimi
 { "bashOutputLimit": 50000 }
 ```
 
-工具调用行(`🔧 bash (command=...)`)里每个参数值的展示上限是 `toolCallArgLimit` 字符(默认 100)。配置值超过 500 按 500 使用(超限部分直接忽略);小于 1 的数值、NaN 等非法值回落默认,大于等于 1 的小数向下取整。逐条回复与聚合活卡共用这一上限;该字段同样**不进** setup 向导,手编后重启生效:
+工具调用行(`🔧 bash (command=...)`)里每个参数值的展示上限是 `toolCallArgLimit` 字符(默认 100)。配置值超过 500 按 500 使用(超限部分直接忽略);小于 1 的数值、NaN 等非法值回落默认,大于等于 1 的小数向下取整。逐条回复与时间线卡共用这一上限;该字段同样**不进** setup 向导,手编后重启生效:
 
 ```json
 { "toolCallArgLimit": 200 }
@@ -486,14 +517,18 @@ ssh -L <端口>:127.0.0.1:<端口> <用户>@<桥主机>
 - 加密房间(E2EE)同样支持,附件自动解密
 - 位置消息等不支持的类型会收到礼貌提示;模型本身不支持视觉时,pi 会告知看不了图 —— 这是模型能力,与桥无关
 
-> **群聊**:**成员数 >2 的房间默认静默** —— bot 被拉进群时会发一条一次性提示,之后不回应任何消息,直到启用。**启用方式(无需房间 ID)**:直接在群里发 `/enable <all|mentions|trusted-only>`(信任用户,默认 trusted-only);或在 DM 里发 `/enable <房间ID> <模式>`。**2 人房间(你 + bot)自动回应**。房间 ID 形如 `!xxx:服务器`(日志可见)。
+> **群聊**:**成员数 >2 的房间默认静默** —— bot 被拉进群时会发一条一次性提示,之后不回应任何消息,直到启用。**启用方式(无需房间 ID)**:直接在群里发 `/enable <all|mentions|mentions-trusted|trusted-only>`(信任用户,默认 trusted-only);或在 DM 里发 `/enable <房间ID> <模式>`。**2 人房间(你 + bot)自动回应**。房间 ID 形如 `!xxx:服务器`(日志可见)。
+>
+> 房间模式决定群里什么消息能叫醒它:`all` 回应全部成员的消息、仅管理员可启用;`mentions` 只回应 @ 了 bot 的消息;`mentions-trusted` 只回应**既 @ 了 bot、又来自信任成员**的消息 —— 即 `mentions` 与 `trusted-only` 的交集:陌生人 @ 它不再消耗一次模型调用,自己人也仍要清楚点名;`trusted-only` 回应信任成员的全部消息、无需 @。后三档信任用户即可启用。
+>
+> 点名识别同时接受文本写法(`@bot`、`@bot:服务器`)与客户端的结构化 `m.mentions` 点名牌(MSC3089)——在 Element/FluffyChat 里点 bot 的名字同样触发,即使正文只写了展示名;点名本身在交给 pi 前会被剥除。
 
 ### 访客档:能对话,不给钥匙
 
 把 bot 分享给同事不必连管理员权限一起交出去。在 `auth.guestUsers` 里手工列访客(MXID,与 `trustedUsers` 同款 `matrix:@user:server` 形式;重启生效),他们即获得中间一档:
 
 - **访客可以**:在 DM 和全员启用的群里聊天、发附件、用只读命令(`/help` `/status` `/cost` `/models` `/queue` …);
-- **访客不能**碰危险面 —— 桥在**任何东西执行之前**就拦下,礼貌回执 `🚫 此命令需要信任用户权限:<命令>`:shell 执行(`!` `!!` `/bash` `/bashstop`)、项目管理(`/pmctl*`)、认证(`/login` `/logout` `/auth`)、生命周期(`/reload` `/stop` `/interrupt` `/enable` `/disable` `/switch` `/multiproject`)、信任名单(`/trusted` `/revoke` `/toggletools`)、主动外发(`/remind`)与会话镜像(`/attach` `/detach`);
+- **访客不能**碰危险面 —— 桥在**任何东西执行之前**就拦下,礼貌回执 `🚫 此命令需要信任用户权限:<命令>`:shell 执行(`!` `!!` `/bash` `/bashstop`)、项目管理(`/pmctl*`)、认证(`/login` `/logout` `/auth`)、生命周期(`/reload` `/stop` `/interrupt` `/enable` `/disable` `/switch` `/multiproject`)、信任名单(`/trusted` `/revoke` `/toggletools` `/togglefooter` `/togglemention` `/toggletags` `/togglereads`)、主动外发(`/remind`)与会话镜像(`/attach` `/detach`);
 - 每次拦截都进审计日志(见下节);权限边界在桥、不靠模型自觉 —— 但也如实声明边界:访客的**对话**仍可驱动 agent 自己的工具(pi 无按会话的工具开关,那是上游领地);
 - 房间模式语义优先:`trusted-only` 群照样把访客挡在门外;访客也**永不触发配对码** —— 名单内直接聊。
 
@@ -550,6 +585,18 @@ ssh -L <端口>:127.0.0.1:<端口> <用户>@<桥主机>
 - **每项目预设**(0.7.0 起;`model` / `thinkingLevel` / `fallbacks`,全部可选):每个项目记住自己的默认模型与思考级别 —— A 项目用便宜快模型,B 项目用强推理模型,换项目干活零重设。进程在每次启动**和每次 `/reload`** 后应用一次(房间一行 `📋 项目预设已应用: …`)。预设是**开机默认,不是锁定**:之后手动 `/model`、`/thinking` 照常生效,直到下一次重启回到预设。应用失败绝不阻塞进程 —— 一行警告,然后手动设置兜底。思考级别取值:`off minimal low medium high xhigh max`;`model` 与 `/model` 参数同语法 `provider/id`(裸 id 按可用模型列表解析)。`fallbacks` 是该项目的降级链(见上方"模型降级链")—— 项目链优先于全局链。`/pmctl show` 会展示项目预设。
 - 每个项目房间的 pi 进程按需懒启动(约 300MB/项目),会话存于 `<workdir>/.pi-session`,重启后各项目会话独立恢复。
 
+### 路径护栏:把一个频道的工具调用关在一个目录里
+
+和别人共用一个频道时,有一个问题是桥其他地方都答得好、而这里此前没有答案的:那个对话的 pi 会话到底能碰哪些目录?`/pmctl bind <#别名|房间ID> <路径>` 会给一个房间(包括桥自己没创建的房间)开一个以该目录为根、独立运行的 pi 进程;`/pmctl guard <房> on` 给它加上路径护栏 —— 凡是解析后伸出该目录的工具调用都被拒绝,并在日志里留一行 `[pi-courier guard] blocked read: …` 说明原因。`/pmctl unbind` 释放房间(开着护栏时会被拒绝:护栏不该被一次输错地址就拆掉),回执写明目录位置、其中文件一律不动;`/pmctl list` 用 `🔒 已开护栏` 标出。三条命令都只能在**管理房**用(单工程模式下就是你与 bot 的私聊;那里一样能用 —— 守护一个频道从不需要把整座桥切成多工程),而且都限 admin:能护栏一个频道的人就是桥的主人,频道成员永远无法给自己放宽限制。
+
+地址可以用客户端能复制给你的一切 —— `#别名:server` 或 `!opaque:server` —— 但落盘一律是房间 ID,因为那才是每条来件消息携带的键;服务器解析不了的别名会直接报错,什么都不写。开了护栏的房间绝不与别的房间共用进程,即使 `multiProject` 关着也一样:护栏在子进程里,共用进程就等于拿别人的根目录跑这个房的工具。
+
+哪些目录可以当护栏根目录,写盘之前就检查,搬动被守护的房间时再检查一次:必须已存在且是绝对路径;不能是 `/` 或你的家目录;不能覆盖 `~/.ssh`、`~/.pi`、桥自身的配置/状态/数据目录或 pi 的 agent 目录;不能包含桥自己的目录(那样会话就能改桥、改配置、拿 access token);不能是符号链接;也不能与另一个开了护栏的目录相互嵌套。`/pmctl rm` 对被守护的项目直接拒绝,不留一个“看着有护栏其实没有”的目录 —— 先 `guard off`,再 `unbind`。若某个已开护栏的目录事后不再满足这些规则,该房间的实例会拒绝启动,而不是无护栏地跑起来。
+
+**请务必看回执最后一行,那里就是全部区别:** 绑定只给你独立的进程、会话与默认目录;`路径护栏: 未开(只限定了目录 —— 独立 cwd 本身不是隔离)` 说的就是这件事。pi 自己的安全文档写得很明白:工作目录“并不能阻止命令访问 Pi 进程可及的其他路径”。真正的限制来自路径护栏 —— 实例用 `-e <路径>/guard/extension.js --no-approve` 启动,`$HOME` 是桥自己建的另一处目录(所以在被守护的房间里 `~/.ssh` 并不存在),子进程环境是白名单(pi 会合并父进程环境且无法“少传”),pi 自身的配置只以只读方式开放它要加载的那几样(`skills/`、`prompts/`、`AGENTS.md`),绝不开放放着 `auth.json` 与 `extensions/` 的整个目录。判定之前先把路径解析清楚:`~` 按护栏家目录展开(必要时也按真实 `$HOME` 再判一次),`@` 与 `file://` 按 pi 的方式展开,`..` 作用在逐级走到的真实目录上,符号链接照跟;命令既判它读什么,也判它往哪写。
+
+**它做不到什么,直说:** 它检查工具调用,不隔离进程。同一个用户、同一个文件系统、同一个网络 —— 所以它挡得住手滑改到 `~/secrets`、挡得住被带错的访客与被注入的指令里点名路径的那类,挡不住铁了心慢慢试的频道成员。要挡那种人,得给每个被守护的房间一个只挂载该目录的容器;在那之前,请把护栏当栅栏看。完整规则、威胁模型与只读清单见 `docs/specs/path-guard.md`。护栏按 POSIX 声明:在 Windows 上 `/pmctl guard on` 会被直接拒绝并说明原因,而不是报出这个平台给不了的保护。
+
 ### TUI ↔ Matrix 会话镜像(双端同步)
 
 人在终端干活,bot 把一切同步到 Matrix。在房间里发:
@@ -584,6 +631,9 @@ pi-courier start               # 启动
 pi-courier disable             # 卸载服务
 pi-courier update              # 更新 pi-courier 自身
 pi-courier doctor              # 本地体检与健康报告(--fix 修安全项 / --json 机器可读 / --offline 跳过网络检查)
+pi-courier verify              # 从外部视角看这个账号的加密状态(--json 机器可读)
+pi-courier verify --bootstrap  # 给账号生成 cross-signing 身份并签自己那台(些)设备
+pi-courier verify --sign [设备]  # 用包里的私钥给还缺签名的设备补签
 pi-courier -v                  # 显示当前版本(--version/version 亦可)
 ```
 
@@ -623,6 +673,55 @@ pi-courier restart
 ```
 
 pi.dev 托管安装(`~/.pi/agent`)同样支持:pi-courier 会把 `bin/pi` 包装脚本自动解析到当前版本的真实 JS 入口,pi 升级后无需改配置(0.3.1 起)。
+
+### Verify:别人怎么看这个账号的加密
+
+```bash
+pi-courier verify           # 设备、谁签过它们、cross-signing 身份、本地密钥包
+pi-courier verify --json    # 同一份报告,机器可读
+```
+
+一页只读事实,说的是桥登录的那个账号:有哪些设备、每台的签名者是谁、账号有没有发布
+cross-signing 身份及其有效期、本地密钥包在不在且权限够不够紧。这里「已签名」指的是
+被本账号的 self-signing key 签过 —— 正是客户端所谓「已验证」;设备自己的签名也会
+显示,但每台设备都自签,所以它不算证据。它不写任何东西,也绝不打开 crypto store。
+Element 那句「此会话未验证」需要一个可比对的身份;`verify` 告诉你有没有。
+
+### 给桥一个 cross-signing 身份
+
+```bash
+pi-courier verify --bootstrap --dry-run   # 本地生成并自检密钥,什么都不上传
+pi-courier verify --bootstrap             # 上传身份,并用它签桥自己那台(些)设备
+```
+
+这就是写的那一半,也是让警告消失的那一步:本地生成三把 Ed25519 密钥,master 签
+self-signing 与 user-signing,三份一起上传(`POST /keys/device_signing/upload`,服务端只认 PUT
+就用 PUT),
+再用 self-signing key 去签本账号自己的设备文档(`POST /keys/signatures/upload`)。
+私钥写到 `~/.local/state/pi-courier/cross-signing.json` —— 文件 0600,命令也会当面
+提醒:请备份,丢了它就是丢了这份身份。
+
+通常不需要密码:MSC3967 规定「首次」上传 cross-signing 密钥不要求 UIA,所以只有
+这个 homeserver 主动要的时候才问 —— 走 `--password-file <路径>` 或终端隐藏输入,
+用一次,绝不写进日志与返回值。也不需要设备亲自签一次:MSC1756 说 master key
+「可以(may)」被设备签,而当前锁定的 crypto 绑定根本没有对外签名入口。
+
+```bash
+pi-courier verify --sign                 # 给所有还没签上的设备补签名
+pi-courier verify --sign ABCDEFG1        # …或只签这一台
+```
+
+来了新设备(state 目录被清、换了 `XDG_STATE_HOME`)就用密钥包里那把 self-signing
+key 去签,绝不另起一份身份:`--sign` 只读包里的私钥、补上缺的签名,签过的不碰。
+
+`--device <id>` 只签指定那一台,默认签账号名下所有设备。本地已有密钥包时命令拒绝
+运行,账号已有 cross-signing 身份时也拒绝 —— 重置身份是件需要想清楚的事。
+`--force` 可以越过这两道,但它是「重置」而不是「绕过检查」:所有验证过旧身份的
+设备都要重新验证,所以它会当面要一个 `yes`(没有终端可问时加 `--yes`),并在覆盖
+前把旧密钥包留底成 `cross-signing.json.bak`。私钥在任何字节离开本机之前就已落盘,
+因此跑到一半被打断,也不会留下「身份已发布、本地无私钥」的账号。emoji(SAS)验证在这层 crypto 上仍然
+做不到:没有任何已发布的 Node 绑定会说 `m.key.verification.*`。这背后的实测都记在
+`docs/specs/verify-device.md`。
 
 ### 进程挂了怎么办:systemd 与看门狗
 

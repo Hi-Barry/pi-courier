@@ -33,7 +33,8 @@ const en: Record<MessageKey, string> = {
   "recap.cc.prefix": "📋 {project} handoff card (project log)",
   // ── bridge admin command replies (admin-commands.ts; previously hardcoded
   //    English — the en strings keep the pre-i18n wording byte-identical) ──
-  "cmd.enable.usage": "Usage: /enable <chatId> <all|mentions|trusted-only>",
+"auth.enable.allAdminOnly": "❌ all mode is admin-only (a trusted user may set trusted-only, mentions or mentions-trusted)",
+  "cmd.enable.usage": "Usage: /enable <chatId> <all|mentions|mentions-trusted|trusted-only>",
   "cmd.enable.ok": "✅ Channel {chatId} enabled (mode: {mode})",
   "cmd.enable.notify": "Channel {chatId} enabled ({mode})",
   "cmd.disable.usage": "Usage: /disable <chatId>",
@@ -42,9 +43,29 @@ const en: Record<MessageKey, string> = {
   "cmd.channels.empty": "No channels configured",
   "cmd.trusted.list": "Trusted users ({count}):\n{users}",
   "cmd.trusted.none": "None",
-  "cmd.toggletools.ok": "🔧 Tool calls {state} in remote messages",
+  "cmd.toggletools.ok": "🔧 Global tool calls {state} in remote messages",
   "cmd.toggletools.hidden": "hidden",
   "cmd.toggletools.shown": "shown",
+"cmd.togglefooter.ok": "📝 Status footer {state} in replies",
+  "cmd.togglefooter.hidden": "hidden",
+  "cmd.togglefooter.shown": "shown",
+  "cmd.togglemention.ok": "📣 Mentioning the asker at the top of final answers: {state}",
+  "cmd.togglemention.on": "on",
+  "cmd.togglemention.off": "off",
+  "cmd.toggletags.ok": "🏷 Tagging people the answer names: {state}",
+  "cmd.toggletags.on": "on",
+  "cmd.toggletags.off": "off",
+  "cmd.togglereads.ok": "👁 Read receipts: {state}",
+  "cmd.togglereads.on": "on — senders see their message as read",
+  "cmd.togglereads.off": "off — the bridge never marks anything read",
+  "cmd.toggletools.usage": "Usage: /toggletools [on|off|status] (no argument = toggle)",
+  "cmd.toggletools.status": "🔧 Global tool flow: {state} ({reason}); grouping: {grouping}",
+  "cmd.toggletools.reason.default": "default shown",
+  "cmd.toggletools.reason.globalHide": "global hide switch",
+  "cmd.toggletools.grouping.card": "timeline card",
+  "cmd.toggletools.grouping.stream": "per-turn messages",
+  "cmd.toggletools.grouping.configOff": "config off",
+  "cmd.toggletools.grouping.noSeam": "edit seam missing",
   "cmd.revoke.usage": "Usage: /revoke <userId> or /revoke <transport:userId>",
   "cmd.revoke.ok": "🔓 Revoked trust for {userId}",
   "cmd.revoke.notify": "Revoked: {userId}",
@@ -298,6 +319,7 @@ const en: Record<MessageKey, string> = {
     "• `/reload` — restart the pi process (after installing extensions / changing config); `/reload all` — restart every process of this instance (idle ones only, busy skipped)",
   "cmd.help.group.bridge":
     "**Bridge-only commands** (not in the pi TUI; implemented by this project):\n" +
+    "(Element Web swallows `/help` in its composer — type `/commands` if `/help` never arrives.)\n" +
     "\n" +
     "【Session navigation & recap】\n" +
     "• `/sessions` — list recent sessions (by modification time)\n" +
@@ -389,6 +411,8 @@ const en: Record<MessageKey, string> = {
   // ── router ────────────────────────────────────────────────────────────
   "common.unknownError": "unknown error",
   "router.turn.failed": "❌ Turn failed: {message}",
+  "router.turn.empty": "⚠️ No answer this turn — context ran out or the model returned nothing. Send your message again.",
+  "router.turn.empty.compacted": "⚠️ No answer this turn — the context filled up and was compacted. Send your message again, or /compact first.",
   "router.attach.inject": "The user sent attachment(s) (view them with the read tool):",
   "router.attach.inject.sourced": "Attachment(s) from {user} in room {room} (view them with the read tool):",
   "router.quote.prefix": "\"Quoted from @{user}'s earlier message: {excerpt}\"",
@@ -406,7 +430,7 @@ const en: Record<MessageKey, string> = {
   "router.attach.saved": "📎 Attachment saved: {path} ({bytes})\nIt will be attached automatically with your next message.",
   "router.payload.unsupported":
     "🤷 Unsupported message type ({msgtype}) — ignored. You can send text, images and files directly.",
-  "router.enable.usage": "Usage: /enable <all|mentions|trusted-only> (in this room)",
+  "router.enable.usage": "Usage: /enable <all|mentions|mentions-trusted|trusted-only> (in this room)",
   "router.unknownRoom.notice":
     "🤝 This bot was invited to group {room}, which is not bound to any project — per the safe default it stays silent. Bind it as a project room to activate it (claim flow in progress, spec #299).",
   "pmctl.new.metaFailed": "\n⚠️ Failed to write project-room metadata (the project was still created): {message}",
@@ -427,8 +451,21 @@ const en: Record<MessageKey, string> = {
   "collab.mailbox.digest":
     "📬 Room updates since your last turn ({count}{droppedSuffix}):\n{lines}\n\n—— Current message below ——\n{text}",
   "collab.mailbox.droppedSuffix": ", plus {count} older dropped (cap)",
-  "collab.tools.usage": "Usage: /toggletools <auto|on|off> (project rooms only; auto=by room kind, on/off=override)",
-  "collab.tools.ok": "✅ Tool-call display for this room: {mode}",
+  "collab.tools.usage": "Usage: /toggletools <auto|on|off|status> (project rooms only; auto=by room kind, on/off=override)",
+  "collab.tools.ok": "✅ Tool flow for this room set to {mode} (now: {visibility}, reason: {reason})",
+  "collab.tools.status": "🔧 Tool flow for this room: {visibility} ({reason}); grouping: {grouping}",
+  "collab.tools.visibility.shown": "shown",
+  "collab.tools.visibility.hidden": "hidden",
+  "collab.tools.grouping.card": "timeline card",
+  "collab.tools.grouping.stream": "per-turn messages",
+  "collab.tools.grouping.configOff": "config off",
+  "collab.tools.grouping.noSeam": "edit seam missing",
+  "collab.tools.reason.owner": "owner single-bot room",
+  "collab.tools.reason.guest": "guest collaboration room",
+  "collab.tools.reason.peerBot": "peer bot in the registry",
+  "collab.tools.reason.roomOn": "forced on for this room",
+  "collab.tools.reason.roomOff": "forced off for this room",
+  "collab.tools.reason.globalHide": "global hide switch",
   "collab.mailbox.restartGap": "⚠️ This process restarted at {at}; room messages during the gap may be missing from the incremental mailbox.",
   "pmctl.share.usage": "Usage: /pmctl share <project> <bot MXID> (invite the peer bot into that project room; it onboards via its own claim flow)",
   "pmctl.share.ok": "✅ Invited {mxid} into project room {room}. Once it accepts, its management room gets the claim card.",
@@ -436,7 +473,8 @@ const en: Record<MessageKey, string> = {
   "pmctl.wt.usage": "Usage: /pmctl wt <project> <branch> (open a worktree of that repo at <root>/<name>-<branch> and create a project room)",
   "pmctl.wt.exists": "❌ Directory already exists: {dir} (pick another branch or clean up first)",
   "pmctl.wt.fail": "❌ Worktree creation failed: {message}",
-  "router.enable.allAdminOnly": "❌ The all mode is admin-only (use trusted-only or mentions instead)",
+  "router.enable.allAdminOnly":
+    "❌ The all mode is admin-only (use trusted-only, mentions or mentions-trusted instead)",
   "router.enable.ok": "✅ Room enabled (mode: {mode})",
   "router.multiproject.forbidden": "❌ Not allowed (only trusted users can toggle multi-project mode)",
   "router.multiproject.currentOn": "multi-project mode (on)",
@@ -445,6 +483,9 @@ const en: Record<MessageKey, string> = {
   "router.multiproject.switched": "✅ Multi-project mode {state}.\nTakes effect on restart: run `pi-courier restart` ({detail})",
   "router.multiproject.detailOn": "after restart, the management room / project rooms /pmctl become available",
   "router.multiproject.detailOff": "after restart, every room connects straight to the default pi",
+  "router.channels.inertKey": "• ⚠️ alias key — nothing matches this; use the room id",
+  "router.channels.guarded": "• 🔒 path guard on {workdir} (tool calls outside it are refused)",
+  "router.channels.bound": "• 📁 bound to {workdir}",
   "router.multiproject.usage":
     "Current: {current}\n\nUsage:\n/multiproject on  — enable multi-project (restart to apply)\n/multiproject off — back to single-project (restart to apply)",
   "router.login.forbidden": "❌ Not allowed (only the admin can manage provider logins)",
@@ -506,17 +547,23 @@ const en: Record<MessageKey, string> = {
     "• `/auth` — view saved provider credentials\n" +
     "\n" +
     "【Permissions & rooms】(trusted users)\n" +
-    "• `/enable <room> <all|mentions|trusted-only>` — enable the bot in a room (in a group chat, sending `/enable <mode>` alone enables that group; the `all` mode requires the admin)\n" +
+    "• `/enable <room> <all|mentions|mentions-trusted|trusted-only>` — enable the bot in a room (in a group chat, sending `/enable <mode>` alone enables that group; the `all` mode requires the admin; `mentions-trusted` answers only mentions from trusted users)\n" +
     "• `/disable <room>` — disable a room\n" +
     "• `/channels` — list enabled rooms and their modes\n" +
     "• `/trusted` — list trusted users\n" +
     "• `/revoke <user>` — revoke a user's trusted status\n" +
     "• `/toggletools` — toggle tool-call visibility (when hidden, tool calls stop appearing in the chat)\n" +
+    "• `/togglefooter` — toggle the status footer (the `📂 path · 📜 context · 🤖 model` line under each final answer)\n" +
+    "• `/togglemention` — toggle tagging the asker (`@user:server` plus a real mention, so they get notified) at the top of each final answer\n" +
+    "• `/toggletags` — toggle tagging the people an answer mentions by hand (`@claude`, `@ada:example.org`): each handle that matches a member of this room is prepended and notified too\n" +
+    "• `/togglereads` — toggle read receipts (the `seen` marker that tells the sender the bridge read their message; on by default)\n" +
     "\n" +
     "【Multi-project & projects】(management room)\n" +
     "• `/multiproject on|off` — multi-project mode toggle (restart to apply)\n" +
     "• `/pmctl new <name> <path>` — create a project\n" +
     "• `/pmctl list` — project list\n" +
+    "• `/pmctl bind <#alias|room ID> <path>` — give that channel its own pi process, rooted at <path>\n" +
+    "• `/pmctl guard <#alias|room ID|name> <on|off>` — keep that channel's tool calls inside its bound directory, or release it (admin room)\n" +
     "• `/pmctl show|rm|mv|rename` — project details / delete / move / rename (rm needs a second confirmation; after confirming, the process stops and the bot leaves the room)\n" +
     "\n" +
     "**Pairing**: DM the bot for the first time → a 6-digit code appears in the bot's terminal and the management room → enter it in the chat where you received the prompt to become a trusted user (the first trusted user = admin). Group chats are enabled by a trusted user sending `/enable <mode>` in the group.",
@@ -574,6 +621,8 @@ const en: Record<MessageKey, string> = {
     "📁 **Project management** (this room only)\n" +
     "• `/pmctl new <name> [path]` — create a project (creates a private room and invites you)\n" +
     "• `/pmctl list` — project list\n" +
+    "• `/pmctl bind <#alias|room ID> <path>` — give that channel its own pi process, rooted at <path>\n" +
+    "• `/pmctl guard <#alias|room ID|name> <on|off>` — keep that channel's tool calls inside its bound directory, or release it (admin room)\n" +
     "• `/pmctl show|rm|mv|rename` — project details / delete / move / rename\n\n" +
     "⚡ **Common commands**\n" +
     "• `/stop` — stop the current task\n" +
@@ -645,7 +694,9 @@ const en: Record<MessageKey, string> = {
   "pmctl.statusLazy": "⏸️ not started (lazy)",
   "pmctl.list": "**Project list** ({count}):\n{lines}",
   "pmctl.show.usage": "Usage: /pmctl show <project name|room ID>",
-  "pmctl.notFound": "❌ Project not found: {target} (use /pmctl list)",
+  "pmctl.listGuarded": "🔒 guarded",
+  "pmctl.rm.guarded": "❌ {name} is guarded in {workdir} — /pmctl rm would drop the record and leave that directory guarded by nobody.\nUse /pmctl guard {name} off first, then /pmctl unbind to release the room and keep the directory named.",
+"pmctl.notFound": "❌ Project not found: {target} (use /pmctl list)",
   "pmctl.show.ok":
     "📁 Project: {name}\n• room: {room}\n• workdir: {workdir}\n• status: {status}\n• session: {session}\n• presets: {presets}",
   "pmctl.show.noPresets": "none (follows the global defaults)",
@@ -661,6 +712,31 @@ const en: Record<MessageKey, string> = {
   "pmctl.rm.confirm":
     "⚠️ Delete project \"{name}\"?\n\nSend `/pmctl rm {name}` again to confirm.\nOnce confirmed, I stop the process and leave that room.\n(send `/pmctl rm cancel` to cancel)",
   "pmctl.mv.usage": "Usage: /pmctl mv <project name|room ID> <new path> (relative paths resolve against the project root)",
+  "pmctl.bind.usage": "Usage: /pmctl bind <#alias|room ID> <path> — give that room its own pi process, rooted at <path>. Relative paths resolve against the project root.",
+  "pmctl.bind.done": "✅ Bound {roomId}\n• working directory: {workdir}\n• path guard: {guard}",
+  "pmctl.bind.moved": "✅ Re-bound {roomId} to {workdir}\n• the running instance is stopped; the next message starts in the new directory\n• path guard: {guard}",
+  "pmctl.bind.guardOn": "ON — tool calls reaching outside the directory are refused (a path check, not a container)",
+  "pmctl.bind.guardOff": "off (directory only — a separate cwd is not confinement)",
+  "pmctl.bind.guarded": "❌ {workdir} is already guarded{name} — one directory can be guarded for one room only. Point this one at a subdirectory, or /pmctl guard it off first.",
+  "pmctl.bind.unknownRoom": "❌ No room found for {target} — pass a room id (!…), an alias (#…) the homeserver can resolve, or a bound project name.",
+  "pmctl.bind.symlink": "❌ Refusing to guard {path}: it is a symlink to {real}. A guard root has to be the directory itself, so that one path names one confined area — bind the real path instead.",
+  "pmctl.bind.bridgeState": "❌ Refusing to guard {path}: it covers the bridge's own config, state or credential directory, so the guard would be enforcing from inside the thing it confines.",
+  "pmctl.bind.nested": "❌ {workdir} contains or sits inside the guarded directory of {name} — a nested guard lets one session write into the other's root. Pick a directory outside it.",
+  "pmctl.bind.sharedInstance": "off (directory only — and while single-project mode is on this room shares the one pi process; /pmctl guard on gives it a process of its own)",
+  "pmctl.unbind.guarded": "❌ {name} is guarded, and unbinding would take the confinement away from a live session. Run /pmctl guard {room} off first — the directory and its files are left alone either way.",
+  "pmctl.guard.rootGone": "❌ {path} can no longer be a guarded directory ({why}). The session was not started rather than started without its guard: /pmctl mv it to a usable directory, or /pmctl guard it off on purpose.",
+  "pmctl.bind.notAbsolute": "❌ A guard root must be an absolute path: {path}",
+  "pmctl.bind.missing": "❌ That directory does not exist yet: {path}\nCreate it first — a guard is set on a directory you meant, not typed into being by mistake.",
+  "pmctl.bind.notDirectory": "❌ That is not a directory: {path}\nA guard can only be set on a directory, not on a file.",
+  "pmctl.bind.tooBroad": "❌ Refusing to guard {path}: a root that broad contains everything, which is the same as guarding nothing.",
+  "pmctl.bind.credentials": "❌ Refusing to guard {path}: it covers your {what} directory, so it protects nothing worth naming.",
+  "pmctl.bind.containsBridge": "❌ Refusing to guard {path}: it contains the bridge itself ({bridge}), which would let a session edit the bridge, its config and its keys.",
+  "pmctl.unbind.usage": "Usage: /pmctl unbind <#alias|room ID|project name> (the directory and its files are left alone)",
+  "pmctl.unbind.done": "✅ Released {name} — its own process is stopped, the room is back on the default instance\n• directory left untouched: {workdir}",
+  "pmctl.guard.win32": "❌ No path guard is available on Windows. Its rules are POSIX path rules — /usr, /etc, symlinks, $HOME — and they do not describe this filesystem, so arming one here would report protection that is not there. Run the bridge under Linux (WSL counts) for a guarded room.",
+  "pmctl.guard.usage": "Usage: /pmctl guard <#alias|room ID|project name> <on|off>",
+  "pmctl.guard.on": "🔒 Path guard on for {name} in {workdir}\n• from the next message on, tool calls reaching outside that directory are refused (AGENTS.md: {instructions}); the guard lives in the instance, not in the working directory\n• it checks paths, it does not contain: same user, same filesystem — think fence, not sandbox",
+  "pmctl.guard.off": "🔓 Path guard off for {name} (it keeps its own instance in {workdir})",
   "pmctl.pathEscape": "❌ Path escapes the project root: {path}\nUse a name inside the project root; for a location elsewhere, pass an absolute path or one starting with ~/",
   "pmctl.mv.done":
     "🚚 Project \"{name}\" moved\n• new workdir: {workdir}\n• the session restarts (the old session stays in the old directory's {sessionDir})",
@@ -774,6 +850,7 @@ Usage:
                        pi-courier logs <project> [project...] [--level debug|info|warn|error]
   pi-courier disable   uninstall the service (stop + remove from autostart + delete the unit file)
   pi-courier update    update this project (git pull + install deps + rebuild)
+  pi-courier verify    how this account's encryption looks from the outside (--json machine-readable)
   pi-courier doctor    local health check & report (--fix safe fixes / --json machine-readable /
                        --offline skip network checks)
   pi-courier -v        show the installed version (--version / version also work)
@@ -781,6 +858,60 @@ Usage:
 Note: pi itself is installed and upgraded independently on the system
 (npm i -g @earendil-works/pi-coding-agent); this project only ever updates itself.`,
   "cli.unknownCommand": "\n❌ Unknown command: {cmd}",
+  "verify.status.user": "Account: {userId}",
+  "verify.status.noIdentity": "No cross-signing identity published — nothing can mark this account's devices as verified.",
+  "verify.status.identityLine": "  identity  {usage}  {keyId}  valid until {validUntil}",
+  "verify.status.deviceSigned": "  device    {deviceId}  signed by {signers}",
+  "verify.status.deviceUnsigned": "  device    {deviceId}  unsigned — signers: {signers}",
+  "verify.status.noSigners": "none",
+  "verify.status.bundlePresent": "Local key bundle: {path} (mode {mode})",
+  "verify.status.bundleWorldReadable": "Local key bundle: {path} (mode {mode}) — readable by others, tighten it",
+  "verify.status.bundleMissing": "Local key bundle: none at {path}",
+  "verify.status.noConfig": "❌ Nothing configured yet — run `pi-courier setup` first.",
+  "verify.status.failed": "❌ Could not read the account's keys: {message}",
+  "verify.canonical.noFloats": "canonical JSON has no floating point numbers",
+  "verify.canonical.unsupported": "cannot put a value of type {type} into signed JSON",
+  "verify.sign.noDevices": "❌ this account publishes no device to sign — nothing was done. The bridge's own device appears once it has logged in.\n",
+  "verify.devices.queryFailed": "cannot read this account's devices (HTTP {status}): {error}",
+  "verify.httpError": "HTTP {status}",
+  "verify.bootstrap.keyIdCollision": "refusing to upload: cross-signing key {keyId} collides with an existing device id",
+  "verify.bootstrap.usage": "\n`pi-courier verify --bootstrap` gives the account a cross-signing identity and signs the bridge's own device with it — that signature is what clears the \"unverified\" warning in other clients. Keys are generated here and written to {path} (0600); the server only ever sees public parts.\n",
+  "verify.bootstrap.plan": "Plan\n  1. generate master / self-signing / user-signing keys locally\n  2. save the private keys to {path} (0600) — before anything leaves this machine\n  3. upload them (POST /keys/device_signing/upload, PUT if this server insists)\n  4. sign {count} device(s) with the self-signing key\n  5. push those signatures (POST /keys/signatures/upload)\n",
+  "verify.bootstrap.dryRun": "\n--dry-run: nothing was uploaded. What would go up:\n{payload}\n",
+  "verify.bootstrap.uiaaNeeded": "\nThe homeserver wants user-interactive auth for this upload (offered: {types}). Pass --password-file <path on 0600>, or run it in a terminal where you can type it.\n",
+  "verify.bootstrap.passwordPrompt": "Password for {userId} (input hidden): ",
+  "verify.bootstrap.uploadFailedKept": "The key bundle is kept at {path}: nothing was published, so the account is unchanged. Fix the cause and run `verify --bootstrap --force` again, or delete that file to start from scratch.\n",
+  "verify.bootstrap.identityUploaded": "  identity uploaded ({method})\n",
+  "verify.bootstrap.deviceSigned": "  device {deviceId} signed\n",
+  "verify.bootstrap.signatureRejected": "  ❌ {deviceId}: {error}\n",
+  "verify.bootstrap.saved": "  keys saved to {path} (0600)\n",
+  "verify.bootstrap.bundleWriteFailed": "\u274c cannot write the key bundle to {path}: {error}\nNothing was uploaded — an identity whose private keys cannot be stored locally is an identity you cannot use or reset.\n",
+  "verify.bootstrap.bundleBackup": "  previous bundle kept at {path}\n",
+  "verify.bootstrap.bundleBackupFailed": "\u274c --force would replace {path} and the copy to {backup} failed: {error}\nNothing was uploaded or changed.\n",
+  "verify.bootstrap.forcePrompt": "\u26a0\ufe0f  --force resets a cross-signing identity: this account's existing identity is replaced, every device that verified against it has to verify again, and the current key bundle is overwritten (a copy is kept at {backup}).\nType yes to continue: ",
+  "verify.bootstrap.forceNeedsTerminal": "\u274c --force needs a yes, and there is no terminal to ask for one in. Re-run interactively, or add --yes when nothing else can do it.\n",
+  "verify.bootstrap.forceNotConfirmed": "Cancelled — the existing identity and key bundle are untouched.\n",
+
+  "verify.bootstrap.backUp": "\nBack that file up. Without it the identity cannot sign anything new, and other clients will see a reset the next time you bootstrap.\n",
+  "verify.bootstrap.bundleExists": "❌ {path} already holds a key bundle; uploading again would orphan the identity it describes.\n",
+  "verify.bootstrap.identityExists": "❌ this account already has a cross-signing identity ({keyId}). Bootstrap only creates one — resetting an identity is something to do deliberately in the client you normally verify with.\n",
+  "verify.bootstrap.selfCheckFailed": "❌ self-check failed: the {part} signature does not verify against its own public key. Nothing was uploaded.\n",
+  "verify.bootstrap.cancelled": "Cancelled — nothing was uploaded.\n",
+  "verify.bootstrap.done": "\nDone — Element needs a minute (and often a reopen) before it shows the device as verified.\n",
+  "verify.bootstrap.noDevices": "❌ this account publishes no devices, so there is nothing to sign — log the bridge in first (it creates its device keys on start).\n",
+  "verify.bootstrap.noSuchDevice": "❌ no device {deviceId} on this account. Known: {known}.\n",
+  "verify.bootstrap.passwordFilePermissive": "warning: {path} is readable by group or other (mode {mode}) — chmod 600 it, or the password is as good as public\n",
+  "verify.bootstrap.passwordFileUnreadable": "❌ cannot read {path} — pass a file you can read (and keep it 0600).",
+  "verify.usage.badFlag": "❌ unknown option {flag} for `pi-courier verify`. Known: --json, --bootstrap, --dry-run, --force, --yes, --sign [device…], --device <id>, --password-file <path>.",
+  "verify.usage.flagTakesNoValue": "❌ {flag} takes no value — drop the `=` and what follows it.",
+  "verify.usage.missingValue": "❌ {flag} needs a value, e.g. `{flag} <value>`.",
+  "verify.usage.unexpectedArgument": "❌ unexpected argument {argument} — `pi-courier verify` takes no bare arguments (device ids go after --sign).",
+  "verify.sign.usage": "\nSigning devices with the self-signing key from {path}.\n",
+  "verify.sign.alreadySigned": "  device {deviceId} already signed — nothing to do\n",
+  "verify.sign.summary": "\n{signed} signed, {already} already were, {failed} failed.\n",
+  "verify.sign.noBundle": "❌ no key bundle at {path} — run `pi-courier verify --bootstrap` once to create the identity.\n",
+  "verify.sign.bundleIncomplete": "❌ {path} holds no usable self-signing key, so nothing can be signed with it.\n",
+
   "cli.enable.nodeTooOld":
     "⚠️  Node is v{version}; pi's undici needs Node >= 21. Install v24 via nvm and re-run this command.",
   "cli.enable.unitWritten": "📝 Wrote {path}",
