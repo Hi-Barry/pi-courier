@@ -263,7 +263,7 @@ pi-courier enable     # 安装 systemd 服务:开机自启 + 立即启动(Linux;
 | `/reload` | 重启 pi(装完扩展/配置后);`/reload all` 重启本实例全部空闲 pi 进程 |
 | `/help` | 完整帮助 |
 
-**bridge 管理命令**:`/trusted`、`/revoke <userId>`、`/channels`、`/enable [chatId] <模式>`、`/disable <chatId>`、`/toggletools`(项目房内:`/toggletools <auto|on|off>` 按房间覆盖工具流显示 —— auto=owner 房开/guest 协作房关,spec #299)
+**bridge 管理命令**:`/trusted`、`/revoke <userId>`、`/channels`、`/enable [chatId] <模式>`、`/disable <chatId>`、`/toggletools`(项目房内:`/toggletools <auto|on|off|status>` 按房间覆盖工具流显示 —— `auto`=owner 房显示、guest 房或登记簿有对端 bot 时隐藏;`on`/`off` 强制显示/隐藏;`status` 显示生效原因与分组。DM 内 `/toggletools [on|off|status]` 控制全局,不带参数为切换;spec #299/#366)
 
 **其他任何 `/` 开头的内容**都直接透传给 pi —— 扩展命令、`/skill:名称`、提示词模板由 pi 展开。普通文本就是正常对话。
 
@@ -278,11 +278,18 @@ pi-courier enable     # 安装 systemd 服务:开机自启 + 立即启动(Linux;
 
 **队列何去何从,提前说明**:0.3.8 起 `/stop` 与 `/interrupt` 对齐 TUI 的 Esc —— 先**清空队列**再中止,回复中逐条列出被清掉的消息,不会有消息悄悄消失。pi 低于 0.84.4(无 `clear_queue` RPC)时保持旧有行为:队列保留并在**下一轮**生效,回复会显式注明(`⚠️ 队列中仍有 N 条消息将在下一轮生效`)。0.5.0 起连**非自愿**丢失也可见:子进程重启(/reload、崩溃拉起)时若队列非空,bot 主动发 `⚠️ 子进程重启,队列中 N 条消息未执行` 逐条清单——自己 `/stop` 清掉的不告警。服务级重启(systemd/机器重启)同样覆盖,限**多工程模式的项目房**:队列快照落盘状态目录(Linux:`~/.local/state/pi-courier/queue-snapshots.json`;Windows:`%APPDATA%\pi-courier\state\queue-snapshots.json`),下次启动逐项目房补发 `⚠️ 服务重启,队列中 N 条消息未执行`,发完即清(被 `/reload` 报过的队列绝不二次误报;单工程默认进程不在覆盖范围——它绑定的是运行时私聊)。
 
-### 工具循环聚合:一张「工作中」的卡片持续刷新
+### 工具调用时间线：一个任务一张卡
 
-agent 跑长任务时,工具循环的**中间回合不再逐条刷屏**:首回合发一张「工作中」卡片,**卡里只有工具调用行**,之后的每个中间回合对**同一张卡就地编辑刷新**(Matrix 消息编辑,MSC2676;Element X / Element Web / FluffyChat 均就地渲染)—— 进度一眼可见,手机通知不再被中间轮轰炸。模型夹在工具调用之间的**旁白文本不进卡**:它独立成一条普通消息,当前工具卡就此定稿,后续工具调用开新卡继续刷新。**终答回合**照旧是独立新消息(挂状态脚注),重要结论的通知不会被编辑吞掉。用不支持编辑的旧客户端?你看到的是带 `* ` 前缀的全文 fallback,内容一点不少。卡片内容逼近单条消息上限(4000 字符)时自动**定稿旧卡、开新卡继续**(任意时刻只有最新一张卡会被刷新);编辑失败自动**退回逐条发消息**的旧行为,内容绝不丢。`/toggletools` 隐藏工具行(hideToolCalls)时聚合整体旁路,与旧版逐字节一致。
+agent 跑长任务时,**整个 run 只维护一张进度卡**:工具调用行与模型夹在中间的**旁白按发生顺序追加进同一张卡**,并就地编辑刷新(Matrix 消息编辑,MSC2676;Element X / Element Web / FluffyChat 均就地渲染)。`write`、多行 `bash`、`edit` 也只占卡里一行,**不再各自独立成消息、不再打断卡片**。**终答**仍是独立新消息(挂状态脚注),重要结论的通知不会被编辑吞掉。用不支持编辑的旧客户端?你看到的是带 `* ` 前缀的全文 fallback,内容一点不少。
 
-**部署提示(Synapse 限速)**:聚合会让 bot 的发帖频率显著升高(一次 N 轮工具循环 ≈ N 次编辑)。Synapse 默认按账号限速 `rc_message`(0.2 条/秒,突发 10)—— 被限速的最坏表现是**编辑延迟到达**:卡片刷新变慢,但编辑总会收敛到最终态,内容不丢(真不支持编辑时还有自动降级兜底)。自建 homeserver 可二选一豁免 —— 全局调高 `homeserver.yaml`:
+- **错误/自动重试不清卡**:失败行作为独立消息直达,当前卡继续;重试成功后工具调用接着追加。
+- **只有逼近单条消息上限(4000 字符)才滚动**:定稿旧卡、开新卡继续;任意时刻只有最新一张卡可编辑。
+- **编辑失败**按 1/2/4/8/16 秒退避重试;耗尽后带未落卡内容换新卡;finalize 最多等 2 秒就放行终答,失败再批量补发,内容不丢。
+- **隐藏工具行**:`/toggletools off`(或全局 `hideToolCalls`)只过滤工具行,旁白仍进卡;不是退回逐条。
+- `/toggletools status` 查看当前可见性、原因与分组模式(时间线卡/逐条)。
+- 想退回旧版逐条模式:`aggregateToolTurns: false`(见下)。
+
+**部署提示(Synapse 限速)**:时间线会让 bot 的发帖频率升高(一次 N 轮工具循环 ≈ N 次编辑,另有 3 秒编辑节流)。Synapse 默认按账号限速 `rc_message`(0.2 条/秒,突发 10)—— 被限速时编辑会延迟,桥按 1/2/4/8/16 秒退避重试;重试耗尽会换新卡,finalize 最多等 2 秒后放行终答,内容不丢。自建 homeserver 可二选一豁免 —— 全局调高 `homeserver.yaml`:
 
 ```yaml
 rc_message:
@@ -352,7 +359,7 @@ bash 回帖(`!` / `!!` / `/bash`)发帖前会截断输出:上限 `bashOutputLimi
 { "bashOutputLimit": 50000 }
 ```
 
-工具调用行(`🔧 bash (command=...)`)里每个参数值的展示上限是 `toolCallArgLimit` 字符(默认 100)。配置值超过 500 按 500 使用(超限部分直接忽略);小于 1 的数值、NaN 等非法值回落默认,大于等于 1 的小数向下取整。逐条回复与聚合活卡共用这一上限;该字段同样**不进** setup 向导,手编后重启生效:
+工具调用行(`🔧 bash (command=...)`)里每个参数值的展示上限是 `toolCallArgLimit` 字符(默认 100)。配置值超过 500 按 500 使用(超限部分直接忽略);小于 1 的数值、NaN 等非法值回落默认,大于等于 1 的小数向下取整。逐条回复与时间线卡共用这一上限;该字段同样**不进** setup 向导,手编后重启生效:
 
 ```json
 { "toolCallArgLimit": 200 }
@@ -586,6 +593,9 @@ pi-courier start               # 启动
 pi-courier disable             # 卸载服务
 pi-courier update              # 更新 pi-courier 自身
 pi-courier doctor              # 本地体检与健康报告(--fix 修安全项 / --json 机器可读 / --offline 跳过网络检查)
+pi-courier verify              # 从外部视角看这个账号的加密状态(--json 机器可读)
+pi-courier verify --bootstrap  # 给账号生成 cross-signing 身份并签自己那台(些)设备
+pi-courier verify --sign [设备]  # 用包里的私钥给还缺签名的设备补签
 pi-courier -v                  # 显示当前版本(--version/version 亦可)
 ```
 
@@ -625,6 +635,55 @@ pi-courier restart
 ```
 
 pi.dev 托管安装(`~/.pi/agent`)同样支持:pi-courier 会把 `bin/pi` 包装脚本自动解析到当前版本的真实 JS 入口,pi 升级后无需改配置(0.3.1 起)。
+
+### Verify:别人怎么看这个账号的加密
+
+```bash
+pi-courier verify           # 设备、谁签过它们、cross-signing 身份、本地密钥包
+pi-courier verify --json    # 同一份报告,机器可读
+```
+
+一页只读事实,说的是桥登录的那个账号:有哪些设备、每台的签名者是谁、账号有没有发布
+cross-signing 身份及其有效期、本地密钥包在不在且权限够不够紧。这里「已签名」指的是
+被本账号的 self-signing key 签过 —— 正是客户端所谓「已验证」;设备自己的签名也会
+显示,但每台设备都自签,所以它不算证据。它不写任何东西,也绝不打开 crypto store。
+Element 那句「此会话未验证」需要一个可比对的身份;`verify` 告诉你有没有。
+
+### 给桥一个 cross-signing 身份
+
+```bash
+pi-courier verify --bootstrap --dry-run   # 本地生成并自检密钥,什么都不上传
+pi-courier verify --bootstrap             # 上传身份,并用它签桥自己那台(些)设备
+```
+
+这就是写的那一半,也是让警告消失的那一步:本地生成三把 Ed25519 密钥,master 签
+self-signing 与 user-signing,三份一起上传(`POST /keys/device_signing/upload`,服务端只认 PUT
+就用 PUT),
+再用 self-signing key 去签本账号自己的设备文档(`POST /keys/signatures/upload`)。
+私钥写到 `~/.local/state/pi-courier/cross-signing.json` —— 文件 0600,命令也会当面
+提醒:请备份,丢了它就是丢了这份身份。
+
+通常不需要密码:MSC3967 规定「首次」上传 cross-signing 密钥不要求 UIA,所以只有
+这个 homeserver 主动要的时候才问 —— 走 `--password-file <路径>` 或终端隐藏输入,
+用一次,绝不写进日志与返回值。也不需要设备亲自签一次:MSC1756 说 master key
+「可以(may)」被设备签,而当前锁定的 crypto 绑定根本没有对外签名入口。
+
+```bash
+pi-courier verify --sign                 # 给所有还没签上的设备补签名
+pi-courier verify --sign ABCDEFG1        # …或只签这一台
+```
+
+来了新设备(state 目录被清、换了 `XDG_STATE_HOME`)就用密钥包里那把 self-signing
+key 去签,绝不另起一份身份:`--sign` 只读包里的私钥、补上缺的签名,签过的不碰。
+
+`--device <id>` 只签指定那一台,默认签账号名下所有设备。本地已有密钥包时命令拒绝
+运行,账号已有 cross-signing 身份时也拒绝 —— 重置身份是件需要想清楚的事。
+`--force` 可以越过这两道,但它是「重置」而不是「绕过检查」:所有验证过旧身份的
+设备都要重新验证,所以它会当面要一个 `yes`(没有终端可问时加 `--yes`),并在覆盖
+前把旧密钥包留底成 `cross-signing.json.bak`。私钥在任何字节离开本机之前就已落盘,
+因此跑到一半被打断,也不会留下「身份已发布、本地无私钥」的账号。emoji(SAS)验证在这层 crypto 上仍然
+做不到:没有任何已发布的 Node 绑定会说 `m.key.verification.*`。这背后的实测都记在
+`docs/specs/verify-device.md`。
 
 ### 进程挂了怎么办:systemd 与看门狗
 

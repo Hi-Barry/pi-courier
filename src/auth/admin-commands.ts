@@ -43,6 +43,10 @@ export interface AdminCommandInput {
   chatId?: string;
   /** Current tool-call visibility (read by the caller before dispatch). */
   hideToolCalls?: boolean;
+  /** Current grouping mode (spec #366): card timeline vs legacy per-turn. */
+  toolGrouping?: "card" | "stream";
+  /** Why grouping is stream: config-off / no-seam; card carries no reason. */
+  toolGroupingReason?: "card" | "config-off" | "no-seam";
 }
 
 export interface AdminCommandResult {
@@ -184,7 +188,37 @@ export function handleAdminCommand(auth: ChallengeAuth, input: AdminCommandInput
     }
 
     case "/toggletools": {
-      const next = !input.hideToolCalls;
+      const arg = parts[1]?.toLowerCase();
+      if (arg === "status") {
+        const shown = input.hideToolCalls !== true;
+        const groupingLabel =
+          input.toolGrouping === "stream"
+            ? t("cmd.toggletools.grouping.stream")
+            : t("cmd.toggletools.grouping.card");
+        const groupingReason =
+          input.toolGroupingReason === "config-off"
+            ? t("cmd.toggletools.grouping.configOff")
+            : input.toolGroupingReason === "no-seam"
+              ? t("cmd.toggletools.grouping.noSeam")
+              : "";
+        const grouping = groupingReason ? `${groupingLabel}(${groupingReason})` : groupingLabel;
+        return handled({
+          replies: [
+            t("cmd.toggletools.status", {
+              state: shown ? t("cmd.toggletools.shown") : t("cmd.toggletools.hidden"),
+              reason: shown ? t("cmd.toggletools.reason.default") : t("cmd.toggletools.reason.globalHide"),
+              grouping,
+            }),
+          ],
+          notifications: [],
+          effects: [],
+        });
+      }
+      if (arg !== undefined && arg !== "on" && arg !== "show" && arg !== "off" && arg !== "hide") {
+        return handled({ replies: [t("cmd.toggletools.usage")], notifications: [], effects: [] });
+      }
+      const current = input.hideToolCalls === true;
+      const next = arg === undefined ? !current : arg === "off" || arg === "hide";
       return handled({
         replies: [t("cmd.toggletools.ok", { state: next ? t("cmd.toggletools.hidden") : t("cmd.toggletools.shown") })],
         notifications: [],
