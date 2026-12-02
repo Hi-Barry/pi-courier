@@ -343,6 +343,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     });
   }
 
+  // ---- scheduled tasks: paths (spec #401) ----------------------------------
+  // Declared here because every spawn site needs them: the `-e` arg, the
+  // per-instance child environment, and the ProjectManager a few lines below.
+  const schedPaths = schedulePaths(stateDir);
+
   // ---- pi RPC -------------------------------------------------------------
   // --continue: resume the most recent session on restart (same as `pi -c`),
   // so bridge/service restarts and /reload keep the conversation context.
@@ -377,6 +382,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     cliPath,
     cwd: workdir,
     args: rpcArgs,
+    // 调度器子环境与 `-e` 同处必配:工具能加载但读不到收件箱,就只会回一句
+    // 「未接线」,模型随即自己写 systemd 单元顶上去。共享 default 实例按
+    // `default` 身份上报房间(spec #401 §3)。
+    env: schedulerChildEnv(schedPaths, DEFAULT_INSTANCE_KEY),
     // 组合根传参(票 #202-#206 评审收尾):生产主路径把已加载的 config 交给
     // RPC 层,spawn 点不再自读配置盘;loadConfig 兜底只留给其他入口自洽。
     proxyConfig: config,
@@ -385,10 +394,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     respawn: rpcRespawn,
   });
 
-  // ---- scheduled tasks: paths and per-room trackers (spec #401) -------------
-  // Paths come first: the spawn args and the per-instance child environment are
-  // derived from them, and the ProjectManager is built a few lines below.
-  const schedPaths = schedulePaths(stateDir);
+  // ---- scheduled tasks: per-room trackers (spec #401) -----------------------
   // Who last spoke in a room (a created task is filed under that identity, so a
   // fire can never outrank the person who asked) and which room the *shared*
   // default process is serving right now. Both are memory-first: the serving-room

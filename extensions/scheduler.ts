@@ -59,10 +59,13 @@ const ACK_POLL_MS = 120;
 const ACTIONS = ["add", "list", "show", "remove", "enable", "disable", "silent", "run"] as const;
 
 const parameters = Type.Object({
-  action: Type.String({
-    enum: [...ACTIONS],
-    description: 'What to do. "add" creates a task; the others inspect or manage this room\'s tasks.'
-  }),
+  action: Type.Optional(
+    Type.String({
+      enum: [...ACTIONS],
+      description:
+        'What to do. Omit for "add" (the common case, and what a request like "every morning …" means). The other actions inspect or manage this room\'s tasks.'
+    })
+  ),
   command: Type.Optional(
     Type.String({
       description:
