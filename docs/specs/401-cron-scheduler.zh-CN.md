@@ -253,7 +253,13 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
 `schedulerSpawnArgs`、逐房间 `schedulerChildEnv`、护栏 `extraAllow` 加上技能目录)。
 115 个用例分布在 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`。
 
-与上文有四处偏差:
+与上文有五处偏差:
+
+- **只有真正由共享 default 进程服务的房间才能移动 serving-room marker。** 项目房
+  跑自己的 pi 进程,收件箱文件名就已经写明房间号;让它改写 marker 等于把共享实例
+  每一条请求的房间偷走。实测:DM 里刚建的任务在项目房开口几秒后被登记到项目房,
+  触发也就发去了那里。现在共享实例换房还会留一行告警 —— 两个房间共用一个会话,
+  是这个 marker 无法消除的剩余歧义。
 
 - **触发沿用房间自己的私聊/群聊判定**, 不再自己推导。初版按「是否项目房或
   管理房」设 `isGroupChat`, 于是在普通群聊房里 `authorizationGate` 把每一次触发

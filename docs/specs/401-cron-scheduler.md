@@ -290,7 +290,15 @@ wiring (`schedulerSpawnArgs` on every instance, per-room
 `schedulerChildEnv`, guard `extraAllow` += the skills dir). 115 tests in
 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`.
 
-Four deltas from the text above:
+Five deltas from the text above:
+
+- **Only rooms served by the shared default process may move the serving-room
+  marker.** Project rooms run their own pi process, whose inbox file name already
+  names the room; letting one of them rewrite the marker stole the room of every
+  shared-instance request. Measured: a DM task created seconds after a project
+  room spoke was filed under that project room and fired there. A room switch of
+  the shared instance now also logs one warning line, because two rooms sharing a
+  session is the remaining ambiguity this marker cannot resolve.
 
 - **A fire copies the room's own DM/group verdict**, it does not derive one. The
   first version set `isGroupChat` from "is this a project or management room", and
