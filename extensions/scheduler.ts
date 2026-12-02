@@ -139,16 +139,27 @@ function readAcks(acksFile: string, offset: number): { lines: string[]; next: nu
 /** The room this session is serving. Only the shared default instance needs it —
  *  a dedicated instance is named by its own inbox file. The bridge writes this
  *  file, and the bridge re-checks the claim, so a copy of it is a hint and never
- *  an authority. */
-function claimedRoom(): { chatId: string } | undefined {
+ *  an authority.
+ *
+ *  Age is deliberately not a rejection reason. The bridge rewrites the marker only
+ *  when the served room *switches* (`noteRoomActivity` in standalone.ts keeps disk
+ *  off the hot path), so a `updatedAt` older than the conversation is the normal
+ *  shape of a room that has been talking to one shared session for an hour — and
+ *  the bridge answers `claimsRoomFor` from memory with no age test. A stricter
+ *  client-side rule than the authority's own would refuse work the bridge would
+ *  accept, which is how "every 30 minutes" died in any long-lived session. The
+ *  shape check stays because this file is a hint, and a hint has to at least parse.
+ *
+ *  Exported for the test only — nothing in this file may trust its result: the
+ *  bridge decides, and a forged `chatId` in the request payload is refused there
+ *  (ScheduleInbox `claimsRoomFor`). */
+export function claimedRoom(): { chatId: string } | undefined {
   const file = process.env.PI_COURIER_SERVING_ROOM;
   if (!file) return undefined;
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as { chatId?: unknown; updatedAt?: unknown };
-    if (typeof parsed.chatId !== "string" || !Number.isFinite(parsed.updatedAt)) return undefined;
-    // A claim older than ten minutes is a session that has not been spoken to in
-    // a while; better to answer "not bound to a room" than to guess.
-    if (Date.now() - (parsed.updatedAt as number) > 10 * 60_000) return undefined;
+    if (typeof parsed.chatId !== "string" || !parsed.chatId) return undefined;
+    if (!Number.isFinite(parsed.updatedAt)) return undefined;
     return { chatId: parsed.chatId };
   } catch {
     return undefined;
