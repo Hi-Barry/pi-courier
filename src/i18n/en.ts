@@ -117,6 +117,57 @@ const en: Record<MessageKey, string> = {
   "remind.due": "⏰ Reminder for @{user}: {text}",
   "remind.late": "(late by {minutes} min)",
   "remind.dropped": "⚠️ {count} more overdue reminder(s) were silently dropped.",
+  // ── scheduled tasks (spec #401: cron scheduler) ───────────────────────
+  "schedule.fired": "⏰ schedule {id} · {name} · {rule} · run {run}{of}",
+  "schedule.overlap": "⏰ {id} · {name}: the previous run is still going — this fire was skipped (no overlap)",
+  "schedule.skippedOffline": "⚠️ {name}: skipped {count} fire(s) while the bridge was down (no back-fill) · next {next}",
+  "schedule.finished": "✅ schedule {id} · {name}: finished after {runs} run(s), it will not fire again",
+  "schedule.failed": "⚠️ schedule {id} · {name} could not start: {error}",
+  "schedule.tool.added": "✅ scheduled {id} · {name} · {rule} · runs {times} · next {next}",
+  "schedule.tool.unlimited": "unlimited",
+  "schedule.tool.limit": "❌ this room already has {max} scheduled tasks — remove one first.",
+  "schedule.tool.rejected": "❌ {error}",
+  "schedule.tool.needCommand": "❌ adding a task needs a command (the prompt injected into this room's session).",
+  "schedule.tool.needTarget": "❌ give the task id, or its number in this room's list.",
+  "schedule.tool.notFound": "❌ no such scheduled task in this room.",
+  "schedule.tool.listEmpty": "🤷 no scheduled tasks in this room.",
+  "schedule.tool.removed": "🗑 removed scheduled task {id} · {name}",
+  "schedule.tool.enabled": "▶️ enabled scheduled task {id} · {name}",
+  "schedule.tool.disabled": "⏸ disabled scheduled task {id} · {name}",
+  "schedule.tool.silent": "🔕 silent mode updated for {id} · {name}",
+  "schedule.tool.running": "▶️ running {id} · {name} now (the schedule is untouched)",
+  "schedule.tool.noRoom": "❌ this session is not bound to a room the scheduler knows (instance {instance}) — ask from a chat room.",
+  "schedule.tool.noRequester": "❌ the scheduler cannot tell whose name to file this task under — ask in the room that should run it.",
+  "schedule.tool.guestBlocked": "❌ Scheduled tasks need trusted-user permission — a recurring run is a scheduled send into this room.",
+  "schedule.tool.channelDenied": "❌ only the admin room may schedule for another room.",
+  "schedule.tool.done": "done",
+  "schedule.tool.active": "active",
+  "schedule.tool.paused": "disabled",
+  "schedule.tool.silentTag": "silent",
+  "schedule.tool.next": "next",
+  "schedule.tool.last": "last",
+  "schedule.tool.lastError": "last error",
+  "schedule.tool.rule": "rule",
+  "schedule.tool.command": "command",
+  "schedule.tool.runs": "runs",
+  "schedule.tool.state": "state",
+  "cmd.schedule.unavailable": "❌ Scheduled tasks are not wired up (state directory unavailable).",
+  "cmd.schedule.usage":
+    "Usage: /schedule list | show <n|id> | rm <n> | on|off <n> | silent <n> | run <n>\n" +
+    "To create one, just ask pi (e.g. \"summarise the CI failures every weekday at 09:00\").",
+  "cmd.schedule.list.header": "⏰ This room's scheduled tasks:\n{lines}",
+  "cmd.schedule.list.empty": "💤 No scheduled tasks in this room. Just tell me what rhythm you want.",
+  "cmd.schedule.list.item":
+    "{n}. {id} {name} — {rule} · {state} · runs {runs}{of}{next}{quiet}",
+  "cmd.schedule.notFound": "❌ No such number or id — run /schedule list first.",
+  "cmd.schedule.purged": "🗑 removed {count} scheduled task(s).",
+  "cmd.schedule.silentOk": "🔕 {id} · {name}: {value}",
+  "cmd.schedule.silentOn": "silent (no notice on fire, replies still post)",
+  "cmd.schedule.silentOff": "not silent anymore",
+  "cmd.schedule.enabledOk": "▶️ enabled {id} · {name}",
+  "cmd.schedule.disabledOk": "⏸ disabled {id} · {name}",
+  "cmd.schedule.runOk": "▶️ running {id} · {name} now (the schedule is untouched)",
+  "cmd.schedule.stateChanged": "✅ {id} · {name}: state updated",
   "cmd.stop.cleared": "🛑 Stopped, and cleared {count} queued message(s):\n{lines}",
   "cmd.interrupt.cleared": "🧹 Cleared {count} queued message(s) (they won't run):\n{lines}",
   "cmd.queue.clearUnsupported": "⚠️ The upstream pi is too old (<0.84.4) to clear queues; they are kept:",
@@ -352,6 +403,7 @@ const en: Record<MessageKey, string> = {
     "【Timed reminders】\n" +
     "• `/remind <time> <text>` — a timed reminder (persisted before it runs, survives restarts; e.g. /remind 30m brew tea)\n" +
     "• `/remind list` / `/remind rm <n>` — view / cancel this room's reminders\n" +
+    "• `/schedule list` — this room's scheduled tasks (each fire injects a prompt into this room's session); ask pi to create one\n" +
     "\n" +
     "【MCP servers】\n" +
     "• `/mcp` — show MCP server status (connection/tools/scope)\n" +
