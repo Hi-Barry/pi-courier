@@ -346,7 +346,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // ---- pi RPC -------------------------------------------------------------
   // --continue: resume the most recent session on restart (same as `pi -c`),
   // so bridge/service restarts and /reload keep the conversation context.
-  const rpcArgs: string[] = ["--continue"];
+  // -e <scheduler>: the default process needs the extension exactly like a
+  // project process does — single-project mode is the common deployment, and an
+  // instance without it cannot offer a scheduled task at all (the model then
+  // improvises with a systemd timer). Project instances get the same list from
+  // `baseOptions.args` below.
+  const rpcArgs: string[] = ["--continue", ...schedulerSpawnArgs()];
   if (sessionDir) {
     rpcArgs.push("--session-dir", sessionDir);
   }
