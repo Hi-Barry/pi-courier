@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   formatToolCalls,
-  partitionToolCalls,
   splitMessage,
   truncate,
   truncateLine,
@@ -339,54 +338,23 @@ describe('参数单行化(spec #297)', () => {
   });
 });
 
-describe('partitionToolCalls 切段(spec #297)', () => {
+describe('formatToolCalls 单行化(无切段)', () => {
   const call = (name: string, args: Record<string, unknown>) => ({
     type: 'toolCall',
     name,
     arguments: args,
   });
-  const writeMultiline = () =>
-    call('write', { content: '/**\n * doc', path: '/src/x.ts' });
-  const bashLine = () => call('bash', { cmd: 'ls' });
 
-  it('无工具调用给空段列表', () => {
-    const msg = { content: [{ type: 'text', text: 'hi' }] } as any;
-    expect(partitionToolCalls(msg)).toEqual([]);
-  });
-
-  it('连续普通调用归一段,段文本为逐行拼接', () => {
-    const msg = { content: [bashLine(), bashLine()] } as any;
-    expect(partitionToolCalls(msg)).toEqual([
-      { standalone: false, text: '🔧 `bash` (cmd=ls)\n🔧 `bash` (cmd=ls)' },
-    ]);
-  });
-
-  it('大段参数调用独立成段且恒单行', () => {
-    const msg = { content: [writeMultiline()] } as any;
-    const segments = partitionToolCalls(msg);
-    expect(segments).toHaveLength(1);
-    expect(segments[0]!.standalone).toBe(true);
-    expect(segments[0]!.text).toBe(
-      '🔧 `write` (content=/** * doc, path=/src/x.ts)'
+  it('多行参数压平成单行，普通调用逐行拼接', () => {
+    const msg = {
+      content: [
+        call('bash', { cmd: 'ls' }),
+        call('write', { content: '/**\n * doc', path: '/src/x.ts' }),
+        call('bash', { cmd: 'pwd' }),
+      ],
+    } as any;
+    expect(formatToolCalls(msg)).toBe(
+      '🔧 `bash` (cmd=ls)\n🔧 `write` (content=/** * doc, path=/src/x.ts)\n🔧 `bash` (cmd=pwd)'
     );
-  });
-
-  it('混合顺序切段:普通段在独立段两侧断开,段序即调用序', () => {
-    const msg = {
-      content: [bashLine(), writeMultiline(), bashLine(), bashLine(), writeMultiline()],
-    } as any;
-    const segments = partitionToolCalls(msg);
-    expect(segments.map((s) => s.standalone)).toEqual([false, true, false, true]);
-    expect(segments[0]!.text.split('\n')).toHaveLength(1); // 首个 bash:独立段前只有自己
-    expect(segments[2]!.text.split('\n')).toHaveLength(2); // 独立段后的连续 bash 归一段
-  });
-
-  it('切段拼接 == 整段工具文本(拼装口径单一)', () => {
-    const msg = {
-      content: [bashLine(), writeMultiline(), bashLine(), writeMultiline(), writeMultiline()],
-    } as any;
-    expect(
-      partitionToolCalls(msg).map((s) => s.text).join('\n')
-    ).toBe(formatToolCalls(msg));
   });
 });
