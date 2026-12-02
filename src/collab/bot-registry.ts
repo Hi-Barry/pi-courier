@@ -51,4 +51,10 @@ export class BotRegistry {
     const hit = this.cache.get(roomId);
     return hit && Date.now() - hit.at < CACHE_TTL_MS ? hit.bots : undefined;
   }
+
+  /** 最后一次已知登记簿(忽略 TTL):供 run 起点冻结 auto 判定(spec #366)。
+   *  过期快照比"过期 = 无对端 bot"更接近真实房间;run 期间不随 TTL 翻转。 */
+  lastKnown(roomId: string): Set<string> | undefined {
+    return this.cache.get(roomId)?.bots;
+  }
 }

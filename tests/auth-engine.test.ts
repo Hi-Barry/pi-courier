@@ -358,7 +358,7 @@ describe("handleAdminCommand (pure in/out)", () => {
       hideToolCalls: false,
     });
     expect(hidden.effects).toEqual([{ kind: "hideToolCalls", value: true }]);
-    expect(hidden.replies).toEqual(["🔧 工具调用已在远程消息中隐藏"]);
+    expect(hidden.replies).toEqual(["🔧 全局工具调用已隐藏"]);
 
     const shownAgain = handleAdminCommand(auth, {
       text: "/toggletools",
@@ -367,6 +367,48 @@ describe("handleAdminCommand (pure in/out)", () => {
       hideToolCalls: true,
     });
     expect(shownAgain.effects).toEqual([{ kind: "hideToolCalls", value: false }]);
+  });
+
+  it("/toggletools on|off set visibility explicitly; status reports grouping; bad args usage", () => {
+    const { auth } = makeEngine();
+    const shown = handleAdminCommand(auth, {
+      text: "/toggletools on",
+      userId: "@barry:server",
+      transport: "matrix",
+      hideToolCalls: true,
+      toolGrouping: "card",
+    });
+    expect(shown.effects).toEqual([{ kind: "hideToolCalls", value: false }]);
+    expect(shown.replies).toEqual(["🔧 全局工具调用已显示"]);
+
+    const hidden = handleAdminCommand(auth, {
+      text: "/toggletools off",
+      userId: "@barry:server",
+      transport: "matrix",
+      hideToolCalls: false,
+    });
+    expect(hidden.effects).toEqual([{ kind: "hideToolCalls", value: true }]);
+
+    const status = handleAdminCommand(auth, {
+      text: "/toggletools status",
+      userId: "@barry:server",
+      transport: "matrix",
+      hideToolCalls: false,
+      toolGrouping: "stream",
+    });
+    expect(status.effects).toEqual([]);
+    expect(status.replies[0]).toContain("全局工具流");
+    expect(status.replies[0]).toContain("显示");
+    expect(status.replies[0]).toContain("逐条消息");
+
+    const bad = handleAdminCommand(auth, {
+      text: "/toggletools wat",
+      userId: "@barry:server",
+      transport: "matrix",
+      hideToolCalls: false,
+    });
+    expect(bad.effects).toEqual([]);
+    expect(bad.replies[0]).toContain("用法");
   });
 
   it("/revoke emits a warning notification plus persistAuth and the powerDemote effect; unknown users reply only", () => {

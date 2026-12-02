@@ -7,6 +7,7 @@ import { BOT_REGISTRY_EVENT_TYPE, type RoomOps } from "../src/transports/interfa
 import type { MatrixClientPort } from "../src/transports/matrix-client";
 import { makeMsg, makeRouterFixture, makeFakeRpc, makeProjectManagerStub } from "./helpers";
 import type { ProjectManager } from "../src/rpc/project-manager";
+import type { MessageRouterDeps } from "../src/rpc/message-router";
 
 /**
  * 票02(spec #299)两道新闸门的专项测试:
@@ -22,10 +23,18 @@ function makeCollabFixture(opts: {
   roomBots?: string[];
   withRegistryCapability?: boolean;
   projectMeta?: { name: string; gitUrl?: string; defaultBranch?: string } | null;
+  liveCard?: boolean;
 } = {}) {
   const rpc = makeFakeRpc();
+  let roomToolSetting: "auto" | "on" | "off" = "auto";
   const projectManager = makeProjectManagerStub(rpc, {
     isMultiProject: opts.multiProject ?? true,
+    showToolCallsForRoom: vi.fn((roomId: string) =>
+      roomId === "!room:server" ? roomToolSetting : "auto"
+    ),
+    setRoomShowToolCalls: vi.fn((roomId: string, value: "auto" | "on" | "off") => {
+      if (roomId === "!room:server") roomToolSetting = value;
+    }),
   });
   const store = new ConfigStore(
     {
@@ -54,8 +63,18 @@ function makeCollabFixture(opts: {
       ? { getProjectMeta: vi.fn().mockResolvedValue(opts.projectMeta) }
       : {}),
   };
-  const fx = makeRouterFixture({ rpc, projectManager, store, auth, roomOps: roomOps as unknown as RoomOps });
-  return { ...fx, roomOps };
+  let cardSeq = 0;
+  const sendLiveCard = vi.fn(async (_chatId: string, _transport: string, _text: string) => `$card-${(cardSeq += 1)}`);
+  const editReply = vi.fn(async (_chatId: string, _transport: string, _eventId: string, _text: string) => {});
+  const fx = makeRouterFixture({
+    rpc,
+    projectManager,
+    store,
+    auth,
+    roomOps: roomOps as unknown as RoomOps,
+    ...(opts.liveCard ? { extra: { sendLiveCard, editReply } as Partial<MessageRouterDeps> } : {}),
+  });
+  return { ...fx, roomOps, sendLiveCard, editReply };
 }
 
 const GROUP = { chatId: "!room:server", isGroupChat: true };
@@ -377,9 +396,24 @@ describe("bot registry state-event primitives (spec #299 票02)", () => {
 });
 
 describe("roomToolsToggle × typing 续期 (spec #299 票06)", () => {
+  const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
+
+  /** 中间轮:可选旁白 + 一条 bash 工具调用。 */
+  const toolTurn = (text?: string): unknown => ({
+    role: "assistant",
+    content: [
+      ...(text === undefined ? [] : [{ type: "text", text }]),
+      { type: "toolCall", name: "bash", arguments: { cmd: "ls" } },
+    ],
+    stopReason: "stop",
+  });
+
   function mapRoom(fx: ReturnType<typeof makeCollabFixture>, mode: "owner" | "guest" = "owner") {
     (fx.projectManager.isProjectRoom as ReturnType<typeof vi.fn>).mockImplementation(
       (roomId: string) => roomId === "!room:server"
+    );
+    (fx.projectManager.isGuestRoom as ReturnType<typeof vi.fn>).mockImplementation(
+      (roomId: string) => roomId === "!room:server" && mode === "guest"
     );
     (fx.projectManager as unknown as Record<string, ReturnType<typeof vi.fn>>).modeForRoom = vi
       .fn()
@@ -410,6 +444,102 @@ describe("roomToolsToggle × typing 续期 (spec #299 票06)", () => {
     expect((fx.sendReply as ReturnType<typeof vi.fn>).mock.calls.at(-1)![2]).toContain("仅管理员");
     await fx.router.handleIncoming(makeMsg({ ...GROUP, text: "/toggletools wat" }));
     expect((fx.sendReply as ReturnType<typeof vi.fn>).mock.calls.at(-1)![2]).toContain("用法");
+  });
+
+  it("auto excludes the bot's own registry entry: owner room still uses the card", async () => {
+    const fx = makeCollabFixture({ ...ENABLED, roomBots: ["@bot:server"], liveCard: true });
+    mapRoom(fx, "owner");
+    await fx.router.handleIncoming(makeMsg(GROUP));
+    fx.router.handleEvent({ type: "agent_start" }, fx.rpc);
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn() }, fx.rpc);
+    await flush();
+
+    expect(fx.sendLiveCard).toHaveBeenCalledTimes(1);
+    expect(fx.sendLiveCard.mock.calls[0]![2]).toContain("bash");
+  });
+
+  it("auto with a real peer bot hides tool lines (no card, no tool message)", async () => {
+    const fx = makeCollabFixture({
+      ...ENABLED,
+      roomBots: ["@bot:server", "@peer:server"],
+      liveCard: true,
+    });
+    mapRoom(fx, "owner");
+    await fx.router.handleIncoming(makeMsg(GROUP));
+    fx.router.handleEvent({ type: "agent_start" }, fx.rpc);
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn() }, fx.rpc);
+    await flush();
+
+    expect(fx.sendLiveCard).not.toHaveBeenCalled();
+    expect(fx.sendReply).not.toHaveBeenCalledWith("!room:server", "matrix", expect.stringContaining("bash"));
+  });
+
+  it("auto visibility is frozen at agent_start: mid-run registry refresh cannot flip it", async () => {
+    const fx = makeCollabFixture({ ...ENABLED, roomBots: ["@bot:server"], liveCard: true });
+    mapRoom(fx, "owner");
+    await fx.router.handleIncoming(makeMsg(GROUP));
+    fx.router.handleEvent({ type: "agent_start" }, fx.rpc);
+
+    // run 中途登记簿出现对端 bot,并随下一条入站消息刷新缓存。
+    (fx.roomOps.getRoomBots as ReturnType<typeof vi.fn>).mockResolvedValue([
+      "@bot:server",
+      "@peer:server",
+    ]);
+    await fx.router.handleIncoming(makeMsg(GROUP));
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn() }, fx.rpc);
+    await flush();
+
+    expect(fx.sendLiveCard).toHaveBeenCalledTimes(1); // 仍按 run 起点的 owner/show
+  });
+
+  it("auto guest room hides tool lines", async () => {
+    const fx = makeCollabFixture({ ...ENABLED, roomBots: ["@bot:server"], liveCard: true });
+    mapRoom(fx, "guest");
+    await fx.router.handleIncoming(
+      makeMsg({ ...GROUP, text: "@bot:server go", wasMentioned: true })
+    );
+    fx.router.handleEvent({ type: "agent_start" }, fx.rpc);
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn() }, fx.rpc);
+    await flush();
+
+    expect(fx.sendLiveCard).not.toHaveBeenCalled();
+  });
+
+  it("/toggletools off hides tool lines even when the card seam is available", async () => {
+    const fx = makeCollabFixture({ ...ENABLED, roomBots: ["@bot:server"], liveCard: true });
+    mapRoom(fx, "owner");
+    await fx.router.handleIncoming(makeMsg(GROUP)); // 绑定回复目标(命令不触发绑定)
+    await fx.router.handleIncoming(makeMsg({ ...GROUP, text: "/toggletools off" }));
+    fx.router.handleEvent({ type: "agent_start" }, fx.rpc);
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn() }, fx.rpc);
+    await flush();
+
+    expect(fx.sendLiveCard).not.toHaveBeenCalled();
+  });
+
+  it("stream mode also honors room visibility: hide filters tools but keeps narration", async () => {
+    const fx = makeCollabFixture(ENABLED); // 无编辑缝 → stream 逐条
+    mapRoom(fx, "owner");
+    await fx.router.handleIncoming(makeMsg(GROUP)); // 绑定回复目标
+    await fx.router.handleIncoming(makeMsg({ ...GROUP, text: "/toggletools off" }));
+    fx.router.handleEvent({ type: "agent_start" }, fx.rpc);
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn("working") }, fx.rpc);
+    await flush();
+
+    expect(fx.sendReply).toHaveBeenCalledWith("!room:server", "matrix", expect.stringContaining("working"));
+    expect(fx.sendReply).not.toHaveBeenCalledWith("!room:server", "matrix", expect.stringContaining("bash"));
+  });
+
+  it("/toggletools status explains effective visibility, reason and grouping", async () => {
+    const fx = makeCollabFixture({ ...ENABLED, roomBots: ["@bot:server"], liveCard: true });
+    mapRoom(fx, "owner");
+    await fx.router.handleIncoming(makeMsg({ ...GROUP, text: "/toggletools auto" }));
+    await fx.router.handleIncoming(makeMsg({ ...GROUP, text: "/toggletools status" }));
+
+    const reply = (fx.sendReply as ReturnType<typeof vi.fn>).mock.calls.at(-1)![2] as string;
+    expect(reply).toContain("本房间");
+    expect(reply).toContain("显示");
+    expect(reply).toContain("时间线卡");
   });
 
   it("toolflow-off rooms renew typing during the turn (5s throttle) and stop at turn_end", async () => {
