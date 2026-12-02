@@ -1,12 +1,14 @@
 /**
  * Admin command handling for the auth engine (/trusted /revoke /channels
- * /enable /disable /toggletools + challenge-code entry).
+ * /enable /disable /toggletools /togglefooter /togglemention + challenge-code
+ * entry).
  *
  * Pure input → output: text + identity in, handled / replies /
  * notifications / effects out. The engine's in-memory mutations happen
- * through ChallengeAuth methods; persistence (auth snapshot, tool-call
- * visibility) is returned as effects for the CALLER to apply through the
- * injected config store — this module touches no disk and holds no state.
+ * through ChallengeAuth methods; persistence (auth snapshot, tool-call and
+ * status-footer visibility) is returned as effects for the CALLER to apply
+ * through the injected config store — this module touches no disk and holds
+ * no state.
  */
 
 import { t } from "../i18n/index.js";
@@ -16,6 +18,18 @@ import { type ChallengeAuth, MAX_PAIRING_ATTEMPTS, PAIRING_BLOCK_MINUTES, parseC
 export type AdminEffect =
   | { kind: "persistAuth" }
   | { kind: "hideToolCalls"; value: boolean }
+  /** 回复末尾状态脚注开关(全局显示偏好,与 hideToolCalls 同族:效果回传
+   *  给调用方落盘,本模块不碰配置)。 */
+  | { kind: "hideStatusFooter"; value: boolean }
+  /** 终答是否点名提问人(spec #364):与上面两个显示偏好同契约 —— 效果
+   *  回传给调用方落盘,本模块不碰配置。注意它是**正**字段:true = 点名。 */
+  | { kind: "mentionAsker"; value: boolean }
+  /** Whether hand-written handles in an answer become real mentions
+   *  (mentionHandles): same contract as the display preferences above — the
+   *  effect travels back to the caller, this module never writes config. */
+  | { kind: "mentionHandles"; value: boolean }
+  /** 已读回执开关(同上族):正语义,true = 发回执。 */
+  | { kind: "readReceipts"; value: boolean }
   /** Trust was just granted to this user via a passed challenge — the caller
    *  invites them into the organizational space (fire-once, best-effort). */
   | { kind: "spaceInvite"; userId: string; transport?: string }
@@ -43,6 +57,17 @@ export interface AdminCommandInput {
   chatId?: string;
   /** Current tool-call visibility (read by the caller before dispatch). */
   hideToolCalls?: boolean;
+  /** Current status-footer visibility (same read-then-flip contract). */
+  hideStatusFooter?: boolean;
+  /** Current asker-mention state (same read-then-flip contract, positive
+   *  field: true = 终答点名)。 */
+  mentionAsker?: boolean;
+  /** Current handle-mention state (same read-then-flip contract, positive:
+   *  true = a `@name` in the answer that matches a room member is tagged). */
+  mentionHandles?: boolean;
+  /** Current read-receipt state (same contract, positive: true = 发已读回执;
+   *  缺省未写 = 开,所以下一次翻转要仍到「关」)。 */
+  readReceipts?: boolean;
   /** Current grouping mode (spec #366): card timeline vs legacy per-turn. */
   toolGrouping?: "card" | "stream";
   /** Why grouping is stream: config-off / no-seam; card carries no reason. */
@@ -146,6 +171,12 @@ export function handleAdminCommand(auth: ChallengeAuth, input: AdminCommandInput
       if (mode === undefined) {
         return handled({ replies: [t("cmd.enable.usage")], notifications: [], effects: [] });
       }
+      // "all" makes the bridge answer every member of that room, so it is
+      // admin-only here too — the in-room `/enable <mode>` path already refuses
+      // it for trusted non-admins, and a DM was the way round that rule.
+      if (mode === "all" && !auth.isAdminUser(input.userId, input.transport)) {
+        return handled({ replies: [t("auth.enable.allAdminOnly")], notifications: [], effects: [] });
+      }
       auth.enableChannel(parts[1], mode);
       return handled({
         replies: [t("cmd.enable.ok", { chatId: parts[1], mode })],
@@ -223,6 +254,51 @@ export function handleAdminCommand(auth: ChallengeAuth, input: AdminCommandInput
         replies: [t("cmd.toggletools.ok", { state: next ? t("cmd.toggletools.hidden") : t("cmd.toggletools.shown") })],
         notifications: [],
         effects: [{ kind: "hideToolCalls", value: next }],
+      });
+    }
+
+    case "/togglefooter": {
+      // 终答末尾的状态脚注(📂 路径 · 📜 上下文 · 🤖 模型):全局显示偏好,
+      // 与 /toggletools 同契约 —— 只回传效果,落盘归调用方。
+      const next = !input.hideStatusFooter;
+      return handled({
+        replies: [t("cmd.togglefooter.ok", { state: next ? t("cmd.togglefooter.hidden") : t("cmd.togglefooter.shown") })],
+        notifications: [],
+        effects: [{ kind: "hideStatusFooter", value: next }],
+      });
+    }
+
+    case "/togglemention": {
+      // 终答点名提问人(行首 @user:server + MSC3089 m.mentions):他不在房间里
+      // 盯着也能被通知到。与 /togglefooter 同契约 —— 只回传效果,落盘归调用方。
+      const next = !input.mentionAsker;
+      return handled({
+        replies: [t("cmd.togglemention.ok", { state: next ? t("cmd.togglemention.on") : t("cmd.togglemention.off") })],
+        notifications: [],
+        effects: [{ kind: "mentionAsker", value: next }],
+      });
+    }
+
+    case "/toggletags": {
+      // Handles the answer writes by hand (@claude, @ada:example.org) become
+      // mentions when they match a member of this room. Same contract as
+      // /togglemention: only the effect goes back, the caller persists it.
+      const next = !input.mentionHandles;
+      return handled({
+        replies: [t("cmd.toggletags.ok", { state: next ? t("cmd.toggletags.on") : t("cmd.toggletags.off") })],
+        notifications: [],
+        effects: [{ kind: "mentionHandles", value: next }],
+      });
+    }
+
+    case "/togglereads": {
+      // 已读回执(MSC2228):开时对方看得到「pico 读到了哪条」。与上面两个
+      // 同契约;缺省是**开**,所以未写过这一项的配置翻转后落到「关」。
+      const next = !input.readReceipts;
+      return handled({
+        replies: [t("cmd.togglereads.ok", { state: next ? t("cmd.togglereads.on") : t("cmd.togglereads.off") })],
+        notifications: [],
+        effects: [{ kind: "readReceipts", value: next }],
       });
     }
 

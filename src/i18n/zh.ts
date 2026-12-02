@@ -36,7 +36,8 @@ const zh = {
   "recap.card.context": "📜 上下文占用:{context}",
   "recap.cc.prefix": "📋 {project} 交接卡(项目干活日志)",
   // ── 桥管理命令回复(admin-commands.ts,此前为硬编码英文的 i18n 缺口)──
-  "cmd.enable.usage": "用法: /enable <chatId> <all|mentions|mentions-trusted|trusted-only>",
+"cmd.enable.usage": "用法: /enable <chatId> <all|mentions|mentions-trusted|trusted-only>",
+  "auth.enable.allAdminOnly": "❌ all 模式仅管理员可用(受信用户可设 trusted-only、mentions 或 mentions-trusted)",
   "cmd.enable.ok": "✅ 频道 {chatId} 已启用(mode: {mode})",
   "cmd.enable.notify": "频道 {chatId} 已启用({mode})",
   "cmd.disable.usage": "用法: /disable <chatId>",
@@ -48,6 +49,18 @@ const zh = {
   "cmd.toggletools.ok": "🔧 全局工具调用已{state}",
   "cmd.toggletools.hidden": "隐藏",
   "cmd.toggletools.shown": "显示",
+"cmd.togglefooter.ok": "📝 回复末尾状态脚注已{state}",
+  "cmd.togglefooter.hidden": "隐藏",
+  "cmd.togglefooter.shown": "显示",
+  "cmd.togglemention.ok": "📣 终答开头点名提问者:{state}",
+  "cmd.togglemention.on": "已开启",
+  "cmd.togglemention.off": "已关闭",
+  "cmd.toggletags.ok": "🏷 点名终答中提到的人:{state}",
+  "cmd.toggletags.on": "已开启",
+  "cmd.toggletags.off": "已关闭",
+  "cmd.togglereads.ok": "👁 已读回执:{state}",
+  "cmd.togglereads.on": "已开启(对方能看到自己那条已被读)",
+  "cmd.togglereads.off": "已关闭(桥不再标记任何已读)",
   "cmd.toggletools.usage": "用法: /toggletools [on|off|status](不带参数为切换)",
   "cmd.toggletools.status": "🔧 全局工具流: {state}({reason});分组: {grouping}",
   "cmd.toggletools.reason.default": "默认显示",
@@ -304,6 +317,7 @@ const zh = {
     "• `/reload` — 重启 pi 进程(装插件/改配置后使用);`/reload all` — 重启本实例全部进程(空闲才重启,忙碌跳过)",
   "cmd.help.group.bridge":
     "**桥增强命令**(pi TUI 没有,本项目实现):\n" +
+    "(Element Web 会在输入框拦截 `/help` —— 收不到时请改打 `/commands`。)\n" +
     "\n" +
     "【会话导航与回顾】\n" +
     "• `/sessions` — 列出最近会话(按修改时间)\n" +
@@ -388,6 +402,8 @@ const zh = {
   // ── router(管道回执,message-router.ts)──────────────────────────────
   "common.unknownError": "未知错误",
   "router.turn.failed": "❌ 本轮失败: {message}",
+  "router.turn.empty": "⚠️ 本回合没有回答 —— 上下文耗尽或模型未返回内容。请再发一次。",
+  "router.turn.empty.compacted": "⚠️ 本回合没有回答 —— 上下文耗尽并已压缩。请再发一次，或先 /compact。",
   "router.attach.inject": "用户发来附件(请用 read 工具查看):",
   "router.attach.inject.sourced": "用户 {user} 在房间 {room} 发来附件(请用 read 工具查看):",
   "router.quote.prefix": "「引用自 @{user} 的历史消息:{excerpt}」",
@@ -517,6 +533,10 @@ const zh = {
     "• `/trusted` — 列出信任用户名单\n" +
     "• `/revoke <用户>` — 撤销某用户的信任身份\n" +
     "• `/toggletools` — 切换工具调用的显示/隐藏(隐藏后群里不刷 tool call)\n" +
+    "• `/togglefooter` — 切换回复末尾状态脚注的显示/隐藏(终答下方 `📂 路径 · 📜 上下文 · 🤖 模型` 那一行)\n" +
+    "• `/togglemention` — 切换终答开头是否点名提问者(`@user:server` + 真实点名标记,对方一定能收到通知)\n" +
+    "• `/toggletags` — 切换是否点名终答里手写提到的人(`@claude`、`@ada:example.org`):能对上的本房成员一并附在开头并通知\n" +
+    "• `/togglereads` — 切换已读回执(那条「已读」标记 —— 缺省开)\n" +
     "\n" +
     "【多工程与项目】(管理房间)\n" +
     "• `/multiproject on|off` — 多工程模式开关(重启生效)\n" +

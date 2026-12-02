@@ -31,6 +31,7 @@ import {
 import { t } from "../i18n/index.js";
 import { namespacedId } from "../identity.js";
 import { isEnabled, type LeveledLogger, logger } from "../logger.js";
+import { createMentionResolver } from "../mentions/outbound.js";
 import { demoteTrustedUserEverywhere } from "../power-heal.js";
 import type { ReminderController } from "../reminders/reminder-clock.js";
 import { inviteUserToManagementRoomOnce, inviteUserToSpaceOnce, maybeInitManagementRoom } from "../space-topology.js";
@@ -38,7 +39,7 @@ import type { JsonStateFile } from "../state/json-file.js";
 import { formatBytes } from "../transports/attachments.js";
 import type { RoomOps } from "../transports/interface.js";
 import type { MatrixReaction } from "../transports/matrix.js";
-import type { ExternalMessage, MessageAttachment, ReplyTarget } from "../types.js";
+import type { ExternalMessage, MessageAttachment, ReplyTarget, SendOptions } from "../types.js";
 import type { UpdateOrchestrator } from "../update/updater.js";
 import { workflowCardLabels } from "../workflow/render.js";
 import type { PersistedAttachmentEntry } from "./attachment-ledger.js";
@@ -77,10 +78,14 @@ export interface MessageRouterDeps {
   /** Multi-project routing: resolves the PiRpc for a room (default when unmapped). */
   projectManager: ProjectManager;
   auth: ChallengeAuth;
-  /** Send a text reply to a chat via a transport (errors swallowed by caller) */
-  sendReply: (chatId: string, transport: string, text: string) => Promise<void>;
+  /** Send a text reply to a chat via a transport (errors swallowed by caller).
+   *  `opts` 只有终答点名一处给(spec #364),其余调用点不传。 */
+  sendReply: (chatId: string, transport: string, text: string, opts?: SendOptions) => Promise<void>;
   /** Best-effort typing indicator (silent no-op when unavailable) */
   sendTyping: (chatId: string, transport: string, active?: boolean) => Promise<void>;
+  /** 已读回执(spec:docs/specs/read-receipts.md):把房间读序标到这条事件。
+   *  尽力而为 —— 没有这个能力(非 Matrix 部署)就没有回执,其他一切照旧。 */
+  markRead?: (chatId: string, messageId: string) => Promise<void>;
   /** Injected config store — the single runtime read/write path. */
   store: ConfigStore;
   /** Room-management capability (Matrix). Optional: absent in single-project
@@ -323,7 +328,22 @@ function attachmentErrorReply(reason: string): string {
 /** 审计 detail 的单行化契约:空白归一 + 120 截断(上限只在这里出现)。 */
 
 export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
-  const { projectManager, auth, sendReply, sendTyping, roomOps, store, pmctl, managementRoomAdoptionAllowed } = deps;
+  const { projectManager, auth, sendReply, sendTyping, markRead, roomOps, store, pmctl, managementRoomAdoptionAllowed } = deps;
+
+  // Hand-written handles in an answer (`@claude`, `@ada:example.org`) become
+  // real mentions when they match a member of the room being answered to
+  // (docs/specs/mention-handles.md). Resolution reads the room's membership, so
+  // it lives behind the transport; when the transport has no rooms (or the read
+  // fails) it resolves to nothing and answers look exactly like before.
+  const mentionResolver = createMentionResolver({
+    roomOps,
+    selfUserId: () => roomOps?.getBotUserId() ?? null
+  });
+  // Who started the current turn (spec #364): `bindings` follows the latest
+  // prompter, which is right for routing a reply but wrong for naming the
+  // asker — a message that landed mid-turn used to move the tag to whoever
+  // interrupted. Recorded at `turn_start`, dropped when the answer is sent.
+  const turnAskers = new WeakMap<PiRpc, string>();
   const bindings = new WeakMap<PiRpc, RoomBinding>();
   const bindReplyTarget = (rpc: PiRpc, replyTarget: ReplyTarget, pinned: boolean): void => {
     bindings.set(rpc, { pinned, replyTarget });
@@ -777,6 +797,59 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   const sendTypingSafe = (chatId: string, transport: string, active = true): void => {
     void Promise.resolve(sendTyping(chatId, transport, active)).catch(() => {});
   };
+
+  /**
+   * 打字表活的心跳(issue #363)。Matrix 的 typing 状态只活 10s(见 transport
+   * 的 `setTyping(..., 10000)`),而事件驱动的续期挂在 agent 事件上 —— 一次
+   * 跑十分钟的构建或测试期间不产生任何事件,"正在输入…"十秒后就消失,房间
+   * 里的人无从判断 bot 是在干活还是掉了。心跳按时间走:回合期间每 7s 一拍,
+   * turn_end / 会话重启 / 本房改回活卡模式即停。
+   *
+   * XOR 不变(票06):活卡模式的心跳在 tick 里自灭 —— 进度表达要么是一张
+   * 活卡,要么是 typing,不同时两个。硬上限只是兼带保险(turn_end 万一没来,
+   * 不允许一个房间永久顶在"正在输入…")。
+   */
+  const TYPING_HEARTBEAT_MS = 7_000;
+  const TYPING_HEARTBEAT_MAX_MS = 30 * 60_000;
+  // Each beat remembers which process armed it: a restart ends *that* process's
+  // turns, and clearing every room's indicator because one project restarted
+  // would be wrong for the rooms that are still working.
+  const typingBeats = new Map<string, { transport: string; sinceMs: number; rpc: PiRpc }>();
+  let typingBeatTimer: ReturnType<typeof setInterval> | undefined;
+
+  const stopTypingBeat = (chatId: string, announceStop = false): void => {
+    const room = typingBeats.get(chatId);
+    if (room === undefined) return;
+    typingBeats.delete(chatId);
+    if (typingBeats.size === 0 && typingBeatTimer !== undefined) {
+      clearInterval(typingBeatTimer);
+      typingBeatTimer = undefined;
+    }
+    if (announceStop) sendTypingSafe(chatId, room.transport, false);
+  };
+
+  const typingBeatTick = (): void => {
+    for (const [chatId, room] of [...typingBeats]) {
+      if (Date.now() - room.sinceMs > TYPING_HEARTBEAT_MAX_MS) {
+        stopTypingBeat(chatId, true);
+      } else if (
+        needsTyping(resolveRoomToolPolicy(chatId, autoFor(room.rpc, chatId), groupingSnapshot.get(room.rpc)))
+      ) {
+        lastTypingRenewalAt.set(chatId, Date.now());
+        sendTypingSafe(chatId, room.transport);
+      } else {
+        // 本房回合中途改回活卡:卡片接手进度,typing 退场。
+        stopTypingBeat(chatId, true);
+      }
+    }
+  };
+
+  const startTypingBeat = (chatId: string, transport: string, rpc: PiRpc): void => {
+    typingBeats.set(chatId, { transport, sinceMs: Date.now(), rpc });
+    if (typingBeatTimer === undefined) typingBeatTimer = setInterval(typingBeatTick, TYPING_HEARTBEAT_MS);
+    // 心跳是附属信息,不该成为撑住事件循环的理由(CLI 退出等)。
+    typingBeatTimer.unref?.();
+  };
   // 票08(spec #299):重启缺口声明簿记 —— 每房每进程生命周期声明一次。
   const bootedAt = new Date();
   const restartGapDeclared = new Set<string>();
@@ -824,6 +897,12 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           async (cId, replyText) => sendReply(cId, ctx.msg.transport, replyText),
           ctx.msg.transport
         );
+        // 已读回执:授权过了才算「桥确实看到了这一条」—— 群聊里被模式门
+        // 挡下的消息不发(那本就不读)。尽力而为、失败静默;开关缺省开
+        // (readReceipts: false 才关),回执不是任何回复的前置条件。
+        if (markRead && ctx.isAuthorized && store.get().readReceipts !== false) {
+          void markRead(ctx.msg.chatId, ctx.msg.messageId).catch(() => {});
+        }
         return false;
       },
     },
@@ -959,7 +1038,9 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         const { msg, text } = ctx;
         if (msg.isGroupChat || (!text.startsWith("/") && !/^\d{6}$/.test(text))) return false;
         const cmdName = text.split(/\s+/)[0].toLowerCase();
-        if (text.startsWith("/") && cmdName === "/help") return false;
+// Help names are listings, not admin surface: `/help` is also swallowed by
+        // Element's composer, which is why `/commands` and `/pi-help` exist.
+        if (text.startsWith("/") && ["/help", "/commands", "/pi-help"].includes(cmdName)) return false;
         const toolGrouping = resolveGrouping();
         const result = handleAdminCommand(auth, {
           text,
@@ -967,6 +1048,12 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           transport: msg.transport,
           chatId: msg.chatId,
           hideToolCalls: store.get().hideToolCalls,
+hideStatusFooter: store.get().hideStatusFooter,
+          mentionAsker: store.get().mentionAsker,
+          mentionHandles: store.get().mentionHandles,
+          // 缺省未写 = 开,所以这里传**生效值**而非原始字段:否则新鲜配置上第一次
+          // 翻转会从「(未写)开」翻成「显式开」—— 看起来像命令没反应。
+          readReceipts: store.get().readReceipts !== false,
           toolGrouping: toolGrouping.grouping,
           toolGroupingReason: toolGrouping.groupingReason,
         });
@@ -987,6 +1074,14 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
             store.update({ auth: auth.exportConfig() });
           } else if (effect.kind === "hideToolCalls") {
             store.update({ hideToolCalls: effect.value });
+          } else if (effect.kind === "hideStatusFooter") {
+            store.update({ hideStatusFooter: effect.value });
+          } else if (effect.kind === "mentionAsker") {
+            store.update({ mentionAsker: effect.value });
+          } else if (effect.kind === "mentionHandles") {
+            store.update({ mentionHandles: effect.value });
+          } else if (effect.kind === "readReceipts") {
+            store.update({ readReceipts: effect.value });
           } else if (effect.kind === "spaceInvite" && roomOps) {
             // Trust just granted (challenge passed): invite into the
             // organizational space — fire-once, best-effort (see space-topology.ts).
@@ -1653,7 +1748,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
             // rpc follows its latest prompter.
             bindReplyTarget(
               rpc,
-              { chatId: msg.chatId, transport: msg.transport, username: msg.username },
+              { chatId: msg.chatId, transport: msg.transport, username: msg.username, userId: msg.userId },
               projectManager.isProjectRoom(msg.chatId)
             );
             return rpc;
@@ -1695,6 +1790,14 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       // 的降级链永久静默。键控 once(#354):同 rpc 只登记一次,子进程回来
       // 即 clear() 把重试标记与连败一并归零。
       restartHooks.once(rpc, "fallback-streak", () => fallbackStreak.clear(rpc));
+      // 会话重启 = 在途回合不会再有 turn_end:收摊本进程各房的心跳,并真的把
+      // typing 关掉(announceStop)。只删表不发 `typing=false`,客户端就要一直
+      // 举着「正在输入…」到服务端 TTL 结束 —— 而重启后的会话可能根本不再说话。
+      restartHooks.once(rpc, "typing-beat", () => {
+        for (const [chatId, beat] of [...typingBeats]) {
+          if (beat.rpc === rpc) stopTypingBeat(chatId, true);
+        }
+      });
 
       // spec #366 票2:auto 判定在 run 起点冻结(带 roomId,共享默认 rpc 中途
       // 改绑房间时作废旧快照)。必须早于 typing 续期块,否则 agent_start 这
@@ -1725,6 +1828,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       // (5s 节流;turn_start 已发首拍);turn_end 主动停,不等 10s TTL 尾巴。
       if (target && event.type !== "turn_start") {
         if (event.type === "turn_end") {
+          stopTypingBeat(target.chatId);
           if (lastTypingRenewalAt.delete(target.chatId)) {
             sendTypingSafe(target.chatId, target.transport, false);
           }
@@ -1762,6 +1866,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       // 标志,杜绝跨对话误追加旧卡;代次随之递增(spec #242),作废在途
       // 步骤的迟到写回。重启失效另由 onRestarted 订阅兜底。
       if (event.type === "agent_start") {
+turnAskers.delete(rpc);
         const timeline = timelineFor(rpc);
         if (target) timeline?.beginRun(target);
         else timeline?.restart();
@@ -1769,6 +1874,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       }
 
       if (event.type === "turn_start") {
+        if (target?.userId && !turnAskers.has(rpc)) turnAskers.set(rpc, target.userId);
         if (target) {
           // 票06(spec #299):活卡与 typing 互补不同时开 —— 工具流开(card+
           // show)的房活卡表活;隐藏或逐条流的房 typing 表活。
@@ -1776,8 +1882,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           if (needsTyping(mode)) {
             sendTypingSafe(target.chatId, target.transport);
             lastTypingRenewalAt.set(target.chatId, Date.now());
+            startTypingBeat(target.chatId, target.transport, rpc);
           } else {
             lastTypingRenewalAt.delete(target.chatId);
+            stopTypingBeat(target.chatId);
           }
         }
         return;
@@ -1821,7 +1929,23 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         log.info(`[agent] reply to @${target.username}: ${replyPreview.slice(0, 500)}${replyPreview.length > 500 ? "…" : ""}`);
 
         if (turn.fullText === null) {
-          // No content this turn — keep the binding for a follow-up turn
+          // A turn that produced nothing is invisible to the room by default —
+          // silence reads as being ignored. Say so once, and keep the binding
+          // for a follow-up turn. An abort is exempt: you stopped it on purpose,
+          // and answering that would talk over the /stop you just gave.
+          // Silence is only worth reporting at the end of a user turn. A turn that
+          // ends while still holding tool calls is mid-loop — pi issues the next
+          // turn right away — so announcing it would spam the room once per tool
+          // call, which is exactly what a first cut of this notice did (25 lines in
+          // 3 minutes). `notifyEmptyTurn: false` restores the old silence entirely.
+          if (
+            !turn.pendingTools &&
+            turnMessage?.stopReason !== "aborted" &&
+            store.get().notifyEmptyTurn !== false
+          ) {
+            log.warn(`[agent] turn produced no answer for @${target.username}; telling the room`);
+            sendReply(target.chatId, target.transport, t("router.turn.empty")).catch(() => {});
+          }
           return;
         }
 
@@ -1836,15 +1960,46 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         const dispatchText = async (finalizeCard: boolean): Promise<void> => {
           if (finalizeCard && timeline) await timeline.finalize();
           let outgoing = chunks;
-          if (!turn.pendingTools) {
+          // /togglefooter(hideStatusFooter)关的是这一整段:不取数也不拼接,
+          // 终答与未启用脚注时逐字节一致(工具循环中间消息本就不挂)。
+          if (!turn.pendingTools && !store.get().hideStatusFooter) {
             const footer = await collectStatusFooter(rpc);
             outgoing = chunks.map((chunk, index) =>
               index === chunks.length - 1 ? appendStatusFooter(chunk, footer) : chunk
             );
           }
-          for (const chunk of outgoing) {
-            sendReply(target.chatId, target.transport, chunk).catch(() => {});
+          // 点名提问人(spec #364):/togglemention 开时,终答首片行首附上他的
+          // `@user:server`,MSC3089 的 m.mentions 也只随那一片 —— 通知按事件
+          // 计,所以分片长文恰好点一次。工具循环的中间消息不点名(否则一步
+          // 一条通知);关掉时终答与未启用时逐字节一致。
+          //
+          // /toggletags (docs/specs/mention-handles.md) adds the people the
+          // answer itself names: every handle matching a member of this room is
+          // appended to the same first-chunk list, so one event carries one
+          // notification per person. Scanning the answer's own text (not the
+          // footer) keeps the two features independent and keeps a disabled
+          // bridge byte-identical to before.
+          const asker =
+            !turn.pendingTools && store.get().mentionAsker ? (turnAskers.get(rpc) ?? target.userId) : undefined;
+          if (!turn.pendingTools) turnAskers.delete(rpc);
+          let mentionIds: string[] = asker ? [asker] : [];
+          if (!turn.pendingTools && store.get().mentionHandles) {
+            const answerText = typeof turn.fullText === "string" ? turn.fullText : "";
+            const tagged = await mentionResolver
+              .resolve(target.chatId, answerText, mentionIds)
+              .catch(() => [] as string[]);
+            mentionIds = [...mentionIds, ...tagged];
           }
+          outgoing.forEach((chunk, index) => {
+            const tag = index === 0 && mentionIds.length > 0 ? mentionIds.join("\n") : undefined;
+            // Pass the options argument only when there is one: the transport seam
+            // treats a bare three-argument call as the no-mentions shape, and an
+            // explicit `undefined` fourth argument is not the same call.
+            const sent = tag
+              ? sendReply(target.chatId, target.transport, `${tag}\n${chunk}`, { mentionUserIds: mentionIds })
+              : sendReply(target.chatId, target.transport, chunk);
+            sent.catch(() => {});
+          });
         };
 
         // 报错回合:失败行醒目直达(有终态脚注时照旧挂),不埋进持续刷新的卡;

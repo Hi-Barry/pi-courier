@@ -33,7 +33,8 @@ const en: Record<MessageKey, string> = {
   "recap.cc.prefix": "📋 {project} handoff card (project log)",
   // ── bridge admin command replies (admin-commands.ts; previously hardcoded
   //    English — the en strings keep the pre-i18n wording byte-identical) ──
-  "cmd.enable.usage": "Usage: /enable <chatId> <all|mentions|mentions-trusted|trusted-only>",
+"cmd.enable.usage": "Usage: /enable <chatId> <all|mentions|mentions-trusted|trusted-only>",
+  "auth.enable.allAdminOnly": "❌ all mode is admin-only (a trusted user may set trusted-only, mentions or mentions-trusted)",
   "cmd.enable.ok": "✅ Channel {chatId} enabled (mode: {mode})",
   "cmd.enable.notify": "Channel {chatId} enabled ({mode})",
   "cmd.disable.usage": "Usage: /disable <chatId>",
@@ -45,6 +46,18 @@ const en: Record<MessageKey, string> = {
   "cmd.toggletools.ok": "🔧 Global tool calls {state} in remote messages",
   "cmd.toggletools.hidden": "hidden",
   "cmd.toggletools.shown": "shown",
+"cmd.togglefooter.ok": "📝 Status footer {state} in replies",
+  "cmd.togglefooter.hidden": "hidden",
+  "cmd.togglefooter.shown": "shown",
+  "cmd.togglemention.ok": "📣 Mentioning the asker at the top of final answers: {state}",
+  "cmd.togglemention.on": "on",
+  "cmd.togglemention.off": "off",
+  "cmd.toggletags.ok": "🏷 Tagging people the answer names: {state}",
+  "cmd.toggletags.on": "on",
+  "cmd.toggletags.off": "off",
+  "cmd.togglereads.ok": "👁 Read receipts: {state}",
+  "cmd.togglereads.on": "on — senders see their message as read",
+  "cmd.togglereads.off": "off — the bridge never marks anything read",
   "cmd.toggletools.usage": "Usage: /toggletools [on|off|status] (no argument = toggle)",
   "cmd.toggletools.status": "🔧 Global tool flow: {state} ({reason}); grouping: {grouping}",
   "cmd.toggletools.reason.default": "default shown",
@@ -306,6 +319,7 @@ const en: Record<MessageKey, string> = {
     "• `/reload` — restart the pi process (after installing extensions / changing config); `/reload all` — restart every process of this instance (idle ones only, busy skipped)",
   "cmd.help.group.bridge":
     "**Bridge-only commands** (not in the pi TUI; implemented by this project):\n" +
+    "(Element Web swallows `/help` in its composer — type `/commands` if `/help` never arrives.)\n" +
     "\n" +
     "【Session navigation & recap】\n" +
     "• `/sessions` — list recent sessions (by modification time)\n" +
@@ -397,6 +411,8 @@ const en: Record<MessageKey, string> = {
   // ── router ────────────────────────────────────────────────────────────
   "common.unknownError": "unknown error",
   "router.turn.failed": "❌ Turn failed: {message}",
+  "router.turn.empty": "⚠️ No answer this turn — context ran out or the model returned nothing. Send your message again.",
+  "router.turn.empty.compacted": "⚠️ No answer this turn — the context filled up and was compacted. Send your message again, or /compact first.",
   "router.attach.inject": "The user sent attachment(s) (view them with the read tool):",
   "router.attach.inject.sourced": "Attachment(s) from {user} in room {room} (view them with the read tool):",
   "router.quote.prefix": "\"Quoted from @{user}'s earlier message: {excerpt}\"",
@@ -534,6 +550,10 @@ const en: Record<MessageKey, string> = {
     "• `/trusted` — list trusted users\n" +
     "• `/revoke <user>` — revoke a user's trusted status\n" +
     "• `/toggletools` — toggle tool-call visibility (when hidden, tool calls stop appearing in the chat)\n" +
+    "• `/togglefooter` — toggle the status footer (the `📂 path · 📜 context · 🤖 model` line under each final answer)\n" +
+    "• `/togglemention` — toggle tagging the asker (`@user:server` plus a real mention, so they get notified) at the top of each final answer\n" +
+    "• `/toggletags` — toggle tagging the people an answer mentions by hand (`@claude`, `@ada:example.org`): each handle that matches a member of this room is prepended and notified too\n" +
+    "• `/togglereads` — toggle read receipts (the `seen` marker that tells the sender the bridge read their message; on by default)\n" +
     "\n" +
     "【Multi-project & projects】(management room)\n" +
     "• `/multiproject on|off` — multi-project mode toggle (restart to apply)\n" +

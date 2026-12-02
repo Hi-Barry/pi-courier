@@ -377,32 +377,41 @@ describe("handleAdminCommand (pure in/out)", () => {
     expect(auth.isChannelEnabled("!group:server")).toBe(true);
   });
 
+// `all` makes the bridge answer every member of the room, so it is admin-only
+  // in a DM too — it used to be admin-only only on the in-room path, which made
+  // the DM the way round the rule for any trusted user.
+  it("/enable <room> all is admin-only in DMs as well", () => {
+    const { auth } = makeEngine();
+    const denied = handleAdminCommand(auth, {
+      text: "/enable !group:server all",
+      userId: "@carol:server",
+      transport: "matrix",
+    });
+    expect(denied.handled).toBe(true);
+    expect(denied.effects).toEqual([]);
+    expect(auth.isChannelEnabled("!group:server")).toBe(false);
+
+    const allowed = handleAdminCommand(auth, {
+      text: "/enable !group:server all",
+      userId: "@barry:server",
+      transport: "matrix",
+    });
+    expect(allowed.effects).toEqual([{ kind: "persistAuth" }]);
+    expect(auth.isChannelEnabled("!group:server")).toBe(true);
+
+    // The modes a trusted user may set stay reachable for them.
+    const other = handleAdminCommand(auth, {
+      text: "/enable !other:server mentions",
+      userId: "@carol:server",
+      transport: "matrix",
+    });
+    expect(other.effects).toEqual([{ kind: "persistAuth" }]);
+    expect(auth.isChannelEnabled("!other:server")).toBe(true);
+  });
+
   // The mode is an intersection, so /enable has to accept its name — and an unknown
   // spelling must still fall back to the usage line instead of quietly enabling a
   // different mode.
-  it("/enable accepts mentions-trusted; unknown modes still fall back to the usage line", () => {
-    const { auth } = makeEngine();
-    const ok = handleAdminCommand(auth, {
-      text: "/enable !group:server mentions-trusted",
-      userId: "@barry:server",
-      transport: "matrix",
-    });
-    expect(ok.handled).toBe(true);
-    expect(ok.replies).toEqual(["✅ 频道 !group:server 已启用(mode: mentions-trusted)"]);
-    expect(ok.effects).toEqual([{ kind: "persistAuth" }]);
-    expect(auth.isChannelEnabled("!group:server")).toBe(true);
-
-    const bad = handleAdminCommand(auth, {
-      text: "/enable !other:server mentions-trust",
-      userId: "@barry:server",
-      transport: "matrix",
-    });
-    expect(bad.handled).toBe(true);
-    expect(bad.replies[0]).toContain("用法");
-    expect(bad.effects).toEqual([]);
-    expect(auth.isChannelEnabled("!other:server")).toBe(false);
-  });
-
   it("/enable accepts mentions-trusted; unknown modes still fall back to the usage line", () => {
     const { auth } = makeEngine();
     const ok = handleAdminCommand(auth, {
@@ -444,6 +453,76 @@ describe("handleAdminCommand (pure in/out)", () => {
       hideToolCalls: true,
     });
     expect(shownAgain.effects).toEqual([{ kind: "hideToolCalls", value: false }]);
+  });
+
+it("/togglefooter flips the status-footer visibility as an effect (same store contract)", () => {
+    const { auth } = makeEngine();
+    const hidden = handleAdminCommand(auth, {
+      text: "/togglefooter",
+      userId: "@barry:server",
+      transport: "matrix",
+      hideStatusFooter: false,
+    });
+    expect(hidden.handled).toBe(true);
+    expect(hidden.effects).toEqual([{ kind: "hideStatusFooter", value: true }]);
+    expect(hidden.replies.length).toBe(1);
+    // 回执与开关同语言(键缺失会直接输出键名 —— 与上方 /toggletools 同钉法)。
+    expect(hidden.replies[0]).toContain("📝");
+
+    const shownAgain = handleAdminCommand(auth, {
+      text: "/togglefooter",
+      userId: "@barry:server",
+      transport: "matrix",
+      hideStatusFooter: true,
+    });
+    expect(shownAgain.effects).toEqual([{ kind: "hideStatusFooter", value: false }]);
+  });
+
+  // 终答点名(spec #364):同一个 read-then-flip 契约,但字段是**正**的 ——
+  // 传 false 出来 true(= 开始点名),传 true 出来 false。
+  it("/togglemention flips the asker-mention preference as an effect", () => {
+    const { auth } = makeEngine();
+    const on = handleAdminCommand(auth, {
+      text: "/togglemention",
+      userId: "@barry:server",
+      transport: "matrix",
+      mentionAsker: false,
+    });
+    expect(on.handled).toBe(true);
+    expect(on.effects).toEqual([{ kind: "mentionAsker", value: true }]);
+    expect(on.replies.length).toBe(1);
+    expect(on.replies[0]).toContain("📣");
+
+    const off = handleAdminCommand(auth, {
+      text: "/togglemention",
+      userId: "@barry:server",
+      transport: "matrix",
+      mentionAsker: true,
+    });
+    expect(off.effects).toEqual([{ kind: "mentionAsker", value: false }]);
+  });
+
+  // 已读回执缺省是**开**的(router 传生效值进来),所以这里钉的是翻转语义:
+  // true → false,再翻回 true。
+  it("/togglereads flips the read-receipt preference as an effect", () => {
+    const { auth } = makeEngine();
+    const off = handleAdminCommand(auth, {
+      text: "/togglereads",
+      userId: "@barry:server",
+      transport: "matrix",
+      readReceipts: true,
+    });
+    expect(off.handled).toBe(true);
+    expect(off.effects).toEqual([{ kind: "readReceipts", value: false }]);
+    expect(off.replies[0]).toContain("👁");
+
+    const on = handleAdminCommand(auth, {
+      text: "/togglereads",
+      userId: "@barry:server",
+      transport: "matrix",
+      readReceipts: false,
+    });
+    expect(on.effects).toEqual([{ kind: "readReceipts", value: true }]);
   });
 
   it("/toggletools on|off set visibility explicitly; status reports grouping; bad args usage", () => {

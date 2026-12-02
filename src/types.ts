@@ -101,6 +101,44 @@ export interface MsgBridgeConfig {
   };
   hideToolCalls?: boolean;
   /**
+   * 回复末尾状态脚注(status-footer):缺省开启 —— 终答末尾附一行
+   * 「📂 工作目录 · 📜 上下文占用 · 🤖 模型·思考等级」。true = 整段不附
+   * (工具循环中间消息本就不挂,此处只影响终答);取数与拼接口径不变,
+   * 只是不再出站拼接。
+   */
+  hideStatusFooter?: boolean;
+  /**
+   * 终答点名提问人(mentionAsker,spec #364):缺省关。开启后每条终答的
+   * 首片行首附提问人的 `@user:server`,并带 MSC3089 `m.mentions.user_ids`
+   * —— 后者才是客户端发通知的依据。多房共用一个 pi 会话时,点名的始终是
+   * 本回合的提问者(replyTarget.userId)。
+   */
+  mentionAsker?: boolean;
+  /**
+   * Outgoing handle matching (mentionHandles, docs/specs/mention-handles.md):
+   * default off. When on, the bridge scans a final answer for hand-written
+   * handles (`@claude`, `@ada:example.org`) outside code, matches each against
+   * the members of the room the answer goes to, and prepends every person it
+   * recognised as `@user:server` — beside the asker mention, in the same first
+   * chunk, with the same MSC3089 `m.mentions.user_ids`. A handle that matches
+   * nobody, or matches two people, is left as plain text.
+   */
+  mentionHandles?: boolean;
+  /**
+   * 已读回执(readReceipts,docs/specs/read-receipts.md):**缺省开**。开启后
+   * 桥在受理一条消息(过了授权门、真的要看它)时把本房读序标到那条事件,
+   * 发送方的客户端因此显示「已读」—— 与 typing 同族:一个说「它在动」,
+   * 一个说它看到了哪条。false = 从不发回执(房间里的读序不再动)。
+   */
+  readReceipts?: boolean;
+  /**
+   * 空回合提示(notifyEmptyTurn,spec #364 后续):**缺省开**。一个回合没有产出
+   * 任何文本(上下文耗尽、模型只出思考)时,房间默认什么都看不见 —— 与「被忽略」
+   * 无法区分,提问者只好以为桥死了。开启后发一行提示。false = 恢复静默。
+   * 用户主动 /stop 的回合永远静默,与本开关无关。
+   */
+  notifyEmptyTurn?: boolean;
+  /**
    * 工具循环中间回合聚合(issue #235):默认开启 —— 中间回合不再逐条刷屏,
    * 而是聚合进同一张「工作中」的活卡持续就地刷新(Matrix MSC2676 消息编辑),
    * 终答回合仍是独立新消息。false = 完全旁路,与旧版逐条发送逐字节一致。
@@ -401,6 +439,22 @@ export interface ReplyTarget {
   chatId: string;
   transport: string;
   username: string;
+  /**
+   * 提问人在传输层的稳定身份(Matrix = MXID,`@user:server`)。点名终答
+   * (spec #364)用它发起 `m.mentions`,所以这里存的是**原始 ID**,不带
+   * 认证层的 `matrix:` 前缀。可选:没有可点名身份的传输就不点名。
+   */
+  userId?: string;
+}
+
+/**
+ * 出站消息的可选附加项,经 `sendReply` 透传给 transport。目前只有点名一项;
+ * 没有附加项时调用方一律不传(现有调用点逐字节不变)。
+ */
+export interface SendOptions {
+  /** MSC3089 结构化点名名单(Matrix = MXID 列表)—— 通知的依据就在这里,
+   *  正文里的 `@user:server` 只是给人看的那一半。 */
+  mentionUserIds?: string[];
 }
 
 /**

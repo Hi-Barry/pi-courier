@@ -505,7 +505,7 @@ describe("修复执行器单元", () => {
 // ── #348:修复动作从检查清单派生(门槛挂 entry、checkId 权威 = entry.id)────
 
 describe("collectFixActions · 派生语义(#348)", () => {
-  // 这组用例强制模拟 Linux 布局并断言 POSIX mode(0600/0700);Windows 宿主的
+// 这组用例强制模拟 Linux 布局并断言 POSIX mode(0600/0700);Windows 宿主的
   // chmod 只能表达只读位,stat.mode 恒为 0666/0444。生产 checks 在 win32 已把
   // C3/D1/D2 标 ⏭️,所以按宿主跳过,Linux 覆盖不变。
   it.skipIf(process.platform === "win32")("warn 档触发:配置 0644 → C3 动作;checkId 恒等于报告里该检查结果的 id", async () => {

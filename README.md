@@ -263,7 +263,7 @@ You are now a trusted user (the first trusted user also becomes admin). In multi
 | `/reload` | Restart pi (after installing extensions/config); `/reload all` restarts every idle pi process of the instance |
 | `/help` | Full help |
 
-**Bridge admin commands**: `/trusted`, `/revoke <userId>`, `/channels`, `/enable [chatId] <mode>`, `/disable <chatId>`, `/toggletools` (project rooms: `/toggletools <auto|on|off|status>` overrides tool-call display per room — `auto` shows in owner rooms and hides in guest rooms or rooms with a peer bot; `on`/`off` force shown/hidden; `status` reports the effective reason and grouping. In DMs, `/toggletools [on|off|status]` controls the global switch; no argument toggles; spec #299/#366)
+**Bridge admin commands**: `/trusted`, `/revoke <userId>`, `/channels`, `/enable [chatId] <mode>`, `/disable <chatId>`, `/toggletools` (project rooms: `/toggletools <auto|on|off|status>` overrides tool-call display per room — `auto` shows in owner rooms and hides in guest rooms or rooms with a peer bot; `on`/`off` force shown/hidden; `status` reports the effective reason and grouping. In DMs, `/toggletools [on|off|status]` controls the global switch; no argument toggles; spec #299/#366), `/togglefooter` (switches the reply status footer — `📂 working directory · 📜 context usage · 🤖 model·thinking` under every final answer — on and off; global, persisted as `hideStatusFooter`), `/togglemention` (tags whoever asked at the top of every final answer — their `@user:server` in the text plus MSC3089 `m.mentions`, which is the part that actually notifies them; global, persisted as `mentionAsker`), `/toggletags` (tags the people an answer mentions by hand — every `@name` that matches a member of that room joins the mention line above; global, persisted as `mentionHandles`), `/togglereads` (switches the read receipt that marks your message as seen once the bridge accepts it; global, persisted as `readReceipts`, on by default)
 
 **Anything else** starting with `/` passes through to pi directly — extension commands, `/skill:name`, prompt templates. Plain text is a normal conversation turn.
 
@@ -280,7 +280,7 @@ Since 0.1.39 sending mirrors pi's TUI. A plain text message is always sent with 
 
 ### Tool-call timeline: one card per run
 
-While the agent works through long tasks, **the whole run keeps a single progress card**: tool-call lines and the model's narration between them are appended **in order to the same card**, which is edited in place (Matrix message edits, MSC2676; Element X / Element Web / FluffyChat all render edits in place). `write`, multi-line `bash`, and `edit` each occupy one line — they **no longer become separate messages and no longer break the card**. The **final answer** is still its own standalone message (with the status footer), so the notification that matters is never swallowed by an edit. On a client without edit support you'll see the full text with a `* ` prefix (the classic fallback — nothing is lost).
+While the agent works through long tasks, **the whole run keeps a single progress card**: tool-call lines and the model's narration between them are appended **in order to the same card**, which is edited in place (Matrix message edits, MSC2676; Element X / Element Web / FluffyChat all render edits in place). `write`, multi-line `bash`, and `edit` each occupy one line — they **no longer become separate messages and no longer break the card**. The **final answer** is still its own standalone message (with the status footer), so the notification that matters is never swallowed by an edit. On a client without edit support you'll see the full text with a `* ` prefix (the classic fallback — nothing is lost). The **status footer** riding the final answer is switched the same way: `/togglefooter` (hideStatusFooter) turns it off, and the final answer then goes out exactly as it did before footers existed.
 
 - **Errors and auto-retries do not clear the card**: the failure line goes out as its own message, the current card continues, and tool calls resume in the same card after a successful retry.
 - **The card only rolls over near the single-message ceiling (4000 characters)**: the old card is finalized and a new one continues; only the newest card is ever edited.
@@ -311,6 +311,34 @@ Authorization: Bearer <admin access token>
 ```json
 { "aggregateToolTurns": false }
 ```
+
+### The "typing…" heartbeat is the progress signal
+
+While pi is working on your turn, the bot holds up the room's **`…is typing…`** indicator. Matrix keeps a typing flag alive for 10 s, so pi-courier keeps pushing it: turn events renew it (5 s throttle) and a **7 s heartbeat during the turn** covers the quiet stretches — most importantly a long tool call, which produces no turn events at all and used to let the indicator die silently mid-task (#363). It stops on `turn_end`, on a session restart, and when a room switches back to live tool cards.
+
+In a quiet setup that single line *is* the progress surface: with tool calls hidden (`/toggletools`) and the status footer off (`/togglefooter`), typing means still working, no typing means the answer is in. `/status` and `/model` still give the numbers the footer used to show.
+
+The other half of that signal is a **read receipt**: when the bridge accepts your message it marks the room read up to it, so your client's `seen` marker moves — "typing…" says it is busy, the receipt says which of your messages it has. Receipts go out for accepted messages only (what a room mode ignores stays unread on purpose), they never delay or gate a reply, and one `/togglereads` switches them off (`readReceipts: false` in the config, on by default).
+
+If a turn produces no answer at all — context exhausted, or a model that returned thinking and no text — you get one line saying so (`⚠️ No answer this turn — …`) instead of silence, since silence is indistinguishable from being ignored. Turns you stopped with `/stop` and turns still waiting on tool calls stay quiet, and `"notifyEmptyTurn": false` in the config restores silence everywhere (spec #365).
+
+### Notifications: a final answer can tag whoever asked
+
+By default an answer is a plain message — nothing pulls a particular person back to the room. Turn it on with `/togglemention` (persisted as `mentionAsker`) and every **final answer** opens with the asker's full `@user:server` **and** carries MSC3089 `m.mentions` on that same event: the tag is the part you see, `m.mentions` is the part your client's push rules actually read. In a shared room that is the difference between "the bot answered at some point" and "my task is done".
+
+Three deliberate limits: only final answers — intermediate tool-loop turns and the live tool card never tag, so a 20-step task notifies once instead of twenty; exactly one event per answer, even when a long answer is split into several messages; and the tag follows whoever asked *this* turn, not whoever spoke last.
+
+### Notifications: an answer that names a person can tag them too
+
+`/toggletags` (persisted as `mentionHandles`) covers the other half of the same problem. pi writes people into prose — "claude already reviewed this", "ask @ada:example.org" — and on Matrix an `@name` in a message body notifies nobody: push rules read the structured MSC3089 `m.mentions` field. With it on, the bridge scans a final answer for handles, matches each one against who is actually in that room, and adds everyone it recognises to the mention line above the answer, beside the asker and in the same event:
+
+```
+@barry:server                      ← who asked (mentionAsker)
+@claude:cluephone.org              ← named by the answer, matched to a room member
+Reviewed with claude, who signed it off — see @claude:cluephone.org.
+```
+
+The room is the namespace, which is what keeps this safe to leave on. A handle is tagged only when exactly one member of that room answers to it; `@ada` with two Adas present, `@nobody` who is not in the room, the bridge's own name, and anything past the eighth handle are all left as plain text (the debug log says which and why). Code is not prose: fenced blocks and `inline code` are skipped, and a `/` ends a candidate, so `@Override`, `@keyframes` in a stylesheet and npm scopes such as `@matrix-org/…` never become mentions. The membership read is cached for a minute and gives up after two seconds — a room whose member list cannot be read produces an answer identical to one with the feature off. The full rule set is in `docs/specs/mention-handles.md`.
 
 ### Workflow progress live card
 
@@ -498,12 +526,14 @@ Supported: `m.image` / `m.file` / `m.audio` / `m.video` / stickers. Images are h
 
 Room modes decide what wakes the bridge in a group: `all` answers every member's message and only the admin may enable it; `mentions` answers only messages that mention the bot; `mentions-trusted` answers only messages that **both** mention the bot **and** come from a trusted user — the intersection of `mentions` and `trusted-only`, which is what you want in a shared channel where strangers can ping the bot: their @ costs no model call, your own people still have to ask explicitly; `trusted-only` answers every message from trusted users with no mention needed. A trusted user may enable the last three.
 
+Mention detection accepts the written form (`@bot`, `@bot:server`) **and** the client's structured `m.mentions` pill (MSC3089) — clicking the bot's name in Element/FluffyChat triggers even when the message body only carries the display name — and the mention itself is stripped from the text before pi sees it.
+
 ### Guest access: chat without the keys
 
 Sharing the bot with teammates doesn't have to mean sharing admin power. List guests by hand in `auth.guestUsers` (MXIDs in the same `matrix:@user:server` form as `trustedUsers`; takes effect on restart), and they get a middle tier:
 
 - **Guests can** chat, send attachments, use read-only commands (`/help` `/status` `/cost` `/models` `/queue` …) in DMs and in groups enabled for everyone;
-- **Guests cannot** touch the dangerous surface — the bridge rejects it **before** anything runs, with a polite `🚫 This command requires trusted-user permission: <command>`: shell execution (`!` `!!` `/bash` `/bashstop`), project management (`/pmctl*`), auth (`/login` `/logout` `/auth`), lifecycle (`/reload` `/stop` `/interrupt` `/enable` `/disable` `/switch` `/multiproject`), the trust list (`/trusted` `/revoke` `/toggletools`), proactive sends (`/remind`) and session mirror (`/attach` `/detach`);
+- **Guests cannot** touch the dangerous surface — the bridge rejects it **before** anything runs, with a polite `🚫 This command requires trusted-user permission: <command>`: shell execution (`!` `!!` `/bash` `/bashstop`), project management (`/pmctl*`), auth (`/login` `/logout` `/auth`), lifecycle (`/reload` `/stop` `/interrupt` `/enable` `/disable` `/switch` `/multiproject`), the trust list (`/trusted` `/revoke` `/toggletools` `/togglefooter` `/togglemention` `/toggletags` `/togglereads`), proactive sends (`/remind`) and session mirror (`/attach` `/detach`);
 - Every denial is logged to the audit trail (see below); the boundary is the bridge, not the model's manners — though note the honest limit: a guest's *conversation* can still drive the agent's own tools (pi has no per-session tool switch; that's upstream territory);
 - Room modes keep their semantics: a `trusted-only` group keeps guests outside entirely (mode first, tier second), and guests never trigger the pairing challenge — pre-listed, they just chat.
 

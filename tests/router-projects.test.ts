@@ -15,7 +15,7 @@ import { captureConsole, makeMsg, makeProjectManagerStub, makeRouterFixture } fr
 import type { PiRpc } from "../src/rpc/pi-rpc";
 import type { ProjectManager } from "../src/rpc/project-manager";
 import type { RoomOps } from "../src/transports/interface";
-import type { ExternalMessage } from "../src/types";
+import type { ExternalMessage, SendOptions } from "../src/types";
 
 /** Minimal assistant-shaped message for turn_end events. */
 function textMessage(text: string): AssistantMessage {
@@ -28,11 +28,18 @@ function textMessage(text: string): AssistantMessage {
  * channel modes) are under test. barry = admin + trusted; carol = trusted
  * non-admin; rooms pre-listed in `channels` are enabled.
  */
-function makeFixtures(opts: { multiProject?: boolean; managementRoomAdoptionAllowed?: () => boolean; space?: { enabled?: boolean; roomId?: string; invitedUsers?: string[] }; channels?: Record<string, { enabled: boolean; mode: "all" | "mentions" | "trusted-only" }> } = {}) {
+function makeFixtures(opts: { multiProject?: boolean; managementRoomAdoptionAllowed?: () => boolean; space?: { enabled?: boolean; roomId?: string; invitedUsers?: string[] }; channels?: Record<string, { enabled: boolean; mode: "all" | "mentions" | "trusted-only" }>; hideStatusFooter?: boolean; mentionAsker?: boolean; mentionHandles?: boolean; roomMembers?: string[]; readReceipts?: boolean } = {}) {
   const codeBox: { current: string | null } = { current: null };
-  const replies: Array<{ chatId: string; transport: string; text: string }> = [];
-  const sendReply = async (chatId: string, transport: string, text: string) => {
-    replies.push({ chatId, transport, text });
+  // 已读回执走单独一条缝(spec:read-receipts.md),记在单独一张表里。
+  const marks: Array<{ chatId: string; messageId: string }> = [];
+  const markRead = async (chatId: string, messageId: string) => {
+    marks.push({ chatId, messageId });
+  };
+  // 点名是出站选项而非正文的一部分,所以这里把它单独记一笔 —— 断言才能
+  // 分开钉「正文里有没有 @」和「这一条带不带 m.mentions」。
+  const replies: Array<{ chatId: string; transport: string; text: string; mentionUserIds?: string[] }> = [];
+  const sendReply = async (chatId: string, transport: string, text: string, sendOpts?: SendOptions) => {
+    replies.push({ chatId, transport, text, ...(sendOpts?.mentionUserIds ? { mentionUserIds: sendOpts.mentionUserIds } : {}) });
   };
   const rpc: PiRpc = {
     prompt: vi.fn().mockResolvedValue(undefined),
@@ -47,6 +54,8 @@ function makeFixtures(opts: { multiProject?: boolean; managementRoomAdoptionAllo
     newSession: vi.fn().mockResolvedValue({ cancelled: false }),
     requireClient: () => rpc,
     onEvent: vi.fn(),
+    // 重启钩子的登记缝:测试要能自己点火(restartHooks.once 经此登记)。
+    onRestarted: vi.fn().mockReturnValue(() => {}),
     // Small-command batch (issue #56 票5) — defaults overridden per test.
     getLastAssistantText: vi.fn().mockResolvedValue(null),
     cycleModel: vi.fn().mockResolvedValue(null),
@@ -67,6 +76,10 @@ function makeFixtures(opts: { multiProject?: boolean; managementRoomAdoptionAllo
     projects: {},
     ...(opts.multiProject === false ? {} : { multiProject: true }),
     ...(opts.space ? { space: opts.space } : {}),
+    ...(opts.hideStatusFooter ? { hideStatusFooter: true } : {}),
+    ...(opts.mentionAsker ? { mentionAsker: true } : {}),
+    ...(opts.mentionHandles ? { mentionHandles: true } : {}),
+    ...(opts.readReceipts === undefined ? {} : { readReceipts: opts.readReceipts }),
   }, () => {});
   const auth = new ChallengeAuth(
     (code) => {
@@ -101,6 +114,11 @@ function makeFixtures(opts: { multiProject?: boolean; managementRoomAdoptionAllo
     getPowerLevels: vi.fn().mockResolvedValue(undefined),
     leaveRoom: vi.fn().mockResolvedValue(undefined),
     getBotUserId: vi.fn().mockReturnValue("@bot:server"),
+    // Hand-written handles are matched against who is really in the room, so
+    // the fixture decides membership; unset means "the transport cannot say".
+    ...(opts.roomMembers
+      ? { listRoomMembers: vi.fn(async (): Promise<string[]> => opts.roomMembers!) }
+      : {}),
     encryptionAvailable: true,
   };
   const fixture = makeRouterFixture({
@@ -112,6 +130,7 @@ function makeFixtures(opts: { multiProject?: boolean; managementRoomAdoptionAllo
     sendReply,
     extra: {
       sendTyping,
+      markRead,
       ...(opts.managementRoomAdoptionAllowed ? { managementRoomAdoptionAllowed: opts.managementRoomAdoptionAllowed } : {}),
     },
   });
@@ -120,6 +139,7 @@ function makeFixtures(opts: { multiProject?: boolean; managementRoomAdoptionAllo
   return {
     codeBox,
     replies,
+    marks,
     sendReply,
     sendTyping,
     rpc,
@@ -387,6 +407,25 @@ describe("message-router multi-project routing", () => {
     expect(sendTyping).toHaveBeenCalledWith("!dm:server", "matrix", true);
   });
 
+  // The heartbeat is a promise that someone is still working. Dropping the
+  // timer without the matching typing=false leaves the client holding the
+  // indicator up until the server's own TTL expires — and after a restart the
+  // session may never speak again.
+  it("a restart sends typing=false for the room it was beating for", async () => {
+    const router = makeRouter();
+    await router.handleIncoming(makeMsg({ text: "hi" }));
+    router.handleEvent({ type: "turn_start" }, rpc);
+    await new Promise((r) => setTimeout(r, 0));
+    (sendTyping as ReturnType<typeof vi.fn>).mockClear();
+
+    // Fire every restart hook the router registered on this process.
+    for (const [handler] of (rpc.onRestarted as ReturnType<typeof vi.fn>).mock.calls) {
+      if (typeof handler === "function") (handler as () => void)();
+    }
+    await new Promise((r) => setTimeout(r, 0));
+    expect(sendTyping).toHaveBeenCalledWith("!dm:server", "matrix", false);
+  });
+
   it("a project-room prompt cannot misroute a DM reply (per-process bindings)", async () => {
     const projectRpc = { prompt: vi.fn().mockResolvedValue(undefined) } as unknown as PiRpc;
     (projectManager.getRpcForRoom as ReturnType<typeof vi.fn>).mockImplementation(
@@ -539,6 +578,208 @@ describe("message-router multi-project routing", () => {
     expect(finalText.endsWith("📂 /tmp/w · 📜 12.3%/1.0M · 🤖 m")).toBe(true);
   });
 
+  // /togglefooter 的背板:配置里 hideStatusFooter = true 时,终答不再取数也
+  // 不再拼接 —— 与「从未启用脚注」逐字节一致(上方用例钉住开启形状)。
+  it("a hidden status footer leaves the final answer plain (hideStatusFooter)", async () => {
+    const fx = makeFixtures({ hideStatusFooter: true });
+    const hiddenRouter = fx.makeRouter();
+    await hiddenRouter.handleIncoming(makeMsg({ text: "hi" }));
+
+    hiddenRouter.handleEvent({ type: "turn_end", message: textMessage("all done") }, fx.rpc);
+    await new Promise((r) => setTimeout(r, 0));
+
+    const finalText = fx.replies.at(-1)!.text;
+    expect(finalText).toBe("all done");
+    expect(finalText).not.toContain("📂");
+    expect(finalText).not.toContain("---");
+  });
+
+  // 终答点名(spec #364):开时首片行首是提问者的 MXID,且 m.mentions 只随
+  // 那一条 —— 通知按事件计,分片长文因此恰好点一次而不是 N 次。
+  it("mentionAsker tags the asker once: MXID and m.mentions on the first chunk only", async () => {
+    const fx = makeFixtures({ mentionAsker: true });
+    const router = fx.makeRouter();
+    await router.handleIncoming(makeMsg({ text: "hi" }));
+
+    const before = fx.replies.length;
+    // 无空白换行的长文 → splitMessage 硬切成两片。
+    router.handleEvent({ type: "turn_end", message: textMessage("x".repeat(4500)) }, fx.rpc);
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    const chunks = fx.replies.slice(before);
+    expect(chunks.length).toBe(2);
+    expect(chunks[0]!.text.startsWith("@barry:server\n")).toBe(true);
+    expect(chunks[0]!.mentionUserIds).toEqual(["@barry:server"]);
+    expect(chunks[1]!.text.startsWith("x")).toBe(true);
+    expect(chunks[1]!.mentionUserIds).toBeUndefined();
+  });
+
+  // The tag belongs to whoever the answer is *for*. `bindings` follows the
+  // latest prompter because that is what routing a reply needs, so a message
+  // that landed mid-turn used to move the mention to the person who interrupted
+  // — the answer then thanked the wrong name in front of the whole room.
+  it("mentionAsker keeps the tag on who started the turn, not who interrupted", async () => {
+    const fx = makeFixtures({
+      multiProject: false,
+      mentionAsker: true,
+      channels: { "!group:server": { enabled: true, mode: "all" } }
+    });
+    const router = fx.makeRouter();
+    const inGroup = (overrides: Parameters<typeof makeMsg>[0] = {}) =>
+      makeMsg({ chatId: "!group:server", isGroupChat: true, ...overrides });
+
+    await router.handleIncoming(inGroup({ text: "what landed yesterday?" }));
+    router.handleEvent({ type: "agent_start" }, fx.rpc);
+    router.handleEvent({ type: "turn_start" }, fx.rpc);
+
+    // carol cuts in while the turn is still running.
+    await router.handleIncoming(inGroup({ userId: "@carol:server", username: "carol", text: "also: and today?" }));
+
+    router.handleEvent({ type: "turn_end", message: textMessage("the answer") }, fx.rpc);
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    const finalMessage = fx.replies.at(-1)!;
+    expect(finalMessage.text.startsWith("@barry:server\n")).toBe(true);
+    expect(finalMessage.mentionUserIds).toEqual(["@barry:server"]);
+  });
+
+  it("mentionAsker starts a fresh asker with each new agent run", async () => {
+    const fx = makeFixtures({
+      multiProject: false,
+      mentionAsker: true,
+      channels: { "!group:server": { enabled: true, mode: "all" } }
+    });
+    const router = fx.makeRouter();
+    const inGroup = (overrides: Parameters<typeof makeMsg>[0] = {}) =>
+      makeMsg({ chatId: "!group:server", isGroupChat: true, ...overrides });
+
+    await router.handleIncoming(inGroup({ userId: "@carol:server", username: "carol", text: "first" }));
+    router.handleEvent({ type: "agent_start" }, fx.rpc);
+    router.handleEvent({ type: "turn_start" }, fx.rpc);
+    router.handleEvent({ type: "turn_end", message: textMessage("answer one") }, fx.rpc);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fx.replies.at(-1)!.mentionUserIds).toEqual(["@carol:server"]);
+
+    await router.handleIncoming(inGroup({ text: "second" }));
+    router.handleEvent({ type: "agent_start" }, fx.rpc);
+    router.handleEvent({ type: "turn_start" }, fx.rpc);
+    router.handleEvent({ type: "turn_end", message: textMessage("answer two") }, fx.rpc);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fx.replies.at(-1)!.mentionUserIds).toEqual(["@barry:server"]);
+  });
+
+  // Hand-written handles in the answer join the same first-chunk line
+  // (docs/specs/mention-handles.md): asker first, then everyone the room
+  // recognises, in one event with one notification list.
+  it("mentionTags adds the people the answer names to the first chunk", async () => {
+    const fx = makeFixtures({
+      mentionAsker: true,
+      mentionHandles: true,
+      roomMembers: ["@barry:server", "@claude:cluephone.org", "@bot:server"]
+    });
+    const router = fx.makeRouter();
+    await router.handleIncoming(makeMsg({ text: "who reviewed it?" }));
+
+    router.handleEvent(
+      { type: "turn_end", message: textMessage("claude signed off, see @claude:cluephone.org; @nobody was absent") },
+      fx.rpc
+    );
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    const finalMessage = fx.replies.at(-1)!;
+    expect(finalMessage.text.startsWith("@barry:server\n@claude:cluephone.org\n")).toBe(true);
+    expect(finalMessage.mentionUserIds).toEqual(["@barry:server", "@claude:cluephone.org"]);
+  });
+
+  // The asker alone is the old shape, byte for byte: with the handle feature
+  // off nothing is looked up, so a room whose membership cannot be read is
+  // indistinguishable from a bridge that never had it.
+  it("mentionTags off leaves an answer that names people exactly as it was", async () => {
+    const fx = makeFixtures({ mentionAsker: true, hideStatusFooter: true, roomMembers: ["@claude:cluephone.org"] });
+    const router = fx.makeRouter();
+    await router.handleIncoming(makeMsg({ text: "hi" }));
+
+    router.handleEvent({ type: "turn_end", message: textMessage("ask @claude:cluephone.org") }, fx.rpc);
+    await new Promise((r) => setTimeout(r, 0));
+
+    const finalMessage = fx.replies.at(-1)!;
+    expect(finalMessage.text).toBe("@barry:server\nask @claude:cluephone.org");
+    expect(finalMessage.mentionUserIds).toEqual(["@barry:server"]);
+  });
+
+  // Handles alone, asker mention off: the asker is not tagged, the person the
+  // answer names is, and the bridge never tags itself.
+  it("mentionTags works with the asker mention off and skips the bridge", async () => {
+    const fx = makeFixtures({ mentionHandles: true, roomMembers: ["@barry:server", "@bot:server"] });
+    const router = fx.makeRouter();
+    await router.handleIncoming(makeMsg({ text: "hi" }));
+
+    router.handleEvent({ type: "turn_end", message: textMessage("@bot agrees, and @barry too") }, fx.rpc);
+    await new Promise((r) => setTimeout(r, 0));
+    await new Promise((r) => setTimeout(r, 0));
+
+    const finalMessage = fx.replies.at(-1)!;
+    expect(finalMessage.text.startsWith("@barry:server\n")).toBe(true);
+    expect(finalMessage.mentionUserIds).toEqual(["@barry:server"]);
+  });
+
+  // 缺省不开:终答逐字节回到点名功能之前(hideStatusFooter 只是把脚注拿掉,
+  // 让断言能钉住整个终答;此处钉的是「不递点名选项」)。
+  it("a disabled mention leaves both the text and the send options untouched", async () => {
+    const fx = makeFixtures({ hideStatusFooter: true });
+    const router = fx.makeRouter();
+    await router.handleIncoming(makeMsg({ text: "hi" }));
+
+    router.handleEvent({ type: "turn_end", message: textMessage("all done") }, fx.rpc);
+    await new Promise((r) => setTimeout(r, 0));
+
+    const finalMessage = fx.replies.at(-1)!;
+    expect(finalMessage.text).toBe("all done");
+    expect(finalMessage.mentionUserIds).toBeUndefined();
+  });
+
+  // 已读回执(spec:docs/specs/read-receipts.md):授权过了才标 —— 回执说的
+  // 是「桥看到了这一条」,被模式门挡下的消息井不读它。
+  it("an accepted message is marked read (readReceipts defaults on)", async () => {
+    const fx = makeFixtures();
+    const router = fx.makeRouter();
+    const msg = makeMsg({ text: "hi" });
+    await router.handleIncoming(msg);
+
+    expect(fx.marks).toEqual([{ chatId: "!dm:server", messageId: msg.messageId }]);
+  });
+
+  it("a mode-blocked group message gets no read receipt", async () => {
+    // Any room mode that says "not this sender" serves the point: the message is
+    // answered by the gate with a refusal, so nothing was accepted and there is
+    // nothing to mark read.
+    const fx = makeFixtures({ channels: { "!group:server": { enabled: true, mode: "trusted-only" } } });
+    const router = fx.makeRouter();
+    await router.handleIncoming(
+      makeMsg({
+        chatId: "!group:server",
+        isGroupChat: true,
+        wasMentioned: true,
+        userId: "@stranger:server",
+        username: "stranger",
+        text: "@bot hi",
+      })
+    );
+
+    expect(fx.marks).toEqual([]);
+  });
+
+  it("readReceipts: false never marks anything read", async () => {
+    const fx = makeFixtures({ readReceipts: false });
+    const router = fx.makeRouter();
+    await router.handleIncoming(makeMsg({ text: "hi" }));
+
+    expect(fx.marks).toEqual([]);
+  });
+
   it("a >4000-char final answer splits and only the last chunk carries the footer", async () => {
     const router = makeRouter();
     await router.handleIncoming(makeMsg({ text: "hi" }));
@@ -622,6 +863,32 @@ describe("message-router authorization pipeline (real ChallengeAuth)", () => {
 
   const eveMsg = (content: string, overrides: Partial<ExternalMessage> & { text?: string; quoted?: { username: string; excerpt: string } } = {}): ExternalMessage =>
     makeMsg({ userId: "@eve:server", username: "eve", text: content, ...overrides });
+
+  // Element Web swallows `/help` in its composer, so the listing must be
+  // reachable by a name the client does not own.
+  // Element Web swallows `/help` in its composer, so the listing must be
+  // reachable by names the client does not own.
+  it.each(["/help", "/commands", "/pi-help"])("%s answers with the command listing", async (name) => {
+    const fx = makeFixtures();
+    await fx
+      .makeRouter()
+      .handleIncoming(makeMsg({ chatId: "!dm:server", text: name }));
+    const last = fx.replies.at(-1);
+    expect(last?.text).toContain("/reload");
+    expect(last?.text).toContain("/commands");
+    // A listing is not a prompt: the command text must never reach the model.
+    expect(fx.rpc.prompt).not.toHaveBeenCalled();
+  });
+
+  it("does not treat the listing names as admin commands in a DM", async () => {
+    const fx = makeFixtures();
+    await fx
+      .makeRouter()
+      .handleIncoming(makeMsg({ chatId: "!dm:server", text: "/commands" }));
+    // Locale-independent: the listing always carries these command names.
+    expect(fx.replies.at(-1)?.text).toContain("/reload");
+    expect(fx.replies.at(-1)?.text).toContain("/commands");
+  });
 
   it("group /enable in an unenabled room works end-to-end (trusted user, mentions mode)", async () => {
     const router = makeRouter();
