@@ -411,7 +411,16 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       // (猜错就是触发静默消失在闸门里,spec #401 实测踩过)。
       isGroupChat: msg.isGroupChat
     });
+    // 只有真正由共享 default 进程服务的房间才能撑这位「我现在在服务谁」。
+    // 项目房有自己的 pi 进程(收件箱文件名就是房间号),它一说话就把 marker
+    // 抢走,会把共享房里的定时任务错误地登记到项目房里 —— 实测:DM 里的一分钟
+    // 烟雾测试被另一个房间的 10 秒外消息拐跑,触发就发去了那条房间。
+    if (projectManager.isProjectRoom(msg.chatId)) return;
     if (servingRoom?.chatId === msg.chatId) return;
+    if (servingRoom) {
+      // 共享进程在多间房之间来回切换本身就制造歧义:不静默,留一行日志。
+      logger.warn(`schedule: shared instance switched rooms ${servingRoom.chatId} → ${msg.chatId}; a task created around this moment belongs to the room that spoke last`);
+    }
     servingRoom = { chatId: msg.chatId, transport: msg.transport, updatedAt: Date.now() };
     try {
       fs.writeFileSync(schedPaths.servingFile, JSON.stringify(servingRoom), { mode: 0o600 });
