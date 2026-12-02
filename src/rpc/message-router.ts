@@ -492,6 +492,8 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   /** run 起点冻结的 auto 判定;必须带 roomId —— 共享默认 rpc 可在 run 中途
    *  改绑房间,不记房间会把旧房的判定套到新房(评审整改)。 */
   const autoVisibility = new WeakMap<PiRpc, AutoVisibility>();
+  /** run 起点冻结的分组模式:mid-run 改 aggregateToolTurns 只影响下一 run。 */
+  const groupingSnapshot = new WeakMap<PiRpc, Pick<RoomToolPolicy, "grouping" | "groupingReason">>();
   const autoFor = (
     rpc: PiRpc,
     roomId: string
@@ -507,9 +509,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   // guest/对端 bot。kill-switch(全局 hideToolCalls)优先级最高,立即生效。
   const resolveRoomToolPolicy = (
     roomId: string,
-    autoOverride?: Pick<RoomToolPolicy, "visibility" | "visibilityReason">
+    autoOverride?: Pick<RoomToolPolicy, "visibility" | "visibilityReason">,
+    groupingOverride?: Pick<RoomToolPolicy, "grouping" | "groupingReason">
   ): RoomToolPolicy => {
-    const grouping = resolveGrouping();
+    const grouping = groupingOverride ?? resolveGrouping();
     if (store.get().hideToolCalls) {
       return { ...grouping, visibility: "hide", visibilityReason: "global-hide" };
     }
@@ -561,6 +564,8 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   /** 卡片投递:当前房间必发;多工程下有管理房且不同于本房间时抄送一份
    *  「📋 <项目名> 交接卡」,沉淀为该项目的干活日志时间线。 */
   const deliverRecapCard = async (rpc: PiRpc, body: string, origin: { chatId: string; transport: string }): Promise<void> => {
+    // 交接卡投递前先结算时间线:迟到工具行必须先落卡,不能排在交接卡之后。
+    await timelineFor(rpc)?.finalize();
     let context: string | null = null;
     try {
       context = (await collectStatusFooter(rpc)).context;
@@ -1697,8 +1702,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
             roomId: target.chatId,
             ...resolveAutoVisibility(target.chatId, botRegistry.lastKnown(target.chatId) ?? new Set()),
           });
+          groupingSnapshot.set(rpc, resolveGrouping());
         } else {
           autoVisibility.delete(rpc);
+          groupingSnapshot.delete(rpc);
         }
       }
 
@@ -1710,7 +1717,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
             sendTypingSafe(target.chatId, target.transport, false);
           }
         } else {
-          const mode = resolveRoomToolPolicy(target.chatId, autoFor(rpc, target.chatId));
+          const mode = resolveRoomToolPolicy(target.chatId, autoFor(rpc, target.chatId), groupingSnapshot.get(rpc));
           if (needsTyping(mode)) {
             const last = lastTypingRenewalAt.get(target.chatId) ?? 0;
             if (Date.now() - last >= TYPING_RENEW_INTERVAL_MS) {
@@ -1753,7 +1760,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         if (target) {
           // 票06(spec #299):活卡与 typing 互补不同时开 —— 工具流开(card+
           // show)的房活卡表活;隐藏或逐条流的房 typing 表活。
-          const mode = resolveRoomToolPolicy(target.chatId, autoFor(rpc, target.chatId));
+          const mode = resolveRoomToolPolicy(target.chatId, autoFor(rpc, target.chatId), groupingSnapshot.get(rpc));
           if (needsTyping(mode)) {
             sendTypingSafe(target.chatId, target.transport);
             lastTypingRenewalAt.set(target.chatId, Date.now());
@@ -1780,7 +1787,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         } else {
           fallbackStreak.clear(rpc);
         }
-        const toolMode = resolveRoomToolPolicy(target.chatId, autoFor(rpc, target.chatId));
+        const toolMode = resolveRoomToolPolicy(target.chatId, autoFor(rpc, target.chatId), groupingSnapshot.get(rpc));
         const turn = buildTurnReply(
           turnMessage as AssistantMessage,
           toolMode.visibility === "hide",
@@ -1792,9 +1799,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         const settleVerdict = recapLedger.settleCapture(rpc, turn);
         if (settleVerdict !== "none") {
           log.debug(`[agent] turn_end captured by recap: ${settleVerdict}`);
-          // 终答被捕获 = 工具循环结束:一并结算时间线;中间轮捕获("wait")
-          // 不动卡 —— 工具循环还在继续。
-          if (settleVerdict === "settled") void timelineFor(rpc)?.finalize();
+          // 交接卡投递在 deliverRecapCard 内先 finalize 时间线,这里只等它。
           return;
         }
 
@@ -1813,12 +1818,27 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         // 独立直达但不清卡;终答先结算时间线再独立发送。
         const timeline = timelineFor(rpc);
         const cardMode = toolMode.grouping === "card" && timeline !== undefined;
+        const chunks = splitMessage(turn.fullText, 4000);
 
-        // 报错回合:失败行醒目直达,不埋进持续刷新的卡;卡继续,等重试/下一轮。
-        if (isErrorTurn) {
-          for (const chunk of splitMessage(turn.fullText, 4000)) {
+        // 文本派发单点:错误/终答/旧逐条流共用;终答(cardMode)先结算时间线。
+        const dispatchText = async (finalizeCard: boolean): Promise<void> => {
+          if (finalizeCard && timeline) await timeline.finalize();
+          let outgoing = chunks;
+          if (!turn.pendingTools) {
+            const footer = await collectStatusFooter(rpc);
+            outgoing = chunks.map((chunk, index) =>
+              index === chunks.length - 1 ? appendStatusFooter(chunk, footer) : chunk
+            );
+          }
+          for (const chunk of outgoing) {
             sendReply(target.chatId, target.transport, chunk).catch(() => {});
           }
+        };
+
+        // 报错回合:失败行醒目直达(有终态脚注时照旧挂),不埋进持续刷新的卡;
+        // 卡继续,等重试/下一轮。
+        if (isErrorTurn) {
+          void dispatchText(false);
           return;
         }
 
@@ -1834,34 +1854,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
 
           // 终答:先结算时间线(pending 落卡/失败批量补发),再发独立终答。
           // 绑定释放在下方同步原位,不等派发落账。
-          const chunks = splitMessage(turn.fullText, 4000);
-          const dispatch = async (): Promise<void> => {
-            await timeline.finalize();
-            const footer = await collectStatusFooter(rpc);
-            const outgoing = chunks.map((chunk, index) =>
-              index === chunks.length - 1 ? appendStatusFooter(chunk, footer) : chunk
-            );
-            for (const chunk of outgoing) {
-              sendReply(target.chatId, target.transport, chunk).catch(() => {});
-            }
-          };
-          void dispatch();
+          void dispatchText(true);
         } else {
           // 旧逐条流(aggregateToolTurns=false / 编辑缝缺失)逐字节保持。
-          const chunks = splitMessage(turn.fullText, 4000);
-          const dispatch = async (): Promise<void> => {
-            let outgoing = chunks;
-            if (!turn.pendingTools) {
-              const footer = await collectStatusFooter(rpc);
-              outgoing = chunks.map((chunk, index) =>
-                index === chunks.length - 1 ? appendStatusFooter(chunk, footer) : chunk
-              );
-            }
-            for (const chunk of outgoing) {
-              sendReply(target.chatId, target.transport, chunk).catch(() => {});
-            }
-          };
-          void dispatch();
+          void dispatchText(false);
         }
 
         // A successful conversational turn releases unpinned bindings (the

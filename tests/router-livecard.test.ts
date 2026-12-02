@@ -26,6 +26,7 @@ type SendLiveCardFn = NonNullable<MessageRouterDeps["sendLiveCard"]>;
 interface Fixture {
   router: ReturnType<typeof makeRouterFixture>["router"];
   rpc: PiRpc;
+  store: ReturnType<typeof makeRouterFixture>["store"];
   replies: string[];
   order: string[];
   editReply: ReturnType<typeof vi.fn>;
@@ -53,6 +54,15 @@ function writeTurn(text?: string): AssistantMessage {
   if (text !== undefined) content.push({ type: "text", text });
   content.push({ type: "toolCall", name: "write", arguments: { content: "/**\n * doc", path: "/src/x.ts" } });
   return { role: "assistant", content, stopReason: "stop" } as unknown as AssistantMessage;
+}
+
+/** 多行 bash 命令：原始 command 含换行，卡片行应压平成单行。 */
+function multilineBashTurn(): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [{ type: "toolCall", name: "bash", arguments: { command: "echo a\necho b" } }],
+    stopReason: "stop",
+  } as unknown as AssistantMessage;
 }
 
 function finalTurn(text: string): AssistantMessage {
@@ -95,7 +105,7 @@ async function makeFixture(
     order.push(`open:${eventId ?? "none"}`);
     return eventId;
   });
-  const { router, rpc } = makeRouterFixture({
+  const { router, rpc, store } = makeRouterFixture({
     rpc: makeFakeRpc(),
     store: new ConfigStore({ workflowProgressCardThrottleMs: 1, ...storeOpts }),
     sendReply: async (_chatId: string, _transport: string, text: string) => {
@@ -106,7 +116,7 @@ async function makeFixture(
   });
   await router.handleIncoming(makeMsg({ text: "do work" }));
   router.handleEvent({ type: "agent_start" }, rpc);
-  return { router, rpc, replies, order, editReply, sendLiveCard };
+  return { router, rpc, store, replies, order, editReply, sendLiveCard };
 }
 
 beforeEach(() => {
@@ -144,6 +154,7 @@ describe("一个 run 一张时间线卡", () => {
     expect(fx.editReply).toHaveBeenCalledTimes(2);
     expect(fx.editReply.mock.calls[1]![3]).toContain(WRITE_LINE);
     expect(fx.replies).toEqual([]);
+    expect(fx.order).toEqual(["open:$card-1", "edit:$card-1", "edit:$card-1"]);
 
     // 终答独立一条，卡不再编辑
     fx.router.handleEvent({ type: "turn_end", message: finalTurn("完成") }, fx.rpc);
@@ -152,6 +163,54 @@ describe("一个 run 一张时间线卡", () => {
     expect(fx.replies[0]).toContain("完成");
     expect(fx.sendLiveCard).toHaveBeenCalledTimes(1);
     expect(fx.editReply).toHaveBeenCalledTimes(2);
+    expect(fx.order.at(-1)).toContain("reply:完成");
+  });
+
+  it("多行 bash 命令压平成卡片单行，不独立成条", async () => {
+    const fx = await makeFixture();
+    fx.router.handleEvent({ type: "turn_end", message: multilineBashTurn() }, fx.rpc);
+    await flush();
+
+    expect(fx.sendLiveCard).toHaveBeenCalledTimes(1);
+    const card = fx.sendLiveCard.mock.calls[0]![2] as string;
+    expect(card).toContain("command=echo a echo b");
+    expect(card).not.toContain("\n"); // 单条工具行不含裸换行
+    expect(fx.replies).toEqual([]);
+  });
+
+  it("4000 溢出：旧卡定稿、新文本切片，内容不丢", async () => {
+    const fx = await makeFixture();
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn(undefined, 250) }, fx.rpc);
+    await flush();
+    expect(fx.sendLiveCard).toHaveBeenCalledTimes(1);
+    expect(fx.replies.length).toBeGreaterThan(0); // 前 n-1 片普通消息
+
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn() }, fx.rpc);
+    await flush();
+    expect(fx.editReply).toHaveBeenCalledTimes(1);
+    expect(fx.editReply.mock.calls[0]![2]).toBe("$card-1");
+
+    const finalCard = fx.editReply.mock.calls[0]![3] as string;
+    const room = [...fx.replies, finalCard].join("\n");
+    expect(room.match(/🔧/g)).toHaveLength(251); // 250 + 后续 1
+  });
+
+  it("grouping 在 run 起点冻结：mid-run 改 aggregateToolTurns 只影响下一 run", async () => {
+    const fx = await makeFixture();
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn() }, fx.rpc);
+    await flush();
+    expect(fx.sendLiveCard).toHaveBeenCalledTimes(1);
+
+    fx.store.update({ aggregateToolTurns: false });
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn() }, fx.rpc);
+    await flush();
+    expect(fx.editReply).toHaveBeenCalledTimes(1); // 本 run 仍走卡
+
+    fx.router.handleEvent({ type: "agent_start" }, fx.rpc);
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn("next") }, fx.rpc);
+    await flush();
+    expect(fx.sendLiveCard).toHaveBeenCalledTimes(1); // 下一 run 才转 stream
+    expect(fx.replies.some((reply) => reply.includes("next"))).toBe(true);
   });
 
   it("长 run：10 个工具轮只有一张卡，零普通消息", async () => {
@@ -279,10 +338,54 @@ describe("错误与重试：独立直达，不清卡", () => {
     expect(fx.editReply).toHaveBeenCalledTimes(1);
     expect(fx.editReply.mock.calls[0]![2]).toBe("$card-1");
   });
+
+  it("错误轮无工具时仍挂状态脚注（旧通用路径语义）", async () => {
+    const fx = await makeFixture();
+    const errTurn = {
+      role: "assistant",
+      content: [{ type: "text", text: "坏了" }],
+      stopReason: "error",
+      errorMessage: "boom",
+    } as unknown as AssistantMessage;
+    fx.router.handleEvent({ type: "turn_end", message: errTurn }, fx.rpc);
+    await flush();
+
+    expect(fx.replies).toHaveLength(1);
+    expect(fx.replies[0]).toContain("❌ 本轮失败: boom");
+    expect(fx.replies[0]).toContain("📂"); // 状态脚注
+  });
 });
 
-describe("可见性与逃生口", () => {
-  it("hide 只过滤工具行：旁白仍进卡，工具行不出现", async () => {
+describe("编辑失败与终答有界", () => {
+  it("编辑失败一次后重试成功，不换卡", async () => {
+    const editReply = vi.fn().mockRejectedValueOnce(new Error("boom"));
+    const fx = await makeFixture({}, { editReply });
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn() }, fx.rpc);
+    await flush();
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn() }, fx.rpc);
+    await flush();
+
+    expect(editReply).toHaveBeenCalledTimes(2); // 失败一次 + 重试成功
+    expect(fx.sendLiveCard).toHaveBeenCalledTimes(1);
+    expect(editReply.mock.calls[1]![3]).toContain("bash");
+  });
+
+  it("终答有界等待：在途编辑挂起时 2s 后仍发终答", async () => {
+    const fx = await makeFixture({}, { editReply: vi.fn(() => new Promise<void>(() => {})) });
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn() }, fx.rpc);
+    await flush();
+    fx.router.handleEvent({ type: "turn_end", message: toolTurn() }, fx.rpc);
+    await flush();
+    expect(fx.editReply).toHaveBeenCalledTimes(1); // 在途编辑挂起
+
+    fx.router.handleEvent({ type: "turn_end", message: finalTurn("done") }, fx.rpc);
+    await flush(); // finalize 的 2s 超时放行终答
+
+    expect(fx.replies.some((reply) => reply.includes("done"))).toBe(true);
+  });
+});
+
+describe("可见性与逃生口", () => {  it("hide 只过滤工具行：旁白仍进卡，工具行不出现", async () => {
     const fx = await makeFixture({ hideToolCalls: true });
     fx.router.handleEvent({ type: "turn_end", message: toolTurn("working") }, fx.rpc);
     await flush();
