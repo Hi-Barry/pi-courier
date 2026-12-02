@@ -452,33 +452,102 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     restart: restartHooks,
   });
 
-  /** 聚合启用 = 配置开(缺省 true)+ 编辑缝双双注入 + hideToolCalls 关闭。
-   *  配置现读现判:运行时改配置(手编 + 重启,或 / 系命令写路径)即时生效。 */
-  const liveCardAggregation = (): boolean =>
-    aggregateToolTurns(store.get())
-    && !store.get().hideToolCalls
-    && deps.editReply !== undefined
-    && deps.sendLiveCard !== undefined;
+  type RoomToolPolicy = {
+    grouping: "card" | "stream";
+    groupingReason: "card" | "config-off" | "no-seam";
+    visibility: "show" | "hide";
+    visibilityReason: "global-hide" | "room-off" | "room-on" | "guest" | "peer-bot" | "owner";
+  };
 
-  // 票06(spec #299):房间级工具流三态(auto/on/off)解析单点。显式 on/off
-  // 覆盖一切 —— 但 "on" 仍需活卡缝齐备且全局 hideToolCalls 未开(全局开关
-  // 保留为 kill-switch,评审整改:不再绕过),否则降级 off 防工具行无声丢失。
-  // auto:协作房关(本房绑定为 guest,或登记簿已见对端 bot —— 决定11
-  // "含客座的协作房=关"对 owner 侧同样成立);owner 单 bot 房跟随全局现状。
-  // 活卡与 typing 互补不同时开:工具流开的房活卡表活,关的房 typing 表活
-  // (活卡房 turn_start 不再发 typing,系本票有意变化,替代 1.6.x 的无条件首拍)。
-  const roomToolCallsMode = (roomId: string): "on" | "off" => {
-    // 读侧意图方法(#356):房间设置与 guest 模式都经 ProjectManager 的
-    // 意图方法取 —— projectMap 返回形状不再外泄,可选链退役。
-    const setting = projectManager.showToolCallsForRoom(roomId);
-    if (setting === "off") return "off";
-    if (setting === "on") {
-      return deps.sendLiveCard !== undefined && deps.editReply !== undefined && !store.get().hideToolCalls
-        ? "on"
-        : "off";
+  type AutoVisibility = Pick<RoomToolPolicy, "visibility" | "visibilityReason"> & { roomId: string };
+
+  /** 分组只看全局聚合开关 + 编辑缝,与可见性彻底分开(spec #366 票2)。 */
+  const resolveGrouping = (): Pick<RoomToolPolicy, "grouping" | "groupingReason"> => {
+    if (!aggregateToolTurns(store.get())) return { grouping: "stream", groupingReason: "config-off" };
+    if (deps.editReply === undefined || deps.sendLiveCard === undefined) {
+      return { grouping: "stream", groupingReason: "no-seam" };
     }
-    const collabRoom = projectManager.isGuestRoom(roomId) || (botRegistry.cached(roomId)?.size ?? 0) > 0;
-    return collabRoom ? "off" : liveCardAggregation() ? "on" : "off";
+    return { grouping: "card", groupingReason: "card" };
+  };
+
+  /** auto 判定:guest 优先;登记簿必须排除机器人自己(spec #366 修 #299 回归)。 */
+  const resolveAutoVisibility = (
+    roomId: string,
+    bots: ReadonlySet<string>
+  ): Pick<RoomToolPolicy, "visibility" | "visibilityReason"> => {
+    if (projectManager.isGuestRoom(roomId)) return { visibility: "hide", visibilityReason: "guest" };
+    const selfId = roomOps?.getBotUserId?.();
+    const hasPeer = [...bots].some((id) => id !== selfId);
+    return hasPeer
+      ? { visibility: "hide", visibilityReason: "peer-bot" }
+      : { visibility: "show", visibilityReason: "owner" };
+  };
+
+  /** run 起点冻结的 auto 判定;必须带 roomId —— 共享默认 rpc 可在 run 中途
+   *  改绑房间,不记房间会把旧房的判定套到新房(评审整改)。 */
+  const autoVisibility = new WeakMap<PiRpc, AutoVisibility>();
+  const autoFor = (
+    rpc: PiRpc,
+    roomId: string
+  ): Pick<RoomToolPolicy, "visibility" | "visibilityReason"> | undefined => {
+    const snap = autoVisibility.get(rpc);
+    return snap?.roomId === roomId ? snap : undefined;
+  };
+
+  const needsTyping = (policy: RoomToolPolicy): boolean =>
+    policy.visibility === "hide" || policy.grouping === "stream";
+
+  // 票06(spec #299)三态 + spec #366 分离:显式 off=隐藏、on=显示;auto 只看
+  // guest/对端 bot。kill-switch(全局 hideToolCalls)优先级最高,立即生效。
+  const resolveRoomToolPolicy = (
+    roomId: string,
+    autoOverride?: Pick<RoomToolPolicy, "visibility" | "visibilityReason">
+  ): RoomToolPolicy => {
+    const grouping = resolveGrouping();
+    if (store.get().hideToolCalls) {
+      return { ...grouping, visibility: "hide", visibilityReason: "global-hide" };
+    }
+    const setting = projectManager.showToolCallsForRoom(roomId);
+    if (setting === "off") return { ...grouping, visibility: "hide", visibilityReason: "room-off" };
+    if (setting === "on") return { ...grouping, visibility: "show", visibilityReason: "room-on" };
+    const auto = autoOverride ?? resolveAutoVisibility(roomId, botRegistry.lastKnown(roomId) ?? new Set());
+    return { ...grouping, ...auto };
+  };
+
+  /** 命令/status 用:主动刷新登记簿后再判 auto(不受 60s TTL 影响)。 */
+  const resolveAutoVisibilityFresh = async (
+    roomId: string
+  ): Promise<Pick<RoomToolPolicy, "visibility" | "visibilityReason">> =>
+    resolveAutoVisibility(roomId, await botRegistry.botsOf(roomId));
+
+  const visibilityLabel = (visibility: RoomToolPolicy["visibility"]): string =>
+    t(visibility === "show" ? "collab.tools.visibility.shown" : "collab.tools.visibility.hidden");
+
+  const groupingLabel = (policy: Pick<RoomToolPolicy, "grouping" | "groupingReason">): string => {
+    if (policy.grouping === "card") return t("collab.tools.grouping.card");
+    const label = t("collab.tools.grouping.stream");
+    const reason =
+      policy.groupingReason === "config-off"
+        ? t("collab.tools.grouping.configOff")
+        : t("collab.tools.grouping.noSeam");
+    return `${label}(${reason})`;
+  };
+
+  const visibilityReasonLabel = (reason: RoomToolPolicy["visibilityReason"]): string => {
+    switch (reason) {
+      case "global-hide":
+        return t("collab.tools.reason.globalHide");
+      case "room-off":
+        return t("collab.tools.reason.roomOff");
+      case "room-on":
+        return t("collab.tools.reason.roomOn");
+      case "guest":
+        return t("collab.tools.reason.guest");
+      case "peer-bot":
+        return t("collab.tools.reason.peerBot");
+      case "owner":
+        return t("collab.tools.reason.owner");
+    }
   };
 
 
@@ -879,12 +948,15 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         if (msg.isGroupChat || (!text.startsWith("/") && !/^\d{6}$/.test(text))) return false;
         const cmdName = text.split(/\s+/)[0].toLowerCase();
         if (text.startsWith("/") && cmdName === "/help") return false;
+        const toolGrouping = resolveGrouping();
         const result = handleAdminCommand(auth, {
           text,
           userId: msg.userId,
           transport: msg.transport,
           chatId: msg.chatId,
           hideToolCalls: store.get().hideToolCalls,
+          toolGrouping: toolGrouping.grouping,
+          toolGroupingReason: toolGrouping.groupingReason,
         });
         if (!result.handled) return false;
         // 审计(issue #124):纯模块裁决事件名,router 落账 —— 认证与信任
@@ -985,12 +1057,39 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           return true;
         }
         const arg = text.split(/\s+/)[1]?.toLowerCase() ?? "";
+        if (arg === "status") {
+          // 只有 auto 需要刷新登记簿;显式 on/off 的生效原因不依赖它,
+          // 不额外打一次房间状态/改缓存。
+          const setting = projectManager.showToolCallsForRoom(msg.chatId);
+          const auto = setting === "auto" ? await resolveAutoVisibilityFresh(msg.chatId) : undefined;
+          const mode = resolveRoomToolPolicy(msg.chatId, auto);
+          await sendReply(
+            msg.chatId,
+            msg.transport,
+            t("collab.tools.status", {
+              visibility: visibilityLabel(mode.visibility),
+              reason: visibilityReasonLabel(mode.visibilityReason),
+              grouping: groupingLabel(mode),
+            })
+          );
+          return true;
+        }
         if (arg !== "auto" && arg !== "on" && arg !== "off") {
           await sendReply(msg.chatId, msg.transport, t("collab.tools.usage"));
           return true;
         }
         projectManager.setRoomShowToolCalls(msg.chatId, arg);
-        await sendReply(msg.chatId, msg.transport, t("collab.tools.ok", { mode: arg }));
+        const auto = arg === "auto" ? await resolveAutoVisibilityFresh(msg.chatId) : undefined;
+        const mode = resolveRoomToolPolicy(msg.chatId, auto);
+        await sendReply(
+          msg.chatId,
+          msg.transport,
+          t("collab.tools.ok", {
+            mode: arg,
+            visibility: visibilityLabel(mode.visibility),
+            reason: visibilityReasonLabel(mode.visibilityReason),
+          })
+        );
         return true;
       },
     },
@@ -1583,6 +1682,20 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       // 即 clear() 把重试标记与连败一并归零。
       restartHooks.once(rpc, "fallback-streak", () => fallbackStreak.clear(rpc));
 
+      // spec #366 票2:auto 判定在 run 起点冻结(带 roomId,共享默认 rpc 中途
+      // 改绑房间时作废旧快照)。必须早于 typing 续期块,否则 agent_start 这
+      // 一拍会读到上一 run 的旧判定。
+      if (event.type === "agent_start") {
+        if (target) {
+          autoVisibility.set(rpc, {
+            roomId: target.chatId,
+            ...resolveAutoVisibility(target.chatId, botRegistry.lastKnown(target.chatId) ?? new Set()),
+          });
+        } else {
+          autoVisibility.delete(rpc);
+        }
+      }
+
       // 票06(spec #299):工具流关闭的房间,回合期间以原生 typing 续期表活
       // (5s 节流;turn_start 已发首拍);turn_end 主动停,不等 10s TTL 尾巴。
       if (target && event.type !== "turn_start") {
@@ -1590,11 +1703,14 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           if (lastTypingRenewalAt.delete(target.chatId)) {
             sendTypingSafe(target.chatId, target.transport, false);
           }
-        } else if (roomToolCallsMode(target.chatId) === "off") {
-          const last = lastTypingRenewalAt.get(target.chatId) ?? 0;
-          if (Date.now() - last >= TYPING_RENEW_INTERVAL_MS) {
-            lastTypingRenewalAt.set(target.chatId, Date.now());
-            sendTypingSafe(target.chatId, target.transport);
+        } else {
+          const mode = resolveRoomToolPolicy(target.chatId, autoFor(rpc, target.chatId));
+          if (needsTyping(mode)) {
+            const last = lastTypingRenewalAt.get(target.chatId) ?? 0;
+            if (Date.now() - last >= TYPING_RENEW_INTERVAL_MS) {
+              lastTypingRenewalAt.set(target.chatId, Date.now());
+              sendTypingSafe(target.chatId, target.transport);
+            }
           }
         }
       }
@@ -1627,9 +1743,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
 
       if (event.type === "turn_start") {
         if (target) {
-          // 票06(spec #299):活卡与 typing 互补不同时开 —— 工具流开的房
-          // 活卡表活(不加 typing,与 1.6.x 一致);关的房 typing 表活。
-          if (roomToolCallsMode(target.chatId) === "off") {
+          // 票06(spec #299):活卡与 typing 互补不同时开 —— 工具流开(card+
+          // show)的房活卡表活;隐藏或逐条流的房 typing 表活。
+          const mode = resolveRoomToolPolicy(target.chatId, autoFor(rpc, target.chatId));
+          if (needsTyping(mode)) {
             sendTypingSafe(target.chatId, target.transport);
             lastTypingRenewalAt.set(target.chatId, Date.now());
           } else {
@@ -1655,9 +1772,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         } else {
           fallbackStreak.clear(rpc);
         }
+        const toolMode = resolveRoomToolPolicy(target.chatId, autoFor(rpc, target.chatId));
         const turn = buildTurnReply(
           turnMessage as AssistantMessage,
-          store.get().hideToolCalls,
+          toolMode.visibility === "hide",
           toolCallArgLimit(store.get())
         );
 
@@ -1694,7 +1812,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         // 出站链串行,顺序由架构保证而非时序运气。
         // 报错回合绕过聚合:失败行醒目直达,不埋进持续刷新的卡。
         // hideToolCalls、配置关、编辑缝未注入都落到下方现行派发路径。
-        if (turn.pendingTools && roomToolCallsMode(target.chatId) === "on" && !isErrorTurn) {
+        if (turn.pendingTools && toolMode.grouping === "card" && toolMode.visibility === "show" && !isErrorTurn) {
           const narration: string | null = turn.text;
           const segments = partitionToolCalls(
             turnMessage as AssistantMessage,

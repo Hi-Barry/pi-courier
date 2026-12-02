@@ -193,7 +193,7 @@ finalize():
 - `botRegistry` 增加“对端 bot”读法（或在 router 过滤）：`peerBots(roomId, selfId)`，排除 `roomOps.getBotUserId()`。
 - `auto` 判定：`isGuestRoom(roomId) || peerBots.length > 0` → `hide`；否则 `show`。结果在 `agent_start` 冻结（§1）。
 - 登记簿读取失败：沿用旧缓存；无旧缓存按“无对端 bot”处理并留 warn 日志（与现有失败语义一致）。
-- `auto` 冻结用的登记簿快照在 run 起点主动读一次（await `botsOf`），不依赖 `cached()` 的 TTL 保温——长任务起点恰好缓存过期时也能拿到正确判定。
+- `auto` 冻结用的登记簿快照在 run 起点用 `lastKnown()` 同步取一次（`handleEvent` 是同步事件路径，不能 await 房间 API，否则会与 turn 事件竞态）；触发本次 run 的入站消息已由 botFilter 的 `botsOf` 保温，快照通常就是最新。命令/status 走 `botsOf` 主动刷新。代价：无触发消息的自动 run、或对端 bot 在快照之后才加入，本次 run 按快照处理，下一次 run 生效。
 
 ### 7. 命令语义
 
@@ -328,7 +328,7 @@ finalize():
 | P1 | `agent_end → finalize` 无条件执行，但上游 `agent_end` 带 `willRetry`（已核实 router 可见）→ 自动重试被断卡，违反自身不变量 | `willRetry === true` 不动卡；`agent_settled` 无条件 finalize 兜底 |
 | P1 | 伪代码“无工具调用 = 终答 → 发终答”丢失现有 `fullText === null` 早退 → aborted/空轮发空消息 | 显式保留四个前置语义：空内容早退、recap 捕获优先、fallbackStreak 计数、绑定释放原位 |
 | P1 | 新造内部 1000ms 合并窗口，违反 #193 立的 `workflowCardThrottleMs` 配置单点 | 复用 `workflowCardThrottleMs`（默认 3s）；首帧立即 + 窗口尾部定时器（纯 skip 会让长工具执行期卡片停更）；定时器生命周期入状态机契约并配测试 |
-| P1 | “可见性每回合现读”与“auto 对端判定 run 起点快照”同段矛盾 | 分层：kill-switch 与显式 on/off 每回合现读；auto 判定 run 起点冻结（起点主动读登记簿，不依赖 TTL 保温） |
+| P1 | “可见性每回合现读”与“auto 对端判定 run 起点快照”同段矛盾 | 分层：kill-switch 与显式 on/off 每回合现读；auto 判定 run 起点冻结（起点 lastKnown 同步快照，触发消息已保温；命令/status 主动刷新） |
 | P2 | 解析 SDK `retry_after_ms`（grep 证实 matrix-bot-sdk 无稳定字段）= 新的上游镜像债 | 纯指数退避 1/2/4/8/16s；错误形状解析列入 Out of Scope |
 | P2 | 可见性 hide / stream 房丢失 typing 续期（#299 票06 机制键在旧模式上） | typing 跟随新语义：hide 或 stream 续期，show+card 不叠加 |
 | P2 | `formatToolCalls` 签名写“数组/文本”含糊 | 钉死 string 返回，stream 路径逐字节不变 |
@@ -355,4 +355,26 @@ finalize():
 | Standards | 判断题 | `maxCardChars`/`maxFailures`/`backoffBaseMs` 像测试钩子 | 判定为策略覆盖口：缺省即 spec 值，测试用于免构造 4000 字符与免真实等待；已在选项注释说明 |
 
 票 1 整改后门禁：typecheck / lint / build 绿，122 文件 2031 通过 4 skipped；`run-timeline.test.ts` 21 条（含 P0 与 16s 回归钉）。
+
+## 代码审查整改（2026-12-02，票 2）
+
+两轴 code-review 对票 2 的发现与整改：
+
+| 轴 | 级别 | 发现 | 整改 |
+|---|---|---|---|
+| Standards | 硬违规 | spec 留档只在票 1 分支，票 2 分支缺 `366-*.md` | 把最新 spec 复制进票 2 分支并随 PR 提交 |
+| Standards | 判断题 | `autoVisibility` 只按 rpc 记账、不记 roomId；共享默认 rpc 中途改绑房间会套用旧房判定 | 快照改为 `{roomId, visibility, visibilityReason}`；`autoFor(rpc, roomId)` 校验房间，不匹配则回落实时判定 |
+| Standards | 判断题 | `agent_start` 的 typing 续期块先读上一 run 旧快照，之后才写新快照 | auto 快照写入前移到 typing 块之前；`agent_start` 后段只负责清卡 |
+| Standards | 判断题 | `BotRegistry.cached()` 已无引用；`groupingReason` 算出但无读者 | 删除 `cached()`；status 接入 `groupingReason`（stream 时显示“配置关闭/编辑缝缺失”） |
+| Standards | 判断题 | `RoomToolMode.reason` 与 `groupingReason` 命名不对称，类型名未体现双轴 | 改名 `RoomToolPolicy` / `visibilityReason` |
+| Standards | 判断题 | typing 条件 `hide||stream` 复制两处 | 收口 `needsTyping(policy)` |
+| Standards | 判断题 | 房间回执复用 admin 命名空间的 i18n 碎片 | 新增 `collab.tools.visibility.*` / `collab.tools.grouping.*` 房间命名空间键 |
+| Standards | 判断题 | 显式 on/off 也主动刷新登记簿，只为装饰回执，多打一次房间状态 | 仅 `auto` 才 `resolveAutoVisibilityFresh` |
+| Spec | 缺失 | DM status 无原因；房间 status 无“编辑缝是否可用” | DM status 加“默认显示/全局隐藏开关”；房间 grouping 带 configOff/noSeam 原因 |
+| Spec | 缺失 | 测试缺 mid-run 显式开关、全局 hide、hide+card typing、起点 TTL 过期 | 补 6 条 router 测试 + 1 条跨房快照测试 |
+| Spec | 说明 | run 起点未 `await botsOf`，改用 `lastKnown` 同步快照 | `handleEvent` 是同步事件路径，await 会与 turn 事件竞态；触发消息已由 botFilter 保温，命令/status 主动刷新；代价已写入 §6 |
+| Spec | 延后 | hide 时旁白仍走非聚合 `sendReply`，未进卡 | 属票 3 run 级时间线接线范围（当前仍是旧 ToolTurnCards）；票 3 覆盖“可见性只过滤工具行、不影响旁白进卡” |
+
+票 2 整改后门禁：typecheck / lint / build 绿，121 文件 2024 通过 4 skipped；票 2 相关测试 68 条全绿。
+
 
