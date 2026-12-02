@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { homedir as osHomedir, tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { ConfigStore } from "../src/config";
+import { resolveLayout } from "../src/paths";
 import { PmctlController } from "../src/rpc/pmctl-controller";
 import { readAvatarBundled } from "../src/space-identity";
 import type { ProjectEntry, ProjectManager } from "../src/rpc/project-manager";
@@ -807,7 +808,10 @@ describe("PmctlController", () => {
     };
     vi.doMock("os", homedirMock);
     vi.doMock("node:os", homedirMock);
-    const { ConfigStore: IsolatedStore } = await import("../src/config");
+    const { ConfigStore: IsolatedStore, setRuntimeLayoutForTests: pinIsolatedLayout } = await import("../src/config");
+    // CI 上 vi.doMock("os") 对 src/config 内部 import 不生效(见 src/config.ts
+    // 布局缝注释),显式钉布局才能保证 update() 只写临时目录(issue #383)。
+    pinIsolatedLayout(resolveLayout({ platform: process.platform, homedir: tmpDir, env: {} }), tmpDir);
     const { PmctlController: IsolatedPmctlController } = await import("../src/rpc/pmctl-controller");
     // resetModules 重建了 i18n 模块图 —— 全局 setup 的 zh 锚要重新落上。
     const i18n = await import("../src/i18n/index");
