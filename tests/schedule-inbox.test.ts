@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setLocale } from "../src/i18n";
 import { ScheduleInbox } from "../src/schedule/schedule-inbox";
-import { schedulePaths } from "../src/schedule/schedule-paths";
+import { instanceInboxFile, schedulePaths } from "../src/schedule/schedule-paths";
 import { TaskStore, type ScheduledTask } from "../src/schedule/task-store";
 import { ScheduleClock } from "../src/schedule/schedule-clock";
 import { JsonStateFile } from "../src/state/json-file";
@@ -19,10 +19,6 @@ const BASE = new Date(2026, 11, 2, 8, 0, 0, 0).getTime();
 const MIN = 60_000;
 const ROOM = "!room:server";
 const ADMIN = "!admin:server";
-
-function requestFile(...args: string[]): string {
-  return join(...args);
-}
 
 describe("ScheduleInbox (spec #401)", () => {
   let dir: string;
@@ -84,7 +80,7 @@ describe("ScheduleInbox (spec #401)", () => {
   function submit(instanceKey: string, payload: Record<string, unknown>): string {
     const uuid = `uuid-${Math.random().toString(36).slice(2, 12)}`;
     const line = JSON.stringify({ uuid, sentAt: Date.now(), ...payload });
-    appendFileSync(requestFile(paths.inboxDir, `${instanceKey}.jsonl`), `${line}\n`);
+    appendFileSync(instanceInboxFile(paths, instanceKey), `${line}\n`);
     inbox.drain();
     return uuid;
   }
@@ -117,7 +113,7 @@ describe("ScheduleInbox (spec #401)", () => {
   });
 
   it("applies one uuid exactly once", () => {
-    const file = join(paths.inboxDir, `${ROOM}.jsonl`);
+    const file = instanceInboxFile(paths, ROOM);
     const line = JSON.stringify({ uuid: "same-uuid-1", sentAt: Date.now(), action: "add", command: "x", every: "5m" });
     writeFileSync(file, `${line}\n`);
     inbox.drain();
@@ -143,7 +139,7 @@ describe("ScheduleInbox (spec #401)", () => {
   });
 
   it("keeps a half-written line for the next drain", () => {
-    const file = join(paths.inboxDir, `${ROOM}.jsonl`);
+    const file = instanceInboxFile(paths, ROOM);
     const full = JSON.stringify({ uuid: "complete-uuid-1", sentAt: Date.now(), action: "add", command: "first", every: "5m" });
     const nextLine = JSON.stringify({ uuid: "partial-uuid-2", sentAt: Date.now(), action: "add", command: "second", every: "5m" });
     // A child mid-append: the tail has no newline yet, so it is not published.

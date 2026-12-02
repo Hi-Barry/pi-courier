@@ -253,7 +253,7 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
 `schedulerSpawnArgs`、逐房间 `schedulerChildEnv`、护栏 `extraAllow` 加上技能目录)。
 115 个用例分布在 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`。
 
-与上文有六处偏差:
+与上文有七处偏差:
 
 - **只有真正由共享 default 进程服务的房间才能移动 serving-room marker。** 项目房
   跑自己的 pi 进程,收件箱文件名就已经写明房间号;让它改写 marker 等于把共享实例
@@ -282,5 +282,9 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
   文本交给了本房间 agent(`loginCapture`、`extensionCapture`、`prompt`);被拒的
   触发不记运行、保留下一次,并写下 `lastError` —— `/schedule show <id>` 能回答
   「它为什么停了」。
+- **收件箱文件名对不安全的实例键做转义。** 房间号带 `!` 与 `:`,而 `:` 在 Windows
+  文件名里根本不合法 —— windows CI 上专属房的所有请求因此写不出文件,静默消失。
+  现在键本身安全(如 `default`)就原样命名,否则取可读前缀 + 键的十六进制:可逆、
+  不撞名;转义之前落盘的文件名照旧认得。
 - **还没有 `doctor` 检查。** `doctor` 目前不验证 spool 目录可写、也不报告时钟是否已
   上弦。记为后续项: spool 不可写今天表现为工具自己的"桥没有回答"回执, 而不是启动告警。

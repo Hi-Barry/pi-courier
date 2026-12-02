@@ -43,9 +43,39 @@ export function schedulePaths(stateDir: string): SchedulePaths {
  *  room id, so the two can never collide in the inbox directory. */
 export const DEFAULT_INSTANCE_KEY = "default";
 
+/** Keys that survive a file name on every platform we run on. */
+const SAFE_INSTANCE_KEY = /^[A-Za-z0-9._-]+$/;
+
+/** Inbox file name for one instance.
+ *
+ *  The file name IS the identity, and a Matrix room id is `!base64:server` —
+ *  `:` cannot appear in a Windows file name at all, so the raw key is only usable
+ *  when it happens to be safe (`default`). An unsafe key gets a readable prefix
+ *  plus the hex of the key: reversible, collision-free and legal on both
+ *  platforms. Found by CI: on windows-latest every dedicated-room inbox file
+ *  silently failed to land, so each scheduler request from that room vanished
+ *  without ever being read. */
+export function instanceFileName(instanceKey: string): string {
+  if (SAFE_INSTANCE_KEY.test(instanceKey)) return instanceKey;
+  const readable = instanceKey.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 24);
+  return `${readable}-${Buffer.from(instanceKey, "utf8").toString("hex")}`;
+}
+
+/** The key behind an inbox file name. Names written before the escaping (or made
+ *  by hand) are their own key, so `default.jsonl` keeps meaning `default`. */
+export function instanceKeyOfFileName(fileName: string): string {
+  const base = path.basename(fileName, ".jsonl");
+  const [, prefix, hex] = /^(.*)-([0-9a-f]+)$/.exec(base) ?? [];
+  if (prefix && hex && hex.length % 2 === 0) {
+    const decoded = Buffer.from(hex, "hex").toString("utf8");
+    if (decoded && !SAFE_INSTANCE_KEY.test(decoded) && instanceFileName(decoded) === base) return decoded;
+  }
+  return base;
+}
+
 /** Inbox file for one instance. */
 export function instanceInboxFile(paths: SchedulePaths, instanceKey: string): string {
-  return path.join(paths.inboxDir, `${instanceKey}.jsonl`);
+  return path.join(paths.inboxDir, `${instanceFileName(instanceKey)}.jsonl`);
 }
 
 /** The package root, from either spelling of this module (compiled `dist/` or

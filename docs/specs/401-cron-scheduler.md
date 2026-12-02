@@ -290,7 +290,7 @@ wiring (`schedulerSpawnArgs` on every instance, per-room
 `schedulerChildEnv`, guard `extraAllow` += the skills dir). 115 tests in
 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`.
 
-Six deltas from the text above:
+Seven deltas from the text above:
 
 - **Only rooms served by the shared default process may move the serving-room
   marker.** Project rooms run their own pi process, whose inbox file name already
@@ -327,6 +327,12 @@ Six deltas from the text above:
   `extensionCapture`, `prompt`), a refused fire charges nothing, keeps its next
   occurrence, and writes `lastError` so `/schedule show <id>` can answer "why did
   it stop?".
+- **Inbox file names escape an unsafe instance key.** A room id carries `!` and `:`,
+  and `:` is illegal in a Windows file name, so on the windows CI job every
+  dedicated-room request failed to be written and vanished unread. A key that is
+  already safe (`default`) still names its own file; anything else becomes a readable
+  prefix plus the key's hex, which reverses and cannot collide, and names written
+  before the escaping are still recognised.
 - **No `doctor` check yet.** `doctor` does not currently verify that the spool
   directory is writable or that the clock armed. Tracked as a follow-up: a
   non-writable spool today shows up as the tool's own "no answer from the bridge"

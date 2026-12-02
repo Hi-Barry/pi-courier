@@ -31,6 +31,7 @@ import { type MessageKey, t } from "../i18n/index.js";
 import { logger } from "../logger.js";
 import type { JsonStateFile } from "../state/json-file.js";
 import type { ScheduleClock } from "./schedule-clock.js";
+import { instanceKeyOfFileName } from "./schedule-paths.js";
 import { describeSchedule, formatWhen, normaliseRule, resolveTimes } from "./schedule-rule.js";
 import { MAX_COMMAND_LENGTH, MAX_NAME_LENGTH, MAX_TASKS_PER_ROOM, type ScheduledTask, type TaskStore } from "./task-store.js";
 
@@ -187,7 +188,7 @@ export class ScheduleInbox {
     }
     for (const name of files) {
       try {
-        this.drainFile(path.join(this.deps.inboxDir, name), path.basename(name, ".jsonl"));
+        this.drainFile(path.join(this.deps.inboxDir, name), instanceKeyOfFileName(name));
       } catch (err) {
         logger.warn(`schedule inbox: drain of ${name} failed: ${errorMessage(err)}`);
       }
