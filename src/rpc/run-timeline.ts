@@ -3,7 +3,7 @@
  *
  * 一次 agent run 的全部可见条目（工具行、旁白）按发生顺序追加到同一张
  * 「时间线卡」；只在单卡字符上限处滚动，滚动是唯一的多卡来源。与旧
- * ToolTurnCards 的本质区别：
+ * 实现（turn 级活卡，已在票 4 删除）的本质区别：
  *   - 状态按 run 生命周期记账，不按 turn 边界开卡/清卡；
  *   - 卡局部渲染：只维护「本卡已落文本 + 未落新条目」，滚动只切新文本，
  *     绝不把旧卡历史重新渲染进新卡；
@@ -23,7 +23,6 @@ import type { ReplyTarget } from "../types.js";
 import { CHAT_MESSAGE_SPLIT_LIMIT } from "./card-limits.js";
 
 /** 单卡字符上限：与 transport 单条消息上限同源（4000）。 */
-export const RUN_TIMELINE_MAX_CARD_CHARS = CHAT_MESSAGE_SPLIT_LIMIT;
 /** 连续编辑失败上限：达到后不再自动重试，等 finalize 批量兜底。 */
 export const RUN_TIMELINE_MAX_FAILURES = 5;
 /** 退避基数：1s → 2s → 4s → 8s → 16s。 */
@@ -242,7 +241,7 @@ export class RunTimeline {
   }
 
   private maxCardChars(): number {
-    return Math.max(1, this.opts.maxCardChars ?? RUN_TIMELINE_MAX_CARD_CHARS);
+    return Math.max(1, this.opts.maxCardChars ?? CHAT_MESSAGE_SPLIT_LIMIT);
   }
 
   private maxFailures(): number {

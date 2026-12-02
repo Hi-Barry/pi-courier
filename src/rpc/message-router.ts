@@ -44,6 +44,7 @@ import { workflowCardLabels } from "../workflow/render.js";
 import type { PersistedAttachmentEntry } from "./attachment-ledger.js";
 import { AttachmentLedger } from "./attachment-ledger.js";
 import { BacklogInbox } from "./backlog-inbox.js";
+import { CHAT_MESSAGE_SPLIT_LIMIT } from "./card-limits.js";
 import { WorkflowProgressCards } from "./card-session.js";
 import { handleLoginFamily, handlePmctlFamily, normalizeDetailLine } from "./command-dispatch.js";
 import {
@@ -584,13 +585,13 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     // 卡片按普通回复同款分片:模型超字数(200 字是纪律不是硬约束)时,
     // 超长单条会撞 Matrix 事件大小上限 —— 分片保证卡片一定送达。
     const ccPrefix = project ? `${recapCcPrefix(project)}\n\n` : "";
-    for (const chunk of splitMessage(card, 4000)) {
+    for (const chunk of splitMessage(card, CHAT_MESSAGE_SPLIT_LIMIT)) {
       await sendReply(origin.chatId, origin.transport, chunk);
     }
     const managementRoom = managementRoomId(store.get());
     if (managementRoom && managementRoom !== origin.chatId) {
       const ccBody = `${ccPrefix}${card}`;
-      for (const chunk of splitMessage(ccBody, 4000)) {
+      for (const chunk of splitMessage(ccBody, CHAT_MESSAGE_SPLIT_LIMIT)) {
         await sendReply(managementRoom, origin.transport, chunk);
       }
     }
@@ -1818,7 +1819,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         // 独立直达但不清卡;终答先结算时间线再独立发送。
         const timeline = timelineFor(rpc);
         const cardMode = toolMode.grouping === "card" && timeline !== undefined;
-        const chunks = splitMessage(turn.fullText, 4000);
+        const chunks = splitMessage(turn.fullText, CHAT_MESSAGE_SPLIT_LIMIT);
 
         // 文本派发单点:错误/终答/旧逐条流共用;终答(cardMode)先结算时间线。
         const dispatchText = async (finalizeCard: boolean): Promise<void> => {

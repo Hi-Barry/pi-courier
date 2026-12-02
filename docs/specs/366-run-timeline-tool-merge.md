@@ -170,7 +170,7 @@ finalize():
 
 复用现有溢出机件（自审更正 P0：只切**新文本**，不重渲染历史）：
 
-- flush 时若 `card.text + pending` 超 `LIVE_CARD_SPLIT_LIMIT`（4000）：
+- flush 时若 `card.text + pending` 超 `CHAT_MESSAGE_SPLIT_LIMIT`（4000）：
   - 先对旧卡做最后一次编辑，定稿为 `card.text`（既有累积，不含新条目）。
   - 新文本（pending 拼接）按 `splitMessage` 切块；前 n-1 块普通消息直发，最后一块 `sendLiveCard` 作新活卡，`card.text = 最后一块`。
   - 旧卡 event_id 从状态删除，永不再编辑。
@@ -347,7 +347,7 @@ finalize():
 | Spec | P1 | 退避耗尽换卡把 pending 全文直接 `sendLiveCard`，可超单条上限 | 超限时改走 rollover 切片（滚动仍是唯一多卡来源） |
 | Spec | P1 | finalize 预存 rollover 补发一失败就 `break`，后续切片全丢 | 改为逐片尝试、失败记日志并继续；失败片内容写入日志可恢复 |
 | Standards | 硬违规 | 测试断言 `activeCardId`/`pendingBlockCount` 内部状态，与“只断言房间可见行为”矛盾 | 删除两个诊断 getter 与全部内部断言；改用开卡/编辑/普通消息行为断言 |
-| Standards | 硬违规 | `run-timeline.ts` 另立 4000，违反常量单源 | 新增 `card-limits.ts` 单一 `LIVE_CARD_SPLIT_LIMIT`，活卡与时间线共用 |
+| Standards | 硬违规 | `run-timeline.ts` 另立 4000，违反常量单源 | 新增 `card-limits.ts` 单一 `CHAT_MESSAGE_SPLIT_LIMIT`（票4 由 `LIVE_CARD_SPLIT_LIMIT` 改名），活卡与时间线共用 |
 | Standards | 硬违规 | 退避注释写 16s 但实现只有 1/2/4/8 | 同 Spec P1，已修 |
 | Standards | 判断题 | `beginRun`/`restart`/`finalize` 三处重复字段重置清单 | 收敛到 `resetRunState()` 单点 |
 | Standards | 判断题 | `flushNow` 入队后才读 generation，跨 `beginRun` 的旧调用可能 flush 新 run | 代次在入队前捕获，任务开头校验 |
@@ -392,6 +392,22 @@ finalize():
 | Standards | 判断题 | `standalone`/`partitionToolCalls` 仍在 formatting（spec 要求删除） | 属票 4 contract 范围（本票只停止 router 使用，旧逐条流仍依赖 `formatToolCalls`）；票 4 删除并迁移测试 |
 
 票 3 整改后门禁：typecheck / lint / build 绿，122 文件 2036 通过 4 skipped；`router-livecard.test.ts` 18 条（含 fast-check 属性测试与 P0 有界等待回归）。
+
+## 代码审查整改（2026-12-02，票 4）
+
+两轴 code-review 对票 4 的发现与整改：
+
+| 轴 | 级别 | 发现 | 整改 |
+|---|---|---|---|
+| Standards | 判断题 | `card-limits.ts` 注释称与普通消息分片共用，但 router 仍写死 3 处 4000 | router 三处 `splitMessage` 改用 `CHAT_MESSAGE_SPLIT_LIMIT`，注释与事实一致 |
+| Standards | 判断题 | `RUN_TIMELINE_MAX_CARD_CHARS` 与 `CHAT_MESSAGE_SPLIT_LIMIT` 同值双名（Middle Man） | 删除别名，`run-timeline` 直接使用共享常量 |
+| Standards | 判断题 | `run-timeline.ts` 头注释仍以已删除的 `ToolTurnCards` 作对照 | 改为“旧实现（turn 级活卡，已在票 4 删除）” |
+| Standards | 判断题 | `restart-hooks` 注释/测试仍用 `tool-turn-card` 僵尸键 | 注释改“时间线/工作流/降级链”；测试键改 `run-timeline` |
+| Standards | 判断题 | `config.ts` 注释仍写“活卡按 4000 滚动” | 改为“时间线卡” |
+| Spec | 判断题 | `LIVE_CARD_SPLIT_LIMIT` → `CHAT_MESSAGE_SPLIT_LIMIT` 改名属票 4 未要求 | 保留新名（旧名在活卡删除后已误导），spec §4 与票 1 整改记录同步改名 |
+| Spec | 判断题 | `formatToolCalls` 与旧切段输出逐字节一致；工作流卡/bash 预览卡未误伤 | 无需改动 |
+
+票 4 整改后门禁：typecheck / lint / build 绿，122 文件 2032 通过 4 skipped；旧符号 `partitionToolCalls`/`ToolCallSegment`/`hasMultilineArg`/`ToolTurnCards`/`CardDirectSend` 全仓零引用。
 
 
 

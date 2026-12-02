@@ -25,9 +25,9 @@ describe("RpcRestartHooks · 键控 once(#354)", () => {
     const { hooks, handlers, subscribe } = harness();
     const rpc = fakeRpc();
     const hook = vi.fn();
-    hooks.once(rpc, "tool-turn-card", hook);
-    hooks.once(rpc, "tool-turn-card", hook); // 每次开卡都会重复登记
-    hooks.once(rpc, "tool-turn-card", vi.fn()); // 不同实例同键也不入列
+    hooks.once(rpc, "run-timeline", hook);
+    hooks.once(rpc, "run-timeline", hook); // 同键重复登记
+    hooks.once(rpc, "run-timeline", vi.fn()); // 不同实例同键也不入列
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(handlers).toHaveLength(1);
     handlers[0]!();
@@ -39,16 +39,16 @@ describe("RpcRestartHooks · 键控 once(#354)", () => {
     const rpc = fakeRpc();
     const order: string[] = [];
     hooks.once(rpc, "fallback-streak", () => order.push("fallback"));
-    hooks.once(rpc, "tool-turn-card", () => order.push("tool-card"));
+    hooks.once(rpc, "run-timeline", () => order.push("timeline"));
     hooks.once(rpc, "workflow-card", () => order.push("workflow"));
     handlers[0]!();
-    expect(order).toEqual(["fallback", "tool-card", "workflow"]);
+    expect(order).toEqual(["fallback", "timeline", "workflow"]);
   });
 
   it("同 rpc 的订阅只挂一次;后续键直接追加进已就绪的广播列表", () => {
     const { hooks, handlers, subscribe } = harness();
     const rpc = fakeRpc();
-    hooks.once(rpc, "tool-turn-card", () => {});
+    hooks.once(rpc, "run-timeline", () => {});
     expect(subscribe).toHaveBeenCalledTimes(1);
     hooks.once(rpc, "workflow-card", () => {});
     expect(subscribe).toHaveBeenCalledTimes(1); // 不重复订阅
@@ -61,8 +61,8 @@ describe("RpcRestartHooks · 键控 once(#354)", () => {
     const b = fakeRpc();
     const hitA = vi.fn();
     const hitB = vi.fn();
-    hooks.once(a, "tool-turn-card", hitA);
-    hooks.once(b, "tool-turn-card", hitB);
+    hooks.once(a, "run-timeline", hitA);
+    hooks.once(b, "run-timeline", hitB);
     handlers[0]!(); // a 的重启
     expect(hitA).toHaveBeenCalledTimes(1);
     expect(hitB).not.toHaveBeenCalled();

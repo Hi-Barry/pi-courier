@@ -345,11 +345,6 @@ describe('formatToolCalls 单行化(无切段)', () => {
     arguments: args,
   });
 
-  it('无工具调用返回空串', () => {
-    const msg = { content: [{ type: 'text', text: 'hi' }] } as any;
-    expect(formatToolCalls(msg)).toBe('');
-  });
-
   it('多行参数压平成单行，普通调用逐行拼接', () => {
     const msg = {
       content: [
