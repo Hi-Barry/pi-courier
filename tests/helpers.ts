@@ -13,12 +13,13 @@ import { vi } from "vitest";
 import { type AuditEntry } from "../src/audit/audit-log";
 import { ChallengeAuth } from "../src/auth/challenge-auth";
 import { ConfigStore } from "../src/config";
+import { type Layout, resolveLayout } from "../src/paths";
 import { type MessageRouter, type MessageRouterDeps, createMessageRouter } from "../src/rpc/message-router";
 import { PmctlController } from "../src/rpc/pmctl-controller";
 import type { PiRpc } from "../src/rpc/pi-rpc";
 import type { ProjectManager } from "../src/rpc/project-manager";
 import type { RoomOps } from "../src/transports/interface";
-import type { ExternalMessage } from "../src/types";
+import type { ExternalMessage, MsgBridgeConfig } from "../src/types";
 
 /** Capture every console line (log + error) into one ordered buffer. */
 export function captureConsole(): string[] {
@@ -151,13 +152,34 @@ export function makeProjectManagerStub(
   return { ...base, ...overrides } as unknown as ProjectManager;
 }
 
+/** 内存 store:update() 只改内存,绝不写真实配置(issue #383)。
+ *  动态 import 的 config 模块可把它的 ConfigStore 传进来。 */
+export function makeMemoryStore(
+  Ctor: new (initial?: MsgBridgeConfig, persist?: (config: MsgBridgeConfig) => void) => ConfigStore = ConfigStore,
+  initial: MsgBridgeConfig = {}
+): ConfigStore {
+  return new Ctor(initial, () => {});
+}
+
+/** 把 config 模块的布局钉到 tmpDir。CI 上 vi.doMock('os') 对 src/config
+ *  内部 import 不生效,需要落盘的测试必须走这里(issue #383)。 */
+export function pinTempLayout(
+  configModule: { setRuntimeLayoutForTests: (layout: Layout | undefined, homedir?: string) => void },
+  tmpDir: string
+): void {
+  configModule.setRuntimeLayoutForTests(
+    resolveLayout({ platform: process.platform, homedir: tmpDir, env: {} }),
+    tmpDir
+  );
+}
+
 /** Assemble a router over fakes — the one place router test wiring lives. */
 export function makeRouterFixture(options: RouterFixtureOptions = {}): RouterFixture {
   const rpc = options.rpc ?? makeFakeRpc();
   const projectManager = options.projectManager ?? makeProjectManagerStub(rpc);
   // 夹具默认内存 store:update() 不落盘 —— 测试绝不写真实用户配置
   // (saveConfig 的持久化路径只由安装/向导与显式注入的 store 触达)。
-  const store = options.store ?? new ConfigStore({}, () => {});
+  const store = options.store ?? makeMemoryStore();
   const auth = options.auth ?? new ChallengeAuth(() => {}, () => {});
   if (!options.auth) {
     auth.loadFromConfig({

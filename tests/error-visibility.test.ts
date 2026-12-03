@@ -4,7 +4,7 @@ import { buildTurnReply } from "../src/rpc/message-router";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { PiRpc } from "../src/rpc/pi-rpc";
 import type { ProjectManager } from "../src/rpc/project-manager";
-import { makeMsg, makeProjectManagerStub, makeRouterFixture } from "./helpers";
+import { makeMemoryStore, makeMsg, makeProjectManagerStub, makeRouterFixture } from "./helpers";
 
 /**
  * Error visibility (issue #52, spec #51 票1): failed turns and auto-retry
@@ -57,12 +57,12 @@ function makeFixtures(opts: { projectRoom?: boolean; notifyEmptyTurn?: boolean }
     projectManager,
     // 内存 store(不落盘):即便将来这条路径触发 update,也绝不写真实配置
     // (issue #383 的同类漏缝;当前用例本身不走 update)。
-    store: new ConfigStore({
+    store: makeMemoryStore(ConfigStore, {
       managementRooms: ["!dm:server"],
       projects: {},
       multiProject: true,
       ...(opts.notifyEmptyTurn === undefined ? {} : { notifyEmptyTurn: opts.notifyEmptyTurn }),
-    }, () => {}),
+    }),
     sendReply: async (chatId: string, transport: string, text: string) => {
       replies.push({ chatId, transport, text });
     },
