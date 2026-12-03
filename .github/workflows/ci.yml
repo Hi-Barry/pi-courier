@@ -35,4 +35,10 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run build
+      # 配置哨兵(v1.9.0 事故的端到端防回归):seed 把哨兵写进真实 configPath,
+      # 测试后 verify 校验字节未变。verify 用 always() 保证测试失败时也有信号。
+      # 见 docs/specs/retro-test-env-hardening.md。
+      - run: node scripts/ci-config-sentinel.mjs seed
       - run: npm test
+      - if: always()
+        run: node scripts/ci-config-sentinel.mjs verify
