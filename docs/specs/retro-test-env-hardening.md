@@ -29,7 +29,8 @@
 ## 实现决策(Implementation Decisions)
 
 - 哨兵脚本复用 `dist/paths.js` 的 `resolveLayout`，与运行时配置路径同源；CI 在 build 之后运行。
-- 哨兵内容固定、哈希存临时文件；失败只输出路径/大小/哈希，不打印配置内容（避免 CI 日志泄漏凭据）。
+- `seed` 绝不覆盖已存在的非哨兵配置：本地验证必须把 `HOME`/`USERPROFILE` 指到临时目录；CI runner 上是新建文件。
+- 哨兵内容固定、哈希存临时状态文件；verify 同时校验 state 目标与本次解析路径一致；失败只输出路径/大小/哈希，不打印配置内容（避免 CI 日志泄漏凭据）。
 - workflow 在 `npm test` 后以 `if: always()` 运行 verify，测试失败也能拿到哨兵结果。
 - 文档放在 `docs/`；项目 `AGENTS.md` 只加指针与例外，不搬运正文；该文件被 `.gitignore` 忽略，改动仅在本机生效，不入 PR。
 - helper 只收敛本次涉及的写法，不做全仓库大迁移；`tests/` 是否纳入 biome 先测量，改动过大另开票。
@@ -37,8 +38,9 @@
 
 ## 测试决策(Testing Decisions)
 
-- 本地：`npm run build` → `node scripts/ci-config-sentinel.mjs seed` → `npm test` → `verify`，全绿且哨兵哈希不变。
-- 负向：seed 后手工覆盖哨兵，`verify` 必须 exit 1；再 reseed 恢复。
+- 本地：`npm run build` → 用临时 HOME 执行 `node scripts/ci-config-sentinel.mjs seed`（脚本拒绝覆盖真实配置）→ `npm test` → `verify`，全绿且哨兵哈希不变。
+- 负向：seed 后手工覆盖哨兵，`verify` 必须 exit 1；对已存在真实配置执行 seed 必须 exit 1 且文件原样保留。
+- 新增 `tests/ci-config-sentinel.test.ts` 覆盖 seed/verify/拒绝覆盖/state 不一致/state 缺失，并断言失败输出不泄漏配置内容。
 - 四门禁原样跑：`npm run lint` / `npm run typecheck` / `npm run build` / `npm test`。
 - CI 由 ubuntu / windows 两腿验证跨平台路径与 `if: always()` 行为。
 
