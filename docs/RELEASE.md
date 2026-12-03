@@ -31,6 +31,7 @@ npm test
 ```
 
 - 不要用管道吞退出码；任一条失败就停，回到 develop 修。
+- 唯一例外：`tests/doctor.test.ts` 的已知本机动态 import 偶发失败。必须同时满足“CI 双平台绿”且“该用例单独复跑仍能复现为环境问题”，才记录后继续；其他失败一律阻塞发版。
 - Windows 相关修复要等 CI 双平台绿再发。
 
 ## 3. 版本提交 + tag
@@ -126,7 +127,7 @@ git push origin develop
    ```
 
 4. **重启服务**并确认日志：Matrix connected + E2EE enabled + pi RPC ready。
-5. **回归**：用生产配置的**同路径副本**跑全量测试，确认副本哈希不变；不要直接拿生产文件做实验。
+5. **回归**：把生产配置复制到临时 HOME 的**相同相对路径**，用这个临时 HOME 跑全量测试，并校验副本哈希不变；**绝不对生产文件直接跑测试**。
 6. **备份去留问用户**；确认升级稳定后再删。
 
 ## 10. 常见坑
@@ -135,7 +136,7 @@ git push origin develop
 - **Windows 安装超时/截断**：网络慢时 `npm i -g` 可能超时，留下 5.5MB 的截断 `.node`，启动报 `ERR_DLOPEN_FAILED: not a valid Win32 application`；重新跑 `ensure-crypto-native.mjs`，不要手动拷贝。
 - **registry 旧版本**：按第 6 节轮询，不要因为 `npm view` 还是旧版就重复 publish。
 - **Windows EPERM 清理失败**：旧进程占用旧原生库时 npm 会留下 `.pi-courier-*` 临时目录；先停进程再清理，确认不再被占用。
-- **本地 `doctor.test.ts` 动态 import 偶发失败**：已知本机环境问题，与配置写入无关；不要把它当成发版阻塞，除非 CI 也红。
+- **本地 `doctor.test.ts` 动态 import 偶发失败**：已记录为本机环境问题；先确认 CI 双平台绿、该用例单独复跑仍能复现，才记录继续，否则按门禁失败处理。
 - **配置被测试改写**：见 `docs/TESTING.md`；先查夹具，不要直接改生产配置。
 
 ## 11. 相关文档
