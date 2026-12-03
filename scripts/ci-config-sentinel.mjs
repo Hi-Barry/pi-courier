@@ -17,7 +17,7 @@
  * repo must not leak a real config (token/auth) if something overwrote it.
  */
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -43,20 +43,52 @@ async function resolveConfigPath() {
 }
 
 function seed(target) {
+  // Never destroy a real config: seed is only allowed to create a new file or
+  // refresh a file that is already our sentinel. A developer running this
+  // locally must point HOME/USERPROFILE at a disposable dir instead.
+  if (existsSync(target)) {
+    const existing = readFileSync(target, "utf-8");
+    if (existing !== SENTINEL_CONTENT) {
+      console.error(`[sentinel] refusing to overwrite existing config: ${target}`);
+      console.error(
+        "[sentinel] seed a disposable home instead (POSIX: HOME=$(mktemp -d); Windows: point USERPROFILE at a temp dir)",
+      );
+      process.exit(1);
+    }
+  }
+  if (existsSync(STATE_PATH) && !lstatSync(STATE_PATH).isFile()) {
+    console.error(`[sentinel] refusing to use non-regular state file: ${STATE_PATH}`);
+    process.exit(1);
+  }
   mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
   writeFileSync(target, SENTINEL_CONTENT, { mode: 0o600 });
+  // mode only applies when the file is created; enforce 0600/0700 explicitly.
+  try {
+    chmodSync(target, 0o600);
+    chmodSync(dirname(target), 0o700);
+  } catch {
+    // Windows: libuv cannot express POSIX modes; harmless.
+  }
   writeFileSync(STATE_PATH, JSON.stringify({ target, sha256: sha256(SENTINEL_CONTENT) }, null, 2), {
     mode: 0o600,
   });
   console.log(`[sentinel] seeded ${target}`);
 }
 
-function verify() {
+function verify(expectedTarget) {
   if (!existsSync(STATE_PATH)) {
     console.error(`[sentinel] no seed state at ${STATE_PATH} — run \`seed\` before the test suite`);
     process.exit(1);
   }
+  if (!lstatSync(STATE_PATH).isFile()) {
+    console.error(`[sentinel] refusing to read non-regular state file: ${STATE_PATH}`);
+    process.exit(1);
+  }
   const state = JSON.parse(readFileSync(STATE_PATH, "utf-8"));
+  if (state.target !== expectedTarget) {
+    console.error(`[sentinel] FAIL state target mismatch: seeded ${state.target}, resolved ${expectedTarget}`);
+    process.exit(1);
+  }
   if (!existsSync(state.target)) {
     console.error(`[sentinel] FAIL config file disappeared: ${state.target}`);
     process.exit(1);
@@ -81,4 +113,4 @@ if (mode !== "seed" && mode !== "verify") {
 
 const target = await resolveConfigPath();
 if (mode === "seed") seed(target);
-else verify();
+else verify(target);
