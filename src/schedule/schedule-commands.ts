@@ -17,6 +17,11 @@ export interface ScheduleCommandPort {
 }
 
 /** The room-bound surface `command-map` consumes. */
+/** Why a deliberate "run this now" did not run (spec #401). `overlap` and `firing`
+ *  are both known before the fire starts, so the caller can answer the person
+ *  instead of announcing a run that never happened. */
+export type RunVerdict = "started" | "overlap" | "firing" | "refused";
+
 export interface BoundScheduleCommands {
   /** This room's tasks, in list order. */
   list(): ScheduledTask[];
@@ -25,8 +30,9 @@ export interface BoundScheduleCommands {
   remove(target: string): ScheduledTask | undefined;
   setEnabled(target: string, enabled: boolean): ScheduledTask | undefined;
   setSilent(target: string, silent: boolean): ScheduledTask | undefined;
-  /** Fire it now; the schedule itself is untouched. */
-  run(target: string): Promise<boolean>;
+  /** Fire it now; the schedule itself is untouched. The verdict says whether it
+   *  actually started, so the reply can be true (review #387). */
+  run(target: string): Promise<RunVerdict>;
   /** Drop every task of this room (room removal bookkeeping). */
   purge(): number;
 }
@@ -75,8 +81,12 @@ export function bindScheduleCommands(port: ScheduleCommandPort, chatId: string):
     },
     run: async (target) => {
       const task = find(target);
-      if (!task) return false;
-      return await clock.runNow(task.id);
+      if (!task) return "refused";
+      // Asked before firing: both guards answer now, and `runNow` would only
+      // repeat one of them as a notice nobody asked for.
+      const declined = clock.declinesRun(task.id);
+      if (declined) return declined;
+      return (await clock.runNow(task.id)) ? "started" : "refused";
     },
     purge: () => store.purgeRoom(chatId)
   };

@@ -178,6 +178,40 @@ describe("/schedule and scheduled fires (spec #401)", () => {
     expect(lastReply()).toContain("已立即运行");
   });
 
+  it("a fire whose command the bridge runs itself is charged and leaves nothing in flight", async () => {
+    // 评审 #387:`/schedule list` 这类命令被 slashCommands 阶段接走,过去既不记运行,
+    // 又落盘「创建者未受信任」—— 命令类周期任务因此永远 runs=0,`times:1` 也每次
+    // 照常触发。房间拿到了效果,这一轮就该记;而没有 agent 回合,就不该留下一个
+    // 谁来清的 in-flight 标记。
+    const task = seed({ command: "/schedule list", nextDueAt: BASE + MIN, schedule: { kind: "interval", every: "1m", everyMs: MIN } });
+    clock.resync();
+    await vi.advanceTimersByTimeAsync(MIN + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    let row = store.byId(task.id)!;
+    expect(row.runs).toBe(1);
+    expect(row.lastError).toBeUndefined();
+    // 桥自己答的,pi 一次也没见过这条命令:一条触发通知 + 一条命令回话。
+    expect(prompt).not.toHaveBeenCalled();
+    expect(replies.length).toBe(2);
+
+    // 第二次还能跑 —— 记账没有留下一个没人清理的运行中标记。
+    await vi.advanceTimersByTimeAsync(MIN + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    row = store.byId(task.id)!;
+    expect(row.runs).toBe(2);
+    expect(row.lastError).toBeUndefined();
+  });
+
+  it("does not announce a run that did not start", async () => {
+    // 评审 #387:`runNow` 回 false 时过去照样回「已立即运行」。
+    const task = seed();
+    expect(await clock.runNow(task.id)).toBe(true);
+    replies.length = 0;
+    await router.handleIncoming(makeMsg({ text: `/schedule run ${task.id}` }));
+    expect(lastReply()).toContain("已经在运行中");
+    expect(lastReply()).not.toContain("已立即运行");
+  });
+
   it("a fire its room will not authorize charges no run and stays armed", async () => {
     // 真机回归(2026-12-02, lab):注入曾恒报成功,于是一个本房间不认的创建者
     // 把触发一次次烧完,任务显示已完成而房间里一句也没出现过。

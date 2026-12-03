@@ -189,6 +189,14 @@ export interface PipelineStageView {
   consumesLedger: boolean;
   /** 需要为当前房间解析 pi 进程(懒启动副作用发生在第一次取用)。 */
   needsRpc: boolean;
+  /** 本阶段自己**执行**了发起人敲的命令(命令面),并给了房间一句回执。它没有
+   *  把文本交给 agent,所以没有 agent 回合可等;但对「这次触发算不算跑了一轮」
+   *  来说,它和送达是同一边:房间要的效果发生了,`times` 也必须管住它(评审
+   *  #387 第三轮:命令类任务曾永远 runs=0,`times:1` 每次都照样触发)。 */
+  executes?: boolean;
+  /** 本阶段拦下消息,是因为**发起人在这个房间不受信** —— 只有这两类(授权门与
+   *  访客触发)配得上「创建者未受信任」那句文案;其余拒绝各有原因。 */
+  deniesCreator?: boolean;
 }
 
 interface StageContext {
@@ -222,7 +230,15 @@ type StageVerdict = boolean | typeof NOT_DELIVERED;
  *  failed — the room was told, and no run may be charged. */
 export type PipelineOutcome =
   | { accepted: true }
-  | { accepted: false; consumedBy: string; deliveryFailed?: true };
+  | {
+      accepted: false;
+      consumedBy: string;
+      /** the send to pi threw — the room was told, nothing was delivered */
+      deliveryFailed?: true;
+      /** the stage ran the sender's command itself, so the room got the effect */
+      executed?: true;
+      /** stopped because this room does not trust the sender */
+      deniesCreator?: true };
 
 export interface MessageRouter {
   /** Handle an incoming messenger message; the outcome names the stage that
@@ -944,6 +960,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "guestTrigger",
+      deniesCreator: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: false,
@@ -1066,6 +1083,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "adminCommands",
+      executes: true,
       preAuth: true,
       consumesLedger: false,
       needsRpc: false,
@@ -1178,6 +1196,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "groupEnable",
+      executes: true,
       preAuth: true,
       consumesLedger: false,
       needsRpc: false,
@@ -1212,6 +1231,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "roomToolsToggle",
+      executes: true,
       preAuth: true,
       consumesLedger: false,
       needsRpc: false,
@@ -1265,6 +1285,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "authorizationGate",
+      deniesCreator: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: false,
@@ -1311,6 +1332,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "multiproject",
+      executes: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: false,
@@ -1373,6 +1395,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "roomBinding",
+      executes: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: true,
@@ -1389,6 +1412,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "pmctl",
+      executes: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: false,
@@ -1424,6 +1448,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "slashCommands",
+      executes: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: true,
@@ -1524,6 +1549,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "bashBang",
+      executes: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: true,
@@ -1838,8 +1864,15 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
             return { accepted: false, consumedBy: stage.name, deliveryFailed: true };
           }
           if (verdict) {
-            // 只有真正把文本交给 agent 的阶段才算送达;其余都是半路吐掉。
-            return stage.delivers ? { accepted: true } : { accepted: false, consumedBy: stage.name };
+            // 只有真正把文本交给 agent 的阶段才算送达;其余都是半路吐掉 ——
+            // 但「吐掉」分三种:自己把命令执行了、因为不信人而拦下、以及别的原因。
+            if (stage.delivers) return { accepted: true };
+            return {
+              accepted: false,
+              consumedBy: stage.name,
+              ...(stage.executes ? { executed: true as const } : {}),
+              ...(stage.deniesCreator ? { deniesCreator: true as const } : {})
+            };
           }
         }
       } catch (err) {

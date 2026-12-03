@@ -27,8 +27,10 @@ import type { ScheduledTask, TaskStore } from "./task-store.js";
 /** 注入的判决。`accepted` 决定这次要不要记账;`reason` 是没送达时**由送达方**说的
  *  那句话 —— `deliver` 把它落盘成 `lastError`,因为 `/schedule show` 是房间里查得到
  *  的唯一去处,而「创建者不受信」与「发给 pi 失败」要采取的下一步正好相反(评审
- *  #387)。裸布尔仍然接受,那种情况落回「本房间管道拒绝了这次触发」这行通用文案。 */
-export type InjectVerdict = { accepted: boolean; reason?: string };
+ *  #387)。裸布尔仍然接受,那种情况落回「本房间管道拒绝了这次触发」这行通用文案。
+ *  `settles: false` 说的是第三种送达:桥自己把命令执行了并回了房间(命令面的触发),
+ *  这一轮记,但没有 agent 回合可等 —— 记了 `inFlight` 就没人来清它。 */
+export type InjectVerdict = { accepted: boolean; reason?: string; settles?: boolean };
 
 /** Node's `setTimeout` ceiling: longer delays are armed in chunks. */
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
@@ -36,20 +38,22 @@ const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 const MAX_SKIP_ACCOUNTING = 10_000;
 /** An in-flight mark older than this is stale: the run it was tracking ended
  *  without telling us (crash, restart, lost event). It must not wedge the task. */
-const STUCK_RUN_MS = 60 * 60_000;
+export const STUCK_RUN_MS = 60 * 60_000;
 
 export class ScheduleClock {
   private timer: NodeJS.Timeout | undefined;
   private ticking = false;
   /** taskId → when the fire was accepted. Cleared when that room's run settles. */
   private inFlight = new Map<string, number>();
-  /** Tasks whose *injection* is open. `inFlight` means "the agent is running", and
-   *  it can only be set once the injection returns — so during the injection there
-   *  was no mark at all, and the injected text walks the slash-command path again:
-   *  a task whose command is `/schedule run <itself>` recursed without end, each
-   *  level announcing itself first (review #387). This set bounds the injection
-   *  itself; a fire re-entering the task it is running is refused. */
-  private firing = new Set<string>();
+  /** taskId → when its *injection* began. `inFlight` means "the agent is running",
+   *  and it can only be set once the injection returns — so during the injection
+   *  there was no mark at all, and the injected text walks the slash-command path
+   *  again: a task whose command is `/schedule run <itself>` recursed without end,
+   *  each level announcing itself first (review #387). This map bounds the
+   *  injection itself; a fire re-entering the task it is running is refused. It is
+   *  timestamped and swept like `inFlight`, because an injection that never
+   *  settles must not refuse the task until the next restart. */
+  private firing = new Map<string, number>();
   private readonly clock: () => number;
 
   constructor(
@@ -147,6 +151,11 @@ export class ScheduleClock {
     }
   }
 
+  /** Was this fire's own injection still open when we were asked again? */
+  private isFiring(taskId: string): boolean {
+    return this.firing.has(taskId);
+  }
+
   /** Expire marks whose run outlived the window. Deliberately loud: it means an
    *  end-of-run event was lost somewhere. */
   private sweepStuck(): void {
@@ -155,6 +164,14 @@ export class ScheduleClock {
       if (now - markedAt > STUCK_RUN_MS) {
         logger.warn(`schedule: task ${taskId} was still marked running after ${Math.round(STUCK_RUN_MS / 60_000)} min — releasing the mark`);
         this.inFlight.delete(taskId);
+      }
+    }
+    // 注入同样会永不 settle(pi 子进程被 kill、注入的 Promise 被谁丢了)。没有
+    // 这道过期,该任务的每次 `runNow` 都会被拒到重启为止。
+    for (const [taskId, beganAt] of this.firing) {
+      if (now - beganAt > STUCK_RUN_MS) {
+        logger.warn(`schedule: task ${taskId} had an injection open for ${Math.round(STUCK_RUN_MS / 60_000)} min — releasing the firing mark`);
+        this.firing.delete(taskId);
       }
     }
   }
@@ -175,28 +192,33 @@ export class ScheduleClock {
   }
 
   private async tick(): Promise<void> {
+    // Swept before the re-entry guard: an injection that never settles wedges the
+    // pass below (`ticking` stays set for its whole length), and marks expiring
+    // behind that wall is exactly when they need expiring (review #387).
+    this.sweepStuck();
     if (this.ticking) {
       logger.warn("[schedule] tick re-entered while a delivery is still in flight — skipped and re-armed");
       this.arm();
       return;
     }
     this.ticking = true;
+    // 这一轮里已经抛过错的任务:id 记下来,免得下面的 `for(;;)` 再选中它。
+    const failed = new Set<string>();
     try {
       this.timer = undefined;
-      // Self-healing: a run that ended without an event (crash, restart, lost
-      // agent_end) must not keep its mark forever, or the task is wedged.
-      this.sweepStuck();
       for (;;) {
         const now = this.clock();
         const due = this.store
           .active()
-          .filter((task) => task.nextDueAt !== undefined && task.nextDueAt <= now)
+          .filter((task) => task.nextDueAt !== undefined && task.nextDueAt <= now && !failed.has(task.id))
           .sort((a, b) => (a.nextDueAt ?? 0) - (b.nextDueAt ?? 0));
         if (due.length === 0) break;
         for (const task of due) {
           try {
             await this.handleDue(task, now);
           } catch (err) {
+            // 本 tick 内不再碰它:否则 `for(;;)` 会永远选回同一条到期记录。
+            failed.add(task.id);
             // `arm()` 在这个循环之后:一条任务的异常冒出循环,整座时钟就再也不上弦,
             // 所有房间的调度一起停(评审 #387)。它自己的错误路径本就该接住,这里是
             // 第二道:记一行,继续别的任务。
@@ -210,6 +232,15 @@ export class ScheduleClock {
     }
   }
 
+  /** Would a `runNow` of this task be refused *right now*, for a reason both
+   *  guards already know? The tool answers its `run` request synchronously, so
+   *  it cannot await the fire to find out (spec #401). */
+  declinesRun(taskId: string): "overlap" | "firing" | undefined {
+    if (this.isFiring(taskId)) return "firing";
+    if (this.inFlight.has(taskId)) return "overlap";
+    return undefined;
+  }
+
   /** Run one task right now, leaving its schedule alone (the `run` verb of both
    *  surfaces). The no-overlap rule still applies: a task that is busy stays
    *  busy, because the point of the rule is that a room never gets two of the
@@ -218,7 +249,7 @@ export class ScheduleClock {
     const task = this.store.byId(taskId);
     if (!task) return false;
     const now = this.clock();
-    if (this.firing.has(task.id)) {
+    if (this.isFiring(task.id)) {
       // 只有被注入的文本能走到这里(人敲不进同一个回合),所以这里安静的:
       // 房间已经看见这次触发,再补一句只会变成刷屏。
       logger.warn(`schedule: /schedule run of task ${task.id} refused — its own fire is still being injected`);
@@ -239,7 +270,7 @@ export class ScheduleClock {
   /** One task whose time came: overlap first, then inject, then advance. */
   private async handleDue(task: ScheduledTask, now: number): Promise<void> {
     const due = task.nextDueAt ?? now;
-    if (this.firing.has(task.id)) {
+    if (this.isFiring(task.id)) {
       logger.warn(`schedule: task ${task.id} came due while its own fire was still being injected — skipped this occurrence`);
       this.advance(task, due, now);
       return;
@@ -261,15 +292,35 @@ export class ScheduleClock {
 
   /** The guard around one fire: a task cannot be firing twice at once. */
   private async deliver(task: ScheduledTask, now: number, opts: { charge: boolean }): Promise<boolean> {
-    if (this.firing.has(task.id)) {
+    if (this.isFiring(task.id)) {
       logger.warn(`schedule: task ${task.id} was fired again while its own injection was open — refused (recursive fire)`);
       return false;
     }
-    this.firing.add(task.id);
+    this.firing.set(task.id, now);
     try {
       return await this.deliverOnce(task, now, opts);
     } finally {
       this.firing.delete(task.id);
+    }
+  }
+
+  /** Await the injection, but never longer than the window a mark expires on.
+   *  The injection is awaited by the whole tick, so a promise that never settles
+   *  — the child killed between accept and run — would quiet every task in every
+   *  room, not just this one. Past the window the fire is written off, nothing is
+   *  charged, and a late answer (the message did reach the room) is dropped
+   *  rather than run twice (review #387). */
+  private async awaitInjection(task: ScheduledTask): Promise<InjectVerdict | boolean | "wedged"> {
+    let waiting: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        this.inject(task),
+        new Promise<"wedged">((resolve) => {
+          waiting = setTimeout(() => resolve("wedged"), STUCK_RUN_MS);
+        })
+      ]);
+    } finally {
+      if (waiting) clearTimeout(waiting);
     }
   }
 
@@ -295,12 +346,22 @@ export class ScheduleClock {
     let accepted = false;
     /** 未送达时送达方给的那句话(见 `InjectVerdict`)。 */
     let refuseReason: string | undefined;
+    /** 送达之后有没有一个 agent 回合要等(命令面的触发没有)。 */
+    let settles = true;
     /** 抛错已写下真正原因,不能再被「管道拒绝」这行覆盖掉。 */
     let threw = false;
     try {
-      const verdict = await this.inject(task);
+      const verdict = await this.awaitInjection(task);
+      if (verdict === "wedged") {
+        logger.error(`schedule: task ${task.id} injection never settled within ${Math.round(STUCK_RUN_MS / 60_000)} min — treating this fire as lost`);
+        this.store.update(task.id, (row) => {
+          row.lastError = t("schedule.lastError.wedged");
+        });
+        return false;
+      }
       accepted = typeof verdict === "boolean" ? verdict : verdict.accepted;
       refuseReason = typeof verdict === "boolean" ? undefined : verdict.reason;
+      settles = typeof verdict === "boolean" ? true : verdict.settles !== false;
     } catch (err) {
       threw = true;
       const reason = errorMessage(err);
@@ -327,7 +388,8 @@ export class ScheduleClock {
 
     // `store.update` mutates the row this task reference points at, so every
     // number after here comes from `runNumber`, never from `task.runs` again.
-    this.inFlight.set(task.id, now);
+    // 桥自己执行完的那一轮没有 agent_end 会来清标记,所以干脆不记(评审 #387)。
+    if (settles) this.inFlight.set(task.id, now);
     this.store.update(task.id, (row) => {
       row.runs = runNumber;
       row.lastFiredAt = now;

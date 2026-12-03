@@ -290,6 +290,12 @@ export class ScheduleInbox {
       case "run": {
         const found = this.find(target, request);
         if (!found.ok) return { ok: false, text: found.error };
+        // 「正在运行」要说实话:不重叠规则与本轮还在注入的触发都是在调用那一刻
+        // 就能看出来的,所以这里先问一次再回执(评审 #387 同款:`/schedule run`
+        // 过去对没跑起来的那次也回「已立即运行」)。`runNow` 本身仍异步执行。
+        if (this.deps.clock.declinesRun(found.task.id)) {
+          return { ok: false, text: t("schedule.tool.runDeclined", { id: found.task.id, name: found.task.name }) };
+        }
         void this.deps.clock.runNow(found.task.id);
         return { ok: true, text: t("schedule.tool.running", { id: found.task.id, name: found.task.name }) };
       }

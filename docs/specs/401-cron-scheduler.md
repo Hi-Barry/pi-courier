@@ -210,6 +210,39 @@ Two rules are specific to recurring work:
   spam its own room. A recurring task that outruns its own interval is a bug, and the cheapest
   correct behaviour is to say so loudly and keep the schedule.
 
+### What one fire charges
+
+A fire is charged once, in one place (`deliverOnce`), and the pipeline's answer is read through
+three stage flags instead of one boolean (round 3 of review #387):
+
+| what the pipeline did | charged? | an agent turn follows? | what `lastError` says |
+| --- | --- | --- | --- |
+| injected, the agent accepted it | yes | yes | cleared |
+| the bridge ran the command itself (`executes`: the slash plane, `!` commands) | yes | no — so nothing may hold `inFlight` | cleared |
+| the send to pi threw (`deliveryFailed`) | no | no | the send failed, stage named |
+| the room does not trust the creator (`deniesCreator`: `authorizationGate`, `guestTrigger`) | no | no | the authorization sentence |
+| any other stage stopped it | no | no | the stage is named |
+
+Writing "its creator is not authorized in this room" for the last two rows accused the wrong
+person: task `a` running `/schedule run b` is stopped by `slashCommands`, and the room does not
+care who created `a`. The flags sit next to each stage declaration, and a stage without a flag
+is treated as "the fire stopped here", not as "the creator is untrusted". A command the bridge
+ran itself is still a run — `times` has to bound it, or a `times: 1` cron task fires every
+occurrence forever.
+
+`/schedule run` answers with what actually happened (`started`, `overlap`, refused) instead of
+announcing a run the guards declined, and the tool's `run` action asks the same question before
+it acks: that ack is synchronous, so it reads a probe rather than waiting for the fire.
+
+Two bounds keep a single bad fire from quieting the whole clock:
+
+- the injection is awaited with the stuck window as a deadline. A promise that never settles —
+  the child killed between accept and run — writes that fire off: no charge, the occurrence
+  passes, one loud line. It has to be a deadline and not just an expiring mark, because the
+  tick awaits the injection and would otherwise never return.
+- a due row that throws is set aside for the rest of that tick, so the `for (;;)` pass cannot
+  sit on the row that just failed.
+
 `times` decrements on a *delivered* fire only — a skip does not consume a run. On reaching the
 limit the row is marked `done` and reported once, rather than deleted, so `/schedule list`
 can still answer "why did this stop". Removing a room (`/pmctl rm`) purges its tasks exactly as
@@ -443,4 +476,20 @@ measured; none is on the merge path.
   `slash`, `reminder`, `forward`, `reaction`, `loop` — a scheduled send still arrives as an
   ordinary one, so the audit cannot tell a scheduled send from a model writing directly.
 - **`name` is 80 characters in code and 40 in this file.** The code is right; the sentence was
+- **An `agent_end` that names no task is ignored.** The settle timer is what eventually frees
+  an `inFlight` mark in that case. The bridge could fall back to `markRunFinished()` with no
+  argument on the task's own channel — `agent-side.ts` accepts it and the bridge knows which
+  task it woke — but finishing *another* room's run by accident costs more than the timer.
+- **`lastError` is one line and the next attempt clears it.** `/schedule show` therefore shows
+  what went wrong *last*, which after a retried task is not what went wrong *worst*. Kept as a
+  display choice, not a bug: the operator log keeps every refusal.
+- **A fire due at the exact top of the minute runs immediately.** `nextFire` starts at
+  `from + 1000`, so a cron `0 * * * *` asked at 09:00:00.000 runs at 09:00. Right for a task
+  written in the past tense ("every hour at :00, starting now"), and it is what `parseOnce`
+  has always done for a bare time.
+- **`deliver()`'s charge guard has one caller in production.** The slash path reaches the fire
+  through the inbox, which declines a run that is in flight *before* asking; the direct
+  `runNow` path is the one that relies on `inFlight`. The guard is correct either way —
+  `runNow` and `handleDue` both call it — but a change there is only observable through the
+  inbox today.
   not corrected when the cap moved.

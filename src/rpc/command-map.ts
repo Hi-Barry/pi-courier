@@ -1326,8 +1326,14 @@ export async function handleSlashCommand(
             await reply(t("cmd.schedule.notFound"));
             return true;
           }
-          await ctx.schedules.run(target);
-          await reply(t("cmd.schedule.runOk", { id: task.id, name: task.name }));
+          // 跑不跑要听 `runNow` 的:它可能被不重叠规则或本轮还在注入的触发挡掉,
+          // 那时回一句「已立即运行」就是谎话(评审 #387)。
+          const verdict = await ctx.schedules.run(target);
+          await reply(
+            verdict === "started"
+              ? t("cmd.schedule.runOk", { id: task.id, name: task.name })
+              : t(verdict === "overlap" ? "cmd.schedule.runOverlap" : "cmd.schedule.runDeclined", { id: task.id, name: task.name })
+          );
           return true;
         }
         await reply(t("cmd.schedule.usage"));

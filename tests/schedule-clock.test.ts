@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ScheduleClock } from "../src/schedule/schedule-clock";
+import { ScheduleClock, STUCK_RUN_MS } from "../src/schedule/schedule-clock";
 import { setLocale } from "../src/i18n";
 import { TaskStore, MAX_TASKS_PER_ROOM, type ScheduledTask } from "../src/schedule/task-store";
 import type { Schedule } from "../src/schedule/schedule-rule";
@@ -209,6 +209,60 @@ describe("ScheduleClock (spec #401)", () => {
     for (let i = 0; i < MAX_TASKS_PER_ROOM; i++) store.add(makeTask({ name: `task ${i}` }));
     expect(store.add(makeTask({ name: "one too many" }))).toBeUndefined();
     expect(store.countForRoom("!room:server")).toBe(MAX_TASKS_PER_ROOM);
+  });
+
+  it("writes off a fire whose injection never settles instead of wedging the clock", async () => {
+    // 评审 #387:注入这一半也得有「过期」这道保险。让注入永不 settle(pi 子进程在
+    // 接单与运行之间被 kill 就是这种形状)—— 注入是被整轮 tick await 的,不设界
+    // 就不止这一条任务安静,是所有房间所有任务都安静。过了窗口:这一记作废(不
+    // 记账、原定时间不动、写下行说明原因),迟到的回答被丢掉,不会被跑第二遍。
+    const task = store.add(makeTask({ nextDueAt: BASE + MIN }))!;
+    let releaseLate: (() => void) | undefined;
+    const wedged = new ScheduleClock(
+      store,
+      () =>
+        new Promise<boolean>((resolve) => {
+          releaseLate = () => resolve(true);
+        }),
+      () => {},
+      { now: () => Date.now() }
+    );
+    await wedged.start();
+    await vi.advanceTimersByTimeAsync(MIN + 1);
+    // 它自己那一轮还开着:拒绝是对的,这是护栏在做事。
+    expect(wedged.declinesRun(task!.id)).toBe("firing");
+    expect(await wedged.runNow(task!.id)).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(STUCK_RUN_MS + 1);
+    const row = store.byId(task!.id)!;
+    expect(row.runs).toBe(0); // 不记账:这一记到底跑没跑,没人知道
+    expect(row.lastError).toContain("never came back");
+    // 和「管道拒了这次触发」一样:不记账,但把这一次发生让过去,免得每一轮都
+    // 重新选中同一条正在卡死的行。
+    expect(row.nextDueAt).toBeGreaterThan(BASE + MIN!);
+    releaseLate?.();
+    await wedged.stop();
+  });
+
+  it("gives up on a due task that throws instead of selecting it forever", async () => {
+    // 评审 #387:`for (;;)` 只在 `handleDue` 正常返回时才向前推进,而它抛在
+    // `advance` 之前的那条路(投递自己出问题)没有推进任何东西 —— 少一道护栏,
+    // 这一轮就永远选同一行。已知路径已被 `deliverOnce` 吞掉注入异常堵住,所以这里
+    // 直接把 `handleDue` 打成会抛,测护栏本身:抛一次就放手,别的任务照跑。
+    const boom = store.add(makeTask({ nextDueAt: BASE + MIN }))!;
+    const other = store.add(makeTask({ name: "also due", command: "other", nextDueAt: BASE + MIN }))!;
+    const sick = new ScheduleClock(store, async () => true, () => {}, { now: () => Date.now() });
+    const guts = sick as unknown as { handleDue: (task: ScheduledTask, now: number) => Promise<void> };
+    const healthy = guts.handleDue.bind(sick);
+    guts.handleDue = async (task: ScheduledTask, at: number) => {
+      if (task.id === boom!.id) throw new Error("boom");
+      return await healthy(task, at);
+    };
+    await sick.start();
+    await vi.advanceTimersByTimeAsync(MIN + 10);
+    expect(store.byId(boom!.id)!.runs).toBe(0);
+    expect(store.byId(other!.id)!.runs).toBe(1);
+    await sick.stop();
   });
 
   it("a disabled task never fires until it is enabled again", async () => {

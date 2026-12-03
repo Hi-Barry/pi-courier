@@ -29,15 +29,29 @@ export interface FireDeps {
 export async function fireScheduledTask(task: ScheduledTask, deps: FireDeps): Promise<InjectVerdict> {
   const outcome = await deps.handleIncoming(await deps.messageFor(task));
   if (outcome.accepted) return { accepted: true };
-  // Both answers below mean "no run": the task keeps its next occurrence. They
-  // differ in where the next person looks, so both travel — to the operator log
-  // and into the task's `lastError`.
+
+  // The bridge ran the command itself (the slash plane: `/schedule run b`,
+  // `/model …`, `!ls`). The room asked for an effect and got one, so this is a
+  // run — `times` has to bound it or a `times: 1` task fires every occurrence
+  // forever. But no agent turn follows, so nothing will ever settle an
+  // `inFlight` mark: the clock charges it and leaves the mark alone.
+  if (outcome.executed) {
+    deps.log(`schedule: fire of task ${task.id} was executed by the bridge in stage "${outcome.consumedBy}" — charged, no agent turn to settle`);
+    return { accepted: true, settles: false };
+  }
+
+  // Everything below is "no run": the task keeps its next occurrence. What
+  // differs is where the next person should look, so each case travels with its
+  // own words — to the operator log and into the task's `lastError`.
   if (outcome.deliveryFailed) {
     deps.log(`schedule: fire of task ${task.id} failed to send to pi in stage "${outcome.consumedBy}" — no run is charged`);
     return { accepted: false, reason: t("schedule.lastError.sendFailed", { stage: outcome.consumedBy }) };
   }
+  if (outcome.deniesCreator) {
+    deps.log(`schedule: fire of task ${task.id} was refused by stage "${outcome.consumedBy}" — the room does not trust its creator`);
+    // No reason: this is the one case the fallback sentence describes.
+    return { accepted: false };
+  }
   deps.log(`schedule: fire of task ${task.id} was consumed by pipeline stage "${outcome.consumedBy}" — no run is charged`);
-  // No reason: a stage refused it, and the only thing a stage that swallowed a
-  // message has in common is that the room's own rules were not satisfied.
-  return { accepted: false };
+  return { accepted: false, reason: t("schedule.lastError.stageRefused", { stage: outcome.consumedBy }) };
 }
