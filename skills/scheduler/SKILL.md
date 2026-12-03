@@ -11,8 +11,8 @@ runs it with the conversation still behind it, and the agent's normal replies ar
 the room sees. There is no separate worker and no shell on a timer: the payload is a
 prompt, and it inherits this room's path guard.
 
-The tool is registered with `deferred` exposure, so it is not in your tool list until
-you look for it: call `tool_search("schedule task")` before the first use of a session.
+The tool is registered with `direct` exposure: it is already in your tool list, so call it
+directly. Do not spend a turn on `tool_search("schedule task")` looking for it.
 
 **Not a task.** "Serve this inbox and keep watching until I say stop" has no time rule
 that expresses it — that is a role, not a schedule. Ask for a session that keeps running

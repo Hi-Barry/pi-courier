@@ -168,11 +168,18 @@ a Matrix room id.
   room at spawn, so it passes `PI_COURIER_ROOM_ID` and the tool reads it.
 - **Shared default instance** (single-project mode, or unmapped rooms in multi-project mode):
   one process serves several rooms, and an env captured at spawn would name the first one
-  forever. The bridge therefore writes the room it is serving, per turn, to
-  `<stateDir>/serving-room.json` at the same point where it calls `bindReplyTarget()`, and the
-  tool falls back to reading it. A tool call always happens during the turn that is currently
-  being served, so the value is right for the same reason the reply binding is right;
-  `updatedAt` older than the current turn makes the tool refuse rather than guess.
+  forever. The bridge therefore writes the room it is serving to the file named by
+  `PI_COURIER_SERVING_ROOM` at the same point where it calls `bindReplyTarget()`, and the tool
+  reads it. A tool call always happens during the turn that is currently being served, so the
+  value is right for the same reason the reply binding is right.
+- **Age is not a rejection reason.** The marker is rewritten on a room *switch*, not per
+  message, so an hour-old `updatedAt` is what one room talking to one shared session for an
+  hour looks like. A ten-minute cutoff on the reader used to answer "not bound to a room" in
+  exactly that case, which made "every 30 minutes" impossible to schedule at all. What the
+  marker may never decide alone is *which* room: the bridge re-checks the claimed id against
+  the instance key when it applies the request (`ScheduleInbox.claimsRoomFor`), and a request
+  from a dedicated instance that carries a claim is refused. That is why the reader may be
+  lenient — the authority is the other side of the pipe.
 - `channel` on the tool is honoured **only when the requesting room is the admin room**, and
   then only to name another room. A member naming someone else's room is refused: scheduling
   is a privilege the room grants itself, never one it grants elsewhere.
@@ -203,9 +210,14 @@ it purges its reminders.
 
 ## Skill: what it teaches, and how it is found
 
-`exposure: "deferred"` — the tool is not declared to the model every turn, and is reached
-through `tool_search("schedule")`. A bridge session that never schedules anything should not
-pay tokens for the schema, and the skill is what makes the tool findable.
+`exposure: "direct"` — the tool is declared to the model in every bridge session, and the
+skill is what makes it usable rather than what makes it findable. A deferred tool is invisible
+until `tool_search` activates it, which turns the entry point into a two-hop chain, and "run
+this every morning" has to work on the first ask. The schema therefore costs every session a
+few hundred tokens per turn; flip the one line in `extensions/scheduler.ts` back to
+`"deferred"` if that is the trade you want. Either way the skill has to say what the code does:
+it described `deferred` after the flip, which told a model to go looking for a tool already in
+front of it.
 
 `extensions/scheduler.ts` returns `skillPaths: [<package>/skills]` from `resources_discover`,
 so the skill reaches every bridge-driven session without installing pi-courier as a pi package.
@@ -337,3 +349,65 @@ Seven deltas from the text above:
   directory is writable or that the clock armed. Tracked as a follow-up: a
   non-writable spool today shows up as the tool's own "no answer from the bridge"
   reply rather than as a startup warning.
+
+Three more, from the review of PR #387 — each of them a case where the bridge reported
+success for something that did not happen:
+
+- **A bare `year` is refused.** `{year: 2027}` reached the cron compiler, which does not read
+  the field, and came back as `* * * * *` — "every minute". `{year: 2027, hour: 9}` became
+  `0 9 * * *`, daily at 09:00 forever. A year can pin a date or it can say nothing; the second
+  case is a refusal, not a guess, so `normaliseRule` now rejects a `year` with no `month` and
+  no `day`. The one-shot branch still accepts `{year, month}` alone (the day defaults to the
+  first, which is what `calendarToCron` already did for a month without a year).
+- **A failed send to pi is not a delivery.** The `prompt` stage answered "this message is
+  mine" even when the send threw, so the room got `❌ Could not send to pi` and the clock got
+  a successful run: `runs + 1`, a `times: 1` task marked `done`, and a "✅ ran 1 time(s)"
+  notice on top of the failure. A stage may now also answer *consumed but not delivered*
+  (`NOT_DELIVERED`), which keeps the later stages off a message whose mailbox was already
+  refunded and reports `accepted: false` with `deliveryFailed: true`. No run is charged, the
+  task keeps its next occurrence, and the warn line names the send rather than a stage.
+- **The extension is under test.** `extensions/scheduler.ts` is loaded by jiti from source at
+  every spawn, and nothing imported it in a test — which is why a marker expiry and an ack
+  offset could reach review. `tests/scheduler-extension-claim.test.ts` pins the claim file
+  (parses, and age is not a rejection), `tests/scheduler-extension-spool.test.ts` drives the
+  tool's own path through a temp spool: the request line it appends, the room it attaches, the
+  bridge's answer and refusal handed back verbatim, acks that belong to another call skipped,
+  and what the model is told when the bridge never answers.
+
+## Tracked after the review, not fixed here
+
+Recorded so the next reader does not have to re-derive them from the thread. Each was
+measured; none is on the merge path.
+
+- **A refused one-shot is retired as if it had run.** `fireOne` calls `retireOneShot` before
+  the injection, so a one-shot whose fire the room will not authorize disappears with
+  `runs: 0` and no notice. The swallowed *interval* is the case that was fixed.
+- **A crash between `applyOne` and `rememberApplied` duplicates the add.** The inbox marks an
+  applied uuid after the store write; a process dying in between replays the request on the
+  next start. Needs the applied set written with the mutation, or a transaction around both.
+- **`/schedule run` from a scheduled command is only partly bounded.** The review's worry was a
+  task whose command is `/schedule run <itself>`; that one cannot loop — `runNow` refuses a task
+  already in flight (the no-overlap rule), so the recursion stops at one notice. What is true is
+  the wider half: the injection carries `origin: "schedule"`, the authorization gate does not
+  weigh origin, and nothing distinguishes a scheduled command that starts *another* task's fire
+  from a member typing it. If that should be refused, say so in the gate, not in the verb.
+- **Ack offset and ack truncation race the child.** The extension takes its read offset after
+  the append, so an answer the bridge wrote inside the same millisecond can be stepped over;
+  the bridge truncates the ack file when a request arrives, which can delete another child's
+  unread answer. Both ends of one race, neither fixed — and the extension's own test pins only
+  that an ack which arrives later is read, not that one which arrives first cannot be lost.
+- **A request that throws while it is applied is retried forever.** `drainFile` rejects a line
+  that does not parse (measured: it answers the child and moves on), and each file's drain is
+  wrapped, so a throw inside `apply` neither kills the bridge nor eats the queue. What it does
+  do is leave the file untruncated and the uuid unremembered, so the same request is applied
+  again on the next 5 second tick, with a fresh warning each time. Guard `apply` or mark the
+  uuid seen before applying.
+- **Two i18n gaps.** `every …` and `once at …` are built as English strings in code, and the
+  tool's own refusals (below the floor, two shapes, unknown target) are English-only — on a
+  bridge whose default language is zh. `/schedule list` renders the word `interval` into zh
+  output for the same reason.
+- **`origin: "schedule"` never reached the proactive-send audit.** The audit's source list has
+  `slash`, `reminder`, `forward`, `reaction`, `loop` — a scheduled send still arrives as an
+  ordinary one, so the audit cannot tell a scheduled send from a model writing directly.
+- **`name` is 80 characters in code and 40 in this file.** The code is right; the sentence was
+  not corrected when the cap moved.
