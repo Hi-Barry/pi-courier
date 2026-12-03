@@ -720,7 +720,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     async (task) => {
       const outcome = await router.handleIncoming(await scheduledTaskMessage(task));
       if (!outcome.accepted) {
-        logger.warn(`schedule: fire of task ${task.id} was consumed by pipeline stage "${outcome.consumedBy}" — no run is charged`);
+        // 两种情状分开写:被某个阶段吞掉(房间没人听到),与到了送达
+        // 一步失败(pi 进程拒绝接收)。前者要查阶段,后者要查子进程;
+        // 相同的是都不记运行,任务保留下一次触发。
+        const reason = outcome.deliveryFailed
+          ? `the send to pi failed in stage "${outcome.consumedBy}"`
+          : `was consumed by pipeline stage "${outcome.consumedBy}"`;
+        logger.warn(`schedule: fire of task ${task.id} ${reason} — no run is charged`);
       }
       return outcome.accepted;
     },

@@ -204,6 +204,20 @@ export function normaliseRule(input: RuleInput, now: number): RuleResult {
     return { ok: true, schedule: { kind: "once", at: stamp.getTime() } };
   }
 
+  // 一个裸的 `year` 没有指定任何日期。`calendarToCron` 根本不读这个
+  // 字段,所以 `{year: 2027}` 会变成「每分钟」、`{year: 2027, hour: 9}`
+  // 会变成「每天 09:00」——谁也没要的重复规则。`year` 的存在理由是钉住
+  // 一个纪念日,而纪念日离不开 month/day:没有它们就拒绝,不猜规则。
+  // A bare `year` names no date, and refusing it is the only honest option left
+  // at this point: the one-shot branch above needs month or day, and a repeating
+  // rule cannot carry a year at all.
+  if (isFilled(input.year)) {
+    return {
+      ok: false,
+      error: `year=${input.year} needs month or day: a year alone names no date, and it cannot be a repeating rule`
+    };
+  }
+
   const calendar = calendarToCron(input);
   if ("error" in calendar) return { ok: false, error: calendar.error };
   const parsed = parseCron(calendar.expr);

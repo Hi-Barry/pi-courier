@@ -202,11 +202,27 @@ interface StageContext {
   roomRpc: () => Promise<PiRpc>;
 }
 
+/** 阶段返回这个值而不是 `true`:消息归本阶段,可它没送出去。与 `false` 的区别是
+ *  后面的阶段不该再接到它(附件已取、信箱已退款,重复投递只会多一份);与 `true`
+ *  的区别是调用方不能记账。
+ *  Stage verdict `true` cannot say: this stage took the message and the send to pi
+ *  then failed. Not `false` — the later stages must not also act on a message whose
+ *  attachments were already taken and whose mailbox was already refunded. Only the
+ *  prompt stage can answer this way, and only because its send can fail. */
+export const NOT_DELIVERED = "not-delivered" as const;
+
+/** Verdict of one pipeline stage. */
+type StageVerdict = boolean | typeof NOT_DELIVERED;
+
 /** Outcome of one message through the pipeline (spec #401). A caller that
  *  charges work for the delivery — the schedule clock — has to tell "the room's
  *  agent received it" apart from "a stage swallowed it": a swallowed fire that
- *  counts as a run is a task that stops working in silence. */
-export type PipelineOutcome = { accepted: true } | { accepted: false; consumedBy: string };
+ *  counts as a run is a task that stops working in silence. `deliveryFailed`
+ *  marks the other half of that question: nothing swallowed it, the send itself
+ *  failed — the room was told, and no run may be charged. */
+export type PipelineOutcome =
+  | { accepted: true }
+  | { accepted: false; consumedBy: string; deliveryFailed?: true };
 
 export interface MessageRouter {
   /** Handle an incoming messenger message; the outcome names the stage that
@@ -874,7 +890,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   /** `delivers` 标出真正把文本交给本房间 pi 进程的阶段(答题/登录/常规
    *  prompt)—— 定时触发只能对它们记账(spec #401)。“阶段没报错”不等于
    *  “房间收到了”:被授权门吐掉的那次触发曾经也当成跑过一轮。 */
-  const stages: Array<PipelineStageView & { handle: (ctx: StageContext) => Promise<boolean>; delivers?: boolean }> = [
+  const stages: Array<PipelineStageView & { handle: (ctx: StageContext) => Promise<StageVerdict>; delivers?: boolean }> = [
     {
       name: "botFilter",
       preAuth: true,
@@ -1717,6 +1733,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           // 信箱退款(票05 评审整改):失败不消耗,重试仍带上 —— 与附件同款语义。
           mailbox.refund(ctx.msg.chatId, mail);
           await sendReply(ctx.msg.chatId, ctx.msg.transport, t("router.prompt.failed", { message: errorMessage(err) }));
+          // 评审(#387 P1):本行过去掉到 `return true`,于是「无法发送给 pi」
+          // 在调度侧就是一次送达:runs+1、done=true、还发一条「✅ 已跑完」。
+          // 房间收到的是失败回执,运行不能记账。
+          return NOT_DELIVERED;
         }
         return true;
       },
@@ -1813,7 +1833,11 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
 
       try {
         for (const stage of stages) {
-          if (await stage.handle(ctx)) {
+          const verdict = await stage.handle(ctx);
+          if (verdict === NOT_DELIVERED) {
+            return { accepted: false, consumedBy: stage.name, deliveryFailed: true };
+          }
+          if (verdict) {
             // 只有真正把文本交给 agent 的阶段才算送达;其余都是半路吐掉。
             return stage.delivers ? { accepted: true } : { accepted: false, consumedBy: stage.name };
           }

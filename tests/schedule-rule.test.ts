@@ -114,6 +114,28 @@ describe("normaliseRule: calendar sugar", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain("does not exist");
   });
+
+  it("refuses a year that names no day, instead of repeating it", () => {
+    // 评审 #387 P1：`calendarToCron` 从不读 `year`，所以一个裸年过去会被
+    // 编译成一条重复规则——「2027 年」变成每分钟、「2027 年 9 点」变成
+    // 每天 09:00。年份只能钉住一个日期，钉不住就该拒绝，不该替用户猜。
+    // A year without a date is not a rule: it used to reach the cron compiler,
+    // which ignores the field, and came back as "every minute".
+    for (const bare of [{ year: 2027 }, { year: 2027, hour: 9 }, { year: 2027, weekday: 3 }]) {
+      const result = normaliseRule(bare, NOW);
+      expect(result.ok).toBe(false);
+      if (!result.ok) {
+        expect(result.error).toContain("year");
+        expect(result.error).toContain("month");
+      }
+    }
+  });
+
+  it("still accepts a year pinned by a month alone (the day defaults to the 1st)", () => {
+    const schedule = okRule({ year: 2027, month: 3 });
+    expect(schedule.kind).toBe("once");
+    if (schedule.kind === "once") expect(schedule.at).toBe(new Date(2027, 2, 1, 0, 0, 0, 0).getTime());
+  });
 });
 
 describe("normaliseRule: one-shot", () => {

@@ -190,6 +190,26 @@ describe("/schedule and scheduled fires (spec #401)", () => {
     expect(row.nextDueAt).toBe(BASE + MIN + HOUR);
   });
 
+  it("a fire whose send to pi fails charges no run and stays armed", async () => {
+    // 评审 #387 P1：prompt 阶段傅了向房间发「❌ 无法发送给 pi」后仍返回「本条
+    // 我处理了」，注入侧把它当成送达：runs=1、times=1 的立即 done，还附一句
+    // 「已跑完」。房间收到的是失败回执，那一次运行根本没发生过。
+    // The send failing is the one thing the pipeline may not report as delivered.
+    prompt.mockRejectedValueOnce(new Error("child died"));
+    const task = seed({ nextDueAt: BASE + MIN, times: 1 });
+    clock.resync();
+    await vi.advanceTimersByTimeAsync(MIN + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(prompt).toHaveBeenCalledWith("summarise the CI failures");
+    const row = store.byId(task.id)!;
+    expect(row.runs).toBe(0);
+    expect(row.done).toBe(false);
+    expect(row.lastError).toBeTruthy();
+    // The room was told once, with the failure — and never with a completion.
+    expect(replies.some((reply) => reply.text.includes("无法发送给 pi"))).toBe(true);
+    expect(replies.some((reply) => reply.text.includes("已跑完"))).toBe(false);
+  });
+
   it("a task with no room view never fires once its room is gone", async () => {
     const task = seed({ nextDueAt: BASE + MIN });
     store.purgeRoom("!dm:server");
