@@ -36,6 +36,11 @@ function run(mode: string) {
       TMPDIR: home,
       TEMP: home,
       TMP: home,
+      // CI runner 可能设置 XDG/APPDATA；空串按“未设置”处理,确保布局只看临时 HOME。
+      XDG_CONFIG_HOME: "",
+      XDG_DATA_HOME: "",
+      XDG_STATE_HOME: "",
+      APPDATA: "",
     },
     encoding: "utf-8",
   });
