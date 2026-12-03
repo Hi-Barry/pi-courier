@@ -48,7 +48,7 @@ it may touch), and no natural-language parser in TypeScript.
 | rule normalisation | `src/schedule/schedule-rule.ts` | tool input → one canonical `Schedule`; every refusal names the field |
 | store | `src/schedule/task-store.ts` | `JsonStateFile<ScheduledTask[]>` at `<stateDir>/schedule.json`, per-room cap, shape guard |
 | clock | `src/schedule/schedule-clock.ts` | one armed timer, single-flight tick, fire → inject → re-arm or retire |
-| spool | `src/schedule/spool.ts` | drains `<stateDir>/schedule-inbox.jsonl` from the pi children |
+| inbox | `src/schedule/schedule-inbox.ts` | drains `<stateDir>/schedule-inbox/*.jsonl` from the pi children |
 | pi surface | `extensions/scheduler.ts` | `schedule_task` tool + `resources_discover` for the skill |
 | skill | `skills/scheduler/SKILL.md` | when to schedule, language → rule cookbook, reporting rules |
 | injection | `src/rpc/message-router.ts` | `origin: "schedule"` on the pipeline, ahead of authorization |
@@ -176,13 +176,20 @@ a Matrix room id.
   message, so an hour-old `updatedAt` is what one room talking to one shared session for an
   hour looks like. A ten-minute cutoff on the reader used to answer "not bound to a room" in
   exactly that case, which made "every 30 minutes" impossible to schedule at all. What the
-  marker may never decide alone is *which* room: the bridge re-checks the claimed id against
-  the instance key when it applies the request (`ScheduleInbox.claimsRoomFor`), and a request
-  from a dedicated instance that carries a claim is refused. That is why the reader may be
-  lenient — the authority is the other side of the pipe.
+  marker may never decide alone is *which* room: the file name is the authority, and a claim
+  is consulted **only** for a shared instance and only after `ScheduleInbox.claimsRoomFor`
+  agrees with it. For a dedicated instance the claim is not answered with an error, it is
+  simply never read — `resolveRoom` returns the bound room first, so a forged claim is inert
+  rather than fatal. That is why the reader may be lenient: the authority is the other side
+  of the pipe.
 - `channel` on the tool is honoured **only when the requesting room is the admin room**, and
   then only to name another room. A member naming someone else's room is refused: scheduling
   is a privilege the room grants itself, never one it grants elsewhere.
+- **`channel` moves the room, never the identity.** The task is filed under the requester of
+  the room that *asked*, not the target room's last speaker: a fire is injected as its
+  creator, so borrowing a stranger's identity would either strand the task behind that
+  person's authorization or let it run with their privileges. The target room's transport is
+  used for the notice, because that is where the notice goes.
 
 ## Clock semantics
 
@@ -268,14 +275,15 @@ calendar arithmetic in an explicit zone, plus its DST test table), and **`/sched
   `purgeRoom`. Tests mirror `reminder-store` coverage.
 - **T04** `schedule-clock.ts`: recurring re-arm, chunked arm, single-flight tick, skip-missed,
   skip-while-running, decrement-on-delivery-only. Tests with fake timers.
-- **T05** `spool.ts`: drain, idempotent `uuid`, reject file, truncate-after-drain. Tests with
-  real temp files.
+- **T05** `schedule-inbox.ts`: drain, idempotent `uuid`, reject file, truncate-after-drain.
+  Tests with real temp files.
 - **T06** router injection: `origin` marker, creator identity passes authorization,
   `mentions-trusted` accepts a fire, busy-room queue path, notice text + `silent`. Tests
   `router-schedule-*.test.ts` in the existing `router-remind.test.ts` style.
-- **T07** `extensions/scheduler.ts`: schema, env resolution, `serving-room.json` fallback and
-  its staleness refusal, admin-only `channel`, deferred exposure, `resources_discover`. Tests
-  with a temp spool and stub env.
+- **T07** `extensions/scheduler.ts`: schema, env resolution, the serving-room marker file
+  (`PI_COURIER_SERVING_ROOM`, no staleness refusal — see *Room resolution*), admin-only
+  `channel`, direct exposure, `resources_discover`. Tests with a temp spool and stub env
+  (`tests/scheduler-extension-claim.test.ts`, `tests/scheduler-extension-spool.test.ts`).
 - **T08** wiring: `-e` in `baseOptions.args`, guard env merge, guard `extraAllow` for the skill
   directory. Test: spawn-args assertions in the existing `project-manager` test style.
 - **T09** `/schedule` command family, `en` + `zh` strings, README (bilingual) feature table,
@@ -374,6 +382,37 @@ success for something that did not happen:
   bridge's answer and refusal handed back verbatim, acks that belong to another call skipped,
   and what the model is told when the bridge never answers.
 
+Three more, from the second review of PR #387 — the same class again: the bridge reported one
+thing while doing another.
+
+- **A task created through `channel` belongs to the person who asked.** `applyAdd` used to
+  re-read the requester of the *target* room, so an admin scheduling on another room's behalf
+  filed the task under whoever last spoke there: untrusted last speaker → every fire stopped
+  by the authorization gate; trusted one → the fire carries their privileges. The requester of
+  the requesting room is now passed in as the actor, and the test gives the two rooms
+  different people so the field is asserted rather than assumed.
+- **A fire cannot re-enter itself.** `inFlight` says "the agent is running" and can only be set
+  once the injection returns, so during the injection there was no mark at all — and the
+  injected text walks the slash-command path, so a task whose command is `/schedule run 1`
+  recursed, announcing every level, until the stack or the crash guard stopped it. A `firing`
+  set now wraps the injection itself: re-entering a task whose own fire is open is refused and
+  logged, and an A↔B pair ends after one round instead of one round per hour forever.
+- **An unreadable stored row costs one task, not the scheduler.** `isValid` accepted any object
+  with a string `kind`, so `{kind:"cron"}` without an `expr` survived a reload and met
+  `parseCron(undefined)` during start-up — a throw that left the clock unarmed for every room,
+  and with a `nextDueAt` it threw inside `tick`, where `arm()` sits after the loop. Each kind
+  is now validated for the fields its own evaluation reads, and both loops are guarded per row
+  so the worst a bad row can do is lose itself with a warning.
+- **A refused fire says which kind of refusal it was.** Every undelivered fire wrote "its
+  creator is not authorized here", including a send to pi that threw. The injection reports a
+  verdict (`{ accepted, reason }`), the reason travels into `lastError`, and
+  `fireScheduledTask` is now the single mapping between a pipeline outcome and what the clock
+  charges — tested at the mapping, not copied into a fixture.
+- **A fire is a turn in its room.** It never went through `noteRoomActivity`, so in a shared
+  instance the marker kept naming the last *human* room: a `schedule_task` called during a fire
+  in room A filed the new task in room B, under B's last speaker. Injecting a fire now records
+  the room it fires into, like any other inbound message.
+
 ## Tracked after the review, not fixed here
 
 Recorded so the next reader does not have to re-derive them from the thread. Each was
@@ -385,12 +424,6 @@ measured; none is on the merge path.
 - **A crash between `applyOne` and `rememberApplied` duplicates the add.** The inbox marks an
   applied uuid after the store write; a process dying in between replays the request on the
   next start. Needs the applied set written with the mutation, or a transaction around both.
-- **`/schedule run` from a scheduled command is only partly bounded.** The review's worry was a
-  task whose command is `/schedule run <itself>`; that one cannot loop — `runNow` refuses a task
-  already in flight (the no-overlap rule), so the recursion stops at one notice. What is true is
-  the wider half: the injection carries `origin: "schedule"`, the authorization gate does not
-  weigh origin, and nothing distinguishes a scheduled command that starts *another* task's fire
-  from a member typing it. If that should be refused, say so in the gate, not in the verb.
 - **Ack offset and ack truncation race the child.** The extension takes its read offset after
   the append, so an answer the bridge wrote inside the same millisecond can be stepped over;
   the bridge truncates the ack file when a request arrives, which can delete another child's
@@ -400,8 +433,8 @@ measured; none is on the merge path.
   that does not parse (measured: it answers the child and moves on), and each file's drain is
   wrapped, so a throw inside `apply` neither kills the bridge nor eats the queue. What it does
   do is leave the file untruncated and the uuid unremembered, so the same request is applied
-  again on the next 5 second tick, with a fresh warning each time. Guard `apply` or mark the
-  uuid seen before applying.
+  again on the next drain (the file watcher, or the 15 second sweep), with a fresh warning
+  each time. Guard `apply` or mark the uuid seen before applying.
 - **Two i18n gaps.** `every …` and `once at …` are built as English strings in code, and the
   tool's own refusals (below the floor, two shapes, unknown target) are English-only — on a
   bridge whose default language is zh. `/schedule list` renders the word `interval` into zh

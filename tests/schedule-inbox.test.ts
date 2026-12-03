@@ -49,7 +49,15 @@ describe("ScheduleInbox (spec #401)", () => {
     claimsRoomFor: (_key: string, chatId: string) => serving === chatId,
     transportOf: () => "matrix",
     isAdminRoom: (chatId: string) => chatId === admin,
-    requesterOf: (chatId: string) => (chatId === ROOM || chatId === ADMIN ? { userId: `matrix:@barry:${chatId}`, username: "barry" } : undefined),
+    // Two rooms, two different people: an add through `channel` has to keep the
+    // identity of the one who asked, and that is only visible when the target
+    // room's last speaker is somebody else (review #387).
+    requesterOf: (chatId: string) =>
+      chatId === ROOM
+        ? { userId: "matrix:@barry:server", username: "barry" }
+        : chatId === ADMIN
+          ? { userId: "matrix:@admin-person:server", username: "admin-person" }
+          : undefined,
     isGuestRequester: () => guest,
     now: () => Date.now()
   });
@@ -170,6 +178,25 @@ describe("ScheduleInbox (spec #401)", () => {
     expect(store.listForRoom(ADMIN)).toHaveLength(0);
 
     submit(ADMIN, { action: "add", command: "for the project room", every: "5m", channel: ROOM });
+    expect(store.listForRoom(ROOM)).toHaveLength(1);
+  });
+
+  it("files a channel task under the person who asked, not the target room's last speaker", () => {
+    // 评审 #387:`channel` 换的是任务落在哪个房间,不是它顶着谁的身份。先前
+    // `applyAdd` 按目标房再取一次 requester,于是管理员代为安排的任务以目标房最
+    // 后发言人的身份落盘:那人不受信时每次触发都被 authorizationGate 拦停,受信
+    // 时触发就带着他的权限跑 —— 与「任务永远不越过发起人」正好相反。
+    submit(ADMIN, { action: "add", command: "for the project room", every: "5m", channel: ROOM });
+    const task = store.listForRoom(ROOM)[0]!;
+    expect(task.userId).toBe("matrix:@admin-person:server");
+    expect(task.username).toBe("admin-person");
+    expect(task.transport).toBe("matrix");
+
+    // The guest rule guards that same person, so naming another room cannot get
+    // a guest past it: the refusal arrives before anything is filed.
+    guest = true;
+    submit(ADMIN, { action: "add", command: "guest through the side door", every: "5m", channel: ROOM });
+    expect(acks().at(-1)!.ok).toBe(false);
     expect(store.listForRoom(ROOM)).toHaveLength(1);
   });
 

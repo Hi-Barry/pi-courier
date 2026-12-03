@@ -58,6 +58,7 @@ import { PmctlController } from "./rpc/pmctl-controller.js";
 import { ProjectManager } from "./rpc/project-manager.js";
 import { consumeQueueSnapshots, type QueueSnapshotEntry, QueueSnapshotStore } from "./rpc/queue-snapshots.js";
 import { ScheduleClock } from "./schedule/schedule-clock.js";
+import { fireScheduledTask } from "./schedule/schedule-fire.js";
 import { ScheduleInbox } from "./schedule/schedule-inbox.js";
 import { DEFAULT_INSTANCE_KEY, schedulePaths, schedulerChildEnv, schedulerSpawnArgs } from "./schedule/schedule-paths.js";
 import type { ScheduledTask } from "./schedule/task-store.js";
@@ -717,19 +718,19 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     // 诚实回执(spec #401 真机回归):这里曾恒返回 true,于是被 authorizationGate
     // 吞掉的触发照样计入一次运行 —— 任务看着「已跑完」,房间却从未收到命令。
     // 管道说没送进去,就不能记运行,任务继续排程等下一次。
-    async (task) => {
-      const outcome = await router.handleIncoming(await scheduledTaskMessage(task));
-      if (!outcome.accepted) {
-        // 两种情状分开写:被某个阶段吞掉(房间没人听到),与到了送达
-        // 一步失败(pi 进程拒绝接收)。前者要查阶段,后者要查子进程;
-        // 相同的是都不记运行,任务保留下一次触发。
-        const reason = outcome.deliveryFailed
-          ? `the send to pi failed in stage "${outcome.consumedBy}"`
-          : `was consumed by pipeline stage "${outcome.consumedBy}"`;
-        logger.warn(`schedule: fire of task ${task.id} ${reason} — no run is charged`);
-      }
-      return outcome.accepted;
-    },
+    (task) =>
+      fireScheduledTask(task, {
+        handleIncoming: (msg) => {
+          // 触发就是那一房的一回合:marker 要跟着走。共享实例里,`schedule_task`
+          // 读的就是这个 marker 决定新任务登记到哪一房 —— 触发不刷新的话,A 房里
+          // 的一次触发会让工具把任务登记进最后有人说话的那间 B,并以 B 的发言人
+          // 身份运行(评审 #387)。
+          noteRoomActivity(msg);
+          return router.handleIncoming(msg);
+        },
+        messageFor: scheduledTaskMessage,
+        log: (line) => logger.warn(line)
+      }),
     (chatId, transport, text) => sendReply(chatId, transport, text)
   );
   /** A fire travels as its creator: there is no authorization bypass, and that is

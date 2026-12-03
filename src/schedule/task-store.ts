@@ -11,6 +11,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { parseCron } from "../cron/cron.js";
 import { logger } from "../logger.js";
 import type { JsonStateFile } from "../state/json-file.js";
 import type { Schedule } from "./schedule-rule.js";
@@ -57,6 +58,26 @@ export const MAX_NAME_LENGTH = 80;
 /** A command is a prompt for an agent, not a log line: generous, but bounded. */
 export const MAX_COMMAND_LENGTH = 4_000;
 
+/** The rule has to be one the clock can actually evaluate, not merely an object
+ *  with a `kind` on it. 评审 #387:一条 `{kind:"cron"}` 没有 `expr` 的记录过去算
+ *  合法,于是 `start()` 里 `nextFire(undefined)` 在 `parseCron` 第一行抛
+ *  `expression.trim()` —— 时钟再也不上弦,所有房间的调度一起停;带
+ *  `nextDueAt` 的那条则在 `tick` 里抛,rejection 直通 crash guard。一行坏数据
+ *  不该有这种威力,所以每种 kind 各自验它自己会读的那几个字段。
+ *  A malformed row is dropped with the warning `load()` already logs. */
+function isValidSchedule(schedule: Schedule | undefined): boolean {
+  switch (schedule?.kind) {
+    case "cron":
+      return typeof schedule.expr === "string" && parseCron(schedule.expr).ok;
+    case "interval":
+      return typeof schedule.every === "string" && Number.isFinite(schedule.everyMs) && schedule.everyMs > 0;
+    case "once":
+      return Number.isFinite(schedule.at);
+    default:
+      return false;
+  }
+}
+
 function isValid(entry: ScheduledTask): boolean {
   return (
     typeof entry?.id === "string" &&
@@ -66,7 +87,7 @@ function isValid(entry: ScheduledTask): boolean {
     typeof entry?.userId === "string" &&
     typeof entry?.username === "string" &&
     typeof entry?.command === "string" &&
-    typeof entry?.schedule?.kind === "string" &&
+    isValidSchedule(entry?.schedule) &&
     Number.isFinite(entry?.createdAt) &&
     Number.isInteger(entry?.times) &&
     Number.isInteger(entry?.runs) &&

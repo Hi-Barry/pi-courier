@@ -45,7 +45,7 @@ describe("ScheduleClock (spec #401)", () => {
   let clock: ScheduleClock;
   let injections: Injection[];
   let notices: Array<{ chatId: string; text: string }>;
-  let injectImpl: (task: ScheduledTask) => Promise<boolean>;
+  let injectImpl: (task: ScheduledTask) => Promise<{ accepted: boolean; reason?: string } | boolean>;
 
   beforeEach(() => {
     // Notices are asserted in English, which also proves the `en` table is wired;
@@ -246,6 +246,114 @@ describe("ScheduleClock (spec #401)", () => {
     // mark has to expire on its own.
     await vi.advanceTimersByTimeAsync(HOUR + MIN);
     expect(injections.length).toBeGreaterThan(1);
+  });
+
+  it("drops a stored row whose rule cannot be evaluated, and still arms the rest", async () => {
+    // 评审 #387:`isValid` 过去只看 `kind` 是不是一个字符串,于是磁盘上一条
+    // `{kind:"cron"}`(没有 `expr`)能活到 `start()`,在那里 `parseCron(undefined)`
+    // 抛 TypeError —— `arm()` 在这之后,于是再也没被走到,所有房间的调度一起停。
+    const { writeFileSync } = await import("node:fs");
+    const broken = {
+      ...makeTask({ name: "broken" }),
+      id: "badrow",
+      createdAt: BASE,
+      runs: 0,
+      enabled: true,
+      done: false,
+      schedule: { kind: "cron" } as unknown as Schedule
+    };
+    const good = { ...makeTask({ name: "good" }), id: "goodrow", createdAt: BASE, runs: 0, enabled: true, done: false, nextDueAt: BASE + MIN };
+    writeFileSync(file, JSON.stringify([broken, good]), "utf8");
+    const fresh = new TaskStore(new JsonStateFile<ScheduledTask[]>(file, []));
+    fresh.load();
+    expect(fresh.list().map((row) => row.name)).toEqual(["good"]);
+
+    // And the clock that reads it still arms: the bad row is gone before `start()`,
+    // not merely survived inside it.
+    const freshClock = new ScheduleClock(
+      fresh,
+      async (task) => {
+        injections.push({ task, at: Date.now() });
+        return true;
+      },
+      () => {},
+      { now: () => Date.now() }
+    );
+    await freshClock.start();
+    await vi.advanceTimersByTimeAsync(MIN + 1);
+    expect(injections.map((entry) => entry.task.name)).toEqual(["good"]);
+    expect(fresh.byId("goodrow")!.runs).toBe(1);
+  });
+
+  it("drops every rule shape the clock cannot read, not only a missing expr", async () => {
+    // Each of these used to be "a string kind is a rule": the gap moved from load()
+    // to the first `nextFire`, which is where a throw is expensive.
+    const rows = [
+      { id: "a", schedule: { kind: "cron" } },
+      { id: "b", schedule: { kind: "cron", expr: "not a cron" } },
+      { id: "c", schedule: { kind: "interval", every: "5m", everyMs: 0 } },
+      { id: "d", schedule: { kind: "interval", every: "5m" } },
+      { id: "e", schedule: { kind: "once", at: "next tuesday" } },
+      { id: "f", schedule: { kind: "whenever" } }
+    ];
+    const { writeFileSync } = await import("node:fs");
+    const stored = rows.map((row) => ({
+      ...makeTask({ name: row.id }),
+      id: row.id,
+      createdAt: BASE,
+      runs: 0,
+      enabled: true,
+      done: false,
+      nextDueAt: BASE + MIN,
+      schedule: row.schedule
+    }));
+    writeFileSync(file, JSON.stringify(stored), "utf8");
+    const fresh = new TaskStore(new JsonStateFile<ScheduledTask[]>(file, []));
+    fresh.load();
+    expect(fresh.list()).toEqual([]);
+  });
+
+  it("refuses a fire that re-enters its own task instead of recursing", async () => {
+    // 评审 #387:`inFlight` 要等注入返回才落下,而注入的文本会再走一遍 slash 链路
+    // (`/schedule run <序号>`),于是 a→run b→run a 无限递归,每一层还先喊一声
+    // 「⏰ 已触发」。`firing` 把注入本身圈住:同一个任务在自己的注入还开着时
+    // 再进来就被拒,递归停在第一层回路上,而不是停在栈溢出前。
+    const calls: string[] = [];
+    const a = store.add(makeTask({ name: "a", command: "/schedule run b", nextDueAt: BASE + MIN }))!;
+    const b = store.add(makeTask({ name: "b", chatId: "!other:server", command: "/schedule run a", nextDueAt: undefined }))!;
+    const looping = new ScheduleClock(
+      store,
+      async (task) => {
+        calls.push(task.name);
+        // What the injected text does on its way back into the clock.
+        if (task.name === "a") await looping.runNow(b.id);
+        if (task.name === "b") await looping.runNow(a.id);
+        return true;
+      },
+      (chatId, _transport, text) => void notices.push({ chatId, text }),
+      { now: () => Date.now() }
+    );
+    await looping.start();
+    await vi.advanceTimersByTimeAsync(MIN + 1);
+    expect(calls).toEqual(["a", "b"]);
+    expect(store.byId(a.id)!.runs).toBe(1);
+    expect(store.byId(b.id)!.runs).toBe(1);
+  });
+
+  it("persists the delivery's own reason, not the authorization line", async () => {
+    // 评审 #387:发送失败曾被写成「创建者在该房间未受信任」—— 一边是去查子进程,
+    // 一边是去查权限,`/schedule show` 指错方向比不指更糟。
+    const created = store.add(makeTask({ nextDueAt: BASE + MIN }))!;
+    const broken = new ScheduleClock(store, async () => ({ accepted: false, reason: "the send to pi failed (stage prompt)" }), () => {}, {
+      now: () => Date.now()
+    });
+    await broken.start();
+    await vi.advanceTimersByTimeAsync(MIN + 1);
+    const row = store.byId(created!.id)!;
+    expect(row.lastError).toBe("the send to pi failed (stage prompt)");
+    expect(row.lastError).not.toContain("authorized");
+    expect(row.runs).toBe(0);
+    expect(row.done).toBe(false);
   });
 
   it("reads a corrupt store as empty instead of failing startup", async () => {

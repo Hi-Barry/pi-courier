@@ -227,24 +227,34 @@ export class ScheduleInbox {
     // recurring run is a scheduled proactive send, so the tool must not be the
     // way round the rule. Checked on the stored requester, not on anything the
     // request itself claims.
+    // 身份取发起那一房的最后发言人 —— 不是目标房的。评审 #387:先前这里换成
+    // `target` 之后,`applyAdd` 再按目标房取一次 requester,于是管理员在管理房
+    // 代为安排的任务以「目标房最后说话的那个人」的身份落盘:那人不受信时每次
+    // 触发都被 authorizationGate 拦停(任务看着永远不跑),受信时触发就带着他
+    // 的权限跑 —— 与「任务永远不越过发起人」正好相反。
     const requester = this.deps.requesterOf(room.chatId);
     if (requester && this.deps.isGuestRequester?.(requester.userId, room.transport)) {
       return { ok: false, text: t("schedule.tool.guestBlocked") };
     }
     let target = room.chatId;
+    let transport = room.transport;
     // A child may only act on another room from the admin room, and only by naming
     // it: scheduling is a privilege a room grants itself, never one it grants
     // elsewhere.
     if (request.channel && request.channel !== room.chatId) {
       if (!this.deps.isAdminRoom(room.chatId)) return { ok: false, text: t("schedule.tool.channelDenied") };
       target = request.channel;
+      // The notice and the reply go to the room the task lives in, so its own
+      // transport is the one to use, not the admin room's.
+      transport = this.deps.transportOf(target);
     }
 
     switch (request.action) {
       case "add":
-        return this.applyAdd(target, room.transport, request);
+        return this.applyAdd(target, transport, request, requester);
       case "list":
-        return this.applyList(target);      case "show":
+        return this.applyList(target);
+      case "show":
         return this.applyShow(target, request);
       case "remove":
       case "rm": {
@@ -286,7 +296,16 @@ export class ScheduleInbox {
     }
   }
 
-  private applyAdd(chatId: string, transport: string, request: ScheduleRequest): Ack {
+  /** File a new task in `chatId`. The identity is **`actor`** — whoever asked, in
+   *  the room where they asked it — never the target room's last speaker: a fire is
+   *  injected as this user, and that is what keeps a task from outranking the person
+   *  who created it (spec #401). */
+  private applyAdd(
+    chatId: string,
+    transport: string,
+    request: ScheduleRequest,
+    actor: { userId: string; username: string } | undefined
+  ): Ack {
     const command = (request.command ?? "").trim();
     if (!command) return { ok: false, text: t("schedule.tool.needCommand") };
     const rule = normaliseRule(
@@ -307,15 +326,14 @@ export class ScheduleInbox {
     const times = resolveTimes({ times: request.times, recurring: request.recurring });
     if (!times.ok) return { ok: false, text: t("schedule.tool.rejected", { error: times.error }) };
 
-    const requester = this.deps.requesterOf(chatId);
-    if (!requester) return { ok: false, text: t("schedule.tool.noRequester") };
+    if (!actor) return { ok: false, text: t("schedule.tool.noRequester") };
     const name = (request.name?.trim() || command).replace(/\s+/g, " ").slice(0, MAX_NAME_LENGTH);
     const created = this.deps.store.add({
       name,
       chatId,
       transport,
-      userId: requester.userId,
-      username: requester.username,
+      userId: actor.userId,
+      username: actor.username,
       command,
       schedule: rule.schedule,
       times: times.times,

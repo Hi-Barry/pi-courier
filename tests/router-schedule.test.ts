@@ -11,6 +11,7 @@ import { join } from "node:path";
 import type { MessageRouter } from "../src/rpc/message-router";
 import type { PiRpc } from "../src/rpc/pi-rpc";
 import { ScheduleClock } from "../src/schedule/schedule-clock";
+import { fireScheduledTask } from "../src/schedule/schedule-fire";
 import { TaskStore, type ScheduledTask } from "../src/schedule/task-store";
 import { JsonStateFile } from "../src/state/json-file";
 import { makeMsg, makeRouterFixture } from "./helpers";
@@ -27,6 +28,7 @@ describe("/schedule and scheduled fires (spec #401)", () => {
   let replies: Array<{ chatId: string; transport: string; text: string }>;
   let prompt: ReturnType<typeof vi.fn>;
   let injected: ScheduledTask[];
+  let logs: string[];
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -34,6 +36,7 @@ describe("/schedule and scheduled fires (spec #401)", () => {
     dir = mkdtempSync(join(tmpdir(), "pi-courier-schedule-router-"));
     replies = [];
     injected = [];
+    logs = [];
     prompt = vi.fn().mockResolvedValue(undefined);
 
     const rpc = {
@@ -49,16 +52,19 @@ describe("/schedule and scheduled fires (spec #401)", () => {
     store.load();
     clock = new ScheduleClock(
       store,
-      async (task) => {
-        injected.push(task);
-        // Same shape as the bridge's real injection: the command travels the
-        // inbound path, so a fire looks like its creator typing it — and the
-        // verdict is the pipeline's own, never a hardcoded success.
-        const outcome = await router.handleIncoming(
-          makeMsg({ text: task.command, userId: task.userId, username: task.username, wasMentioned: true, origin: "schedule" })
-        );
-        return outcome.accepted;
-      },
+      (task) =>
+        fireScheduledTask(task, {
+          // Same shape as the bridge's real injection: the command travels the
+          // inbound path, so a fire looks like its creator typing it, and the
+          // verdict — including *why* it was not delivered — is the shared
+          // mapping, not a copy of it made for the test.
+          handleIncoming: (msg) => router.handleIncoming(msg),
+          messageFor: async (row) => {
+            injected.push(row);
+            return makeMsg({ text: row.command, userId: row.userId, username: row.username, wasMentioned: true, origin: "schedule" });
+          },
+          log: (line) => logs.push(line)
+        }),
       (chatId, transport, text) => sendReply(chatId, transport, text),
       { now: () => Date.now() }
     );
@@ -185,7 +191,8 @@ describe("/schedule and scheduled fires (spec #401)", () => {
     const row = store.byId(task.id)!;
     expect(row.runs).toBe(0);
     expect(row.done).toBe(false);
-    expect(row.lastError).toBeTruthy();
+    // 落盘的必须是那句「本房间管道拒绝了这次触发」:这是唯一一种该指向权限的原因。
+    expect(row.lastError).toContain("该房间的管道拒绝了这次触发");
     // Still armed: the next occurrence can work once the room trusts its creator.
     expect(row.nextDueAt).toBe(BASE + MIN + HOUR);
   });
@@ -204,7 +211,11 @@ describe("/schedule and scheduled fires (spec #401)", () => {
     const row = store.byId(task.id)!;
     expect(row.runs).toBe(0);
     expect(row.done).toBe(false);
-    expect(row.lastError).toBeTruthy();
+    // `/schedule show` 里要写的是发送失败,不是权限 —— 两者要看的地方相反。
+    expect(row.lastError).toContain("发给 pi 失败");
+    expect(row.lastError).toContain("prompt");
+    expect(row.lastError).not.toContain("未受信任");
+    expect(logs.some((line) => line.includes('failed to send to pi in stage "prompt"'))).toBe(true);
     // The room was told once, with the failure — and never with a completion.
     expect(replies.some((reply) => reply.text.includes("无法发送给 pi"))).toBe(true);
     expect(replies.some((reply) => reply.text.includes("已跑完"))).toBe(false);

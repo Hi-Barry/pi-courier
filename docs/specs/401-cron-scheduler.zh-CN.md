@@ -46,7 +46,7 @@
 | 规则归一 | `src/schedule/schedule-rule.ts` | 工具入参 → 唯一的规范 `Schedule`;每个拒绝都点名是哪个字段 |
 | store | `src/schedule/task-store.ts` | `<stateDir>/schedule.json` 上的 `JsonStateFile<ScheduledTask[]>`、每房间上限、形状校验 |
 | 时钟 | `src/schedule/schedule-clock.ts` | 只挂一个定时器、单飞 tick、触发 → 注入 → 重挂或退役 |
-| 收件通道 | `src/schedule/spool.ts` | 排空 `<stateDir>/schedule-inbox.jsonl`(来自各 pi 子进程) |
+| 收件通道 | `src/schedule/schedule-inbox.ts` | 排空 `<stateDir>/schedule-inbox/*.jsonl`(来自各 pi 子进程) |
 | pi 侧接口 | `extensions/scheduler.ts` | `schedule_task` 工具 + 用 `resources_discover` 交出新技能 |
 | 技能 | `skills/scheduler/SKILL.md` | 何时该建调度、自然语言 → 规则的对照表、汇报规则 |
 | 注入 | `src/rpc/message-router.ts` | 管道上的 `origin: "schedule"` 标记,位置在授权之前 |
@@ -158,10 +158,14 @@
   `updatedAt` 一小时前的 marker,正是一个房间同一个共享会话聊了一个小时该有的样子。读取侧
   曾有十分钟的有效期,恰好让这种会话回答「本会话没有绑定房间」——「每 30 分钟」因此根本
   没法安排。marker 永远不能独自决定的只有「是哪个房间」:桥在执行请求时会把认领的房间号与
-  实例键再对一遍(`ScheduleInbox.claimsRoomFor`),专属实例带着认领来的请求一律拒绝。读取侧
-  之所以可以宽容,是因为权威在管子的另一头。
+  实例键再对一遍(`ScheduleInbox.claimsRoomFor`)。认领**只**在共享实例上被读,而且必须先过
+  `claimsRoomFor`;专属实例根本不看它 —— `resolveRoom` 先返回绑定的房间,所以伪造的认领不是
+  被报错拒绝,而是压根没被读到。读取侧之所以可以宽容,是因为权威在管子的另一头。
 - 工具上的 `channel` **只在发起房间是管理员房间时**生效,而且只用来指名另一个房间。成员指名
   别人的房间一律拒绝:调度是一个房间给自己的权限,绝不是它给别人的权限。
+- **`channel` 换的是房间,不是身份。** 任务登记在**提出请求那一房**的请求者名下,不是目标房
+  最后发言的人:触发以创建者身份注入,借一个陌生人的身份要么让每次触发都撞在他的授权门上,
+  要么让任务带着他的权限跑。通知用目标房自己的 transport 发 —— 通知本来就发去那里。
 
 ## 时钟语义
 
@@ -232,12 +236,13 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
   测试对齐 `reminder-store` 的覆盖面。
 - **T04** `schedule-clock.ts`:周期重挂、分段挂、单飞 tick、错过就跳、上一次还在跑就跳、只有
   真正投递才扣次数。用假定时器测。
-- **T05** `spool.ts`:排空、`uuid` 幂等、拒绝文件、排空后截断。用真实临时文件测。
+- **T05** `schedule-inbox.ts`:排空、`uuid` 幂等、拒绝文件、排空后截断。用真实临时文件测。
 - **T06** 路由器注入:`origin` 标记、创建者身份过授权、`mentions-trusted` 接受触发、忙碌房间
   排队路径、提示行与 `silent`。测试 `router-schedule-*.test.ts`,风格照 `router-remind.test.ts`。
-- **T07** `extensions/scheduler.ts`:schema、环境变量归属、`serving-room.json` 回退与它的过期
-  拒绝、管理员专属的 `channel`、deferred exposure、`resources_discover`。用临时 spool 与 stub
-  环境测。
+- **T07** `extensions/scheduler.ts`:schema、环境变量归属、serving-room marker 文件
+  (`PI_COURIER_SERVING_ROOM`,没有过期拒绝 —— 见「房间归属」)、管理员专属的 `channel`、
+  direct exposure、`resources_discover`。用临时 spool 与 stub 环境测
+  (`tests/scheduler-extension-claim.test.ts`、`tests/scheduler-extension-spool.test.ts`)。
 - **T08** 接线:`baseOptions.args` 里的 `-e`、护栏 env 合并、技能目录进护栏 `extraAllow`。测试:
   照现有 `project-manager` 测试风格断言 spawn 参数。
 - **T09** `/schedule` 命令族、`en` + `zh` 文案、README(双语)特性表、`package.json` 的 `files`
@@ -317,6 +322,30 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
   它附上的房间、桥的回答与拒绝原样交回、属于别次调用的 ack 被跳过,以及桥始终不回答时模型
   听到什么。
 
+第二版评审又添五条 —— 还是同一类:桥报的是一回事,做的是另一回事。
+
+- **经 `channel` 建的任务属于提出请求的人。** `applyAdd` 过去按**目标房**再取一次请求者,
+  于是管理员替别的房间安排时,任务登记在那间房最后发言的人名下:那人不受信 → 每次触发
+  都被授权门拦停;受信 → 触发带着他的权限跑。现在传进去的是发起房的请求者,测试也让两间房
+  的发言人不同,好让这个字段被断言而不是被默认。
+- **一次触发不能重进自己。** `inFlight` 说的是「agent 正在跑」,它只能在注入返回之后落下 ——
+  于是注入期间没有任何标记,而注入的文本会再走一遍 slash 链路:命令为 `/schedule run 1` 的
+  任务因此无限递归,每层还先喊一声,直到栈或 crash guard 收走。现在 `firing` 集合把注入本身
+  圈住:重进一个自己那次注入还开着头的任务会被拒并记日志;A↔B 互指也在一轮之后停下,而不是
+  每小时再来一轮。
+- **一条读不懂的记录只该丢它自己,不该丢整座调度。** `isValid` 过去只要 `kind` 是字符串就
+  放行,于是没有 `expr` 的 `{kind:"cron"}` 能活过重载,在启动时撞上 `parseCron(undefined)` ——
+  抛出后时钟再也不上弦,所有房间一起停;带 `nextDueAt` 的那条在 `tick` 里抛,而 `arm()` 排在
+  循环之后。现在每种 kind 按自己求值真正会读的字段校验,两处循环也逐行加护:坏记录最多丢掉
+  自己并留一行告警。
+- **被拒的触发要说清是哪一种拒。** 每种未送达都曾被写成「创建者在该房间未受信任」,连发给
+  pi 时抛错也算。注入现在交回一份判决(`{ accepted, reason }`),原因落进 `lastError`;而
+  管道结果与「记不记运行」之间的映射只有 `fireScheduledTask` 一份 —— 测的是这份映射本身,
+  不是在 fixture 里重写一遍。
+- **触发就是那一房的一个回合。** 触发过去不走 `noteRoomActivity`,于是共享实例里 marker 一直
+  指着最后**开口说话的人**所在那间房:A 房触发时工具调用会把新任务登记到 B、并以 B 的发言人
+  身份运行。现在注入一次触发就像任何一条入站消息那样,先记下它进的是哪间房。
+
 ## 评审之后记录在案、本轮不改
 
 记下来是为了下一个读文档的人不必再去评审串里重新推导。每条都测过;没有一条在合入的路上。
@@ -327,18 +356,14 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
 - **`applyOne` 与 `rememberApplied` 之间崩溃会重复添加。** 收件箱是先写存储、后记已应用;
   介于其间的进程死亡会在下次启动时重放这条请求。要么和应用一起落盘已应用集合,要么把两者
   放进一个事务。
-- **`/schedule run` 从调度命令里发出,只受部分约束。** 评审担心的是命令为
-  `/schedule run <自己>` 的任务;这一条循环不起来 —— `runNow` 拒绝一个已在飞行中的任务
-  (不重叠规则),递归停在一句提示。成立的是更宽的那半:注入带着 `origin: "schedule"`,
-  授权门不看 origin,因此也没区分「一条调度命令启动了**另一个**任务的触发」和成员亲手敲它。
-  要拒就拒在授权门里,别拒在那个动词里。
 - **ack 偏移与 ack 截断都在和子进程抢。** 扩展在追加之后才取读取偏移,桥在同一毫秒内写下的
   回答就可能被跨过去;桥又在收到请求时截断 ack 文件,可能删掉另一个子进程还没读的回答。
   同一处竞态的两端,都没修 —— 扩展自己的测试只钉住了「后到的 ack 会读到」,没钉住「先到的
   不会被弄丢」。
 - **执行中抛错的请求会被无限重试。** `drainFile` 会拒绝解析不出的行(实测:回一条拒绝就
   继续),每个文件的排空也各自包了 try,所以 `apply` 里抛错既杀不了桥也吃不掉队列。它会
-  做的是:文件不截断、uuid 不记为已用,于是同一条请求每 5 秒再应用一次,每次留一行新告警。
+  做的是:文件不截断、uuid 不记为已用,于是同一条请求在下一次排空(文件监听,或 15 秒一次
+  的兜底扫描)时再应用一次,每次留一行新告警。
   要么给 `apply` 加护栏,要么在应用之前先把 uuid 记为已用。
 - **两处 i18n 缺口。** `every …` 与 `once at …` 是在代码里拼的英文字符串,工具自己的那些
   拒绝(低于下限、两种规则形状、目标不存在)也只有英文 —— 而这座桥的默认语言是 zh。

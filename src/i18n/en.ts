@@ -124,6 +124,7 @@ const en: Record<MessageKey, string> = {
   "schedule.finished": "✅ schedule {id} · {name}: finished after {runs} run(s), it will not fire again",
   "schedule.failed": "⚠️ schedule {id} · {name} could not start: {error}",
   "schedule.lastError.notInjected": "this room's pipeline refused the fire — its creator is not authorized here",
+  "schedule.lastError.sendFailed": "the send to pi failed (stage {stage}) — the room got the failure notice, the agent never received the command",
   "schedule.tool.added": "✅ scheduled {id} · {name} · {rule} · runs {times} · next {next}",
   "schedule.tool.unlimited": "unlimited",
   "schedule.tool.limit": "❌ this room already has {max} scheduled tasks — remove one first.",

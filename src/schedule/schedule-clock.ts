@@ -24,6 +24,12 @@ import { logger } from "../logger.js";
 import { describeSchedule, formatWhen, nextFire } from "./schedule-rule.js";
 import type { ScheduledTask, TaskStore } from "./task-store.js";
 
+/** 注入的判决。`accepted` 决定这次要不要记账;`reason` 是没送达时**由送达方**说的
+ *  那句话 —— `deliver` 把它落盘成 `lastError`,因为 `/schedule show` 是房间里查得到
+ *  的唯一去处,而「创建者不受信」与「发给 pi 失败」要采取的下一步正好相反(评审
+ *  #387)。裸布尔仍然接受,那种情况落回「本房间管道拒绝了这次触发」这行通用文案。 */
+export type InjectVerdict = { accepted: boolean; reason?: string };
+
 /** Node's `setTimeout` ceiling: longer delays are armed in chunks. */
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 /** Cost ceiling for accounting missed occurrences after downtime. */
@@ -37,13 +43,21 @@ export class ScheduleClock {
   private ticking = false;
   /** taskId → when the fire was accepted. Cleared when that room's run settles. */
   private inFlight = new Map<string, number>();
+  /** Tasks whose *injection* is open. `inFlight` means "the agent is running", and
+   *  it can only be set once the injection returns — so during the injection there
+   *  was no mark at all, and the injected text walks the slash-command path again:
+   *  a task whose command is `/schedule run <itself>` recursed without end, each
+   *  level announcing itself first (review #387). This set bounds the injection
+   *  itself; a fire re-entering the task it is running is refused. */
+  private firing = new Set<string>();
   private readonly clock: () => number;
 
   constructor(
     private readonly store: TaskStore,
-    /** Inject the command into its room's session. Resolves true when the
-     *  pipeline accepted the message — that is what a run is charged against. */
-    private readonly inject: (task: ScheduledTask) => Promise<boolean>,
+    /** Inject the command into its room's session. Resolves accepted when the
+     *  pipeline handed the text to this room's agent — that is what a run is
+     *  charged against; the reason says why it did not. */
+    private readonly inject: (task: ScheduledTask) => Promise<InjectVerdict | boolean>,
     /** One notice line into a room (the ⏰ lines). Best-effort by contract. */
     private readonly notify: (chatId: string, transport: string, text: string) => Promise<void> | void,
     opts: { now?: () => number } = {}
@@ -57,15 +71,15 @@ export class ScheduleClock {
     const now = this.clock();
     const skipped: Array<{ task: ScheduledTask; count: number }> = [];
     for (const task of this.store.active()) {
-      const due = task.nextDueAt;
-      if (due === undefined) {
-        // A row with no next fire (added by hand, or a schema gap) is re-derived
-        // rather than trusted.
-        this.advance(task, now, now, skipped);
-        continue;
+      try {
+        this.armRow(task, now, skipped);
+      } catch (err) {
+        // Same guard as in `tick`: `arm()` runs after this loop, so one row the
+        // clock cannot read left every room unscheduled (review #387 — a stored
+        // `{kind:"cron"}` with no `expr` reached `parseCron`'s `expression.trim()`
+        // from here). Skip that row, arm the rest.
+        logger.warn(`schedule: task ${task.id} could not be armed at start: ${errorMessage(err)}`);
       }
-      if (due > now) continue;
-      this.advance(task, due, now, skipped);
     }
     this.arm();
     for (const entry of skipped) {
@@ -78,10 +92,25 @@ export class ScheduleClock {
     }
   }
 
+  /** One row's share of start-up: derive or account for its next fire. Split out so
+   *  a throw cannot escape the caller's per-row guard. */
+  private armRow(task: ScheduledTask, now: number, skipped: Array<{ task: ScheduledTask; count: number }>): void {
+    const due = task.nextDueAt;
+    if (due === undefined) {
+      // A row with no next fire (added by hand, or a schema gap) is re-derived
+      // rather than trusted.
+      this.advance(task, now, now, skipped);
+      return;
+    }
+    if (due > now) return;
+    this.advance(task, due, now, skipped);
+  }
+
   stop(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     this.inFlight.clear();
+    this.firing.clear();
   }
 
   /** Arm a freshly added task (the store write is the caller's). */
@@ -164,7 +193,16 @@ export class ScheduleClock {
           .filter((task) => task.nextDueAt !== undefined && task.nextDueAt <= now)
           .sort((a, b) => (a.nextDueAt ?? 0) - (b.nextDueAt ?? 0));
         if (due.length === 0) break;
-        for (const task of due) await this.handleDue(task, now);
+        for (const task of due) {
+          try {
+            await this.handleDue(task, now);
+          } catch (err) {
+            // `arm()` 在这个循环之后:一条任务的异常冒出循环,整座时钟就再也不上弦,
+            // 所有房间的调度一起停(评审 #387)。它自己的错误路径本就该接住,这里是
+            // 第二道:记一行,继续别的任务。
+            logger.warn(`schedule: task ${task.id} threw outside its own error path: ${errorMessage(err)}`);
+          }
+        }
       }
       this.arm();
     } finally {
@@ -180,6 +218,12 @@ export class ScheduleClock {
     const task = this.store.byId(taskId);
     if (!task) return false;
     const now = this.clock();
+    if (this.firing.has(task.id)) {
+      // 只有被注入的文本能走到这里(人敲不进同一个回合),所以这里安静的:
+      // 房间已经看见这次触发,再补一句只会变成刷屏。
+      logger.warn(`schedule: /schedule run of task ${task.id} refused — its own fire is still being injected`);
+      return false;
+    }
     if (this.inFlight.has(task.id)) {
       if (!task.silent) {
         await this.safeNotify(task.chatId, task.transport, t("schedule.overlap", { id: task.id, name: task.name }));
@@ -195,6 +239,11 @@ export class ScheduleClock {
   /** One task whose time came: overlap first, then inject, then advance. */
   private async handleDue(task: ScheduledTask, now: number): Promise<void> {
     const due = task.nextDueAt ?? now;
+    if (this.firing.has(task.id)) {
+      logger.warn(`schedule: task ${task.id} came due while its own fire was still being injected — skipped this occurrence`);
+      this.advance(task, due, now);
+      return;
+    }
     if (this.inFlight.has(task.id)) {
       // The previous run has not finished: skip, and say so once.
       if (!task.silent) {
@@ -210,8 +259,22 @@ export class ScheduleClock {
     this.advance(task, due, now);
   }
 
-  /** Notice → inject → charge. Returns whether the pipeline accepted the run. */
+  /** The guard around one fire: a task cannot be firing twice at once. */
   private async deliver(task: ScheduledTask, now: number, opts: { charge: boolean }): Promise<boolean> {
+    if (this.firing.has(task.id)) {
+      logger.warn(`schedule: task ${task.id} was fired again while its own injection was open — refused (recursive fire)`);
+      return false;
+    }
+    this.firing.add(task.id);
+    try {
+      return await this.deliverOnce(task, now, opts);
+    } finally {
+      this.firing.delete(task.id);
+    }
+  }
+
+  /** Notice → inject → charge. Returns whether the pipeline accepted the run. */
+  private async deliverOnce(task: ScheduledTask, now: number, opts: { charge: boolean }): Promise<boolean> {
     // The notice comes first: the room should see the fire before the agent's
     // first reply, which is what makes a machine fire distinguishable.
     const runNumber = task.runs + 1;
@@ -230,10 +293,14 @@ export class ScheduleClock {
     }
 
     let accepted = false;
+    /** 未送达时送达方给的那句话(见 `InjectVerdict`)。 */
+    let refuseReason: string | undefined;
     /** 抛错已写下真正原因,不能再被「管道拒绝」这行覆盖掉。 */
     let threw = false;
     try {
-      accepted = await this.inject(task);
+      const verdict = await this.inject(task);
+      accepted = typeof verdict === "boolean" ? verdict : verdict.accepted;
+      refuseReason = typeof verdict === "boolean" ? undefined : verdict.reason;
     } catch (err) {
       threw = true;
       const reason = errorMessage(err);
@@ -250,7 +317,9 @@ export class ScheduleClock {
         // `/schedule show` 正是下一个人会去查的地方 —— 不写就等于静默。
         logger.warn(`schedule: task ${task.id} was not injected; no run is charged`);
         this.store.update(task.id, (row) => {
-          row.lastError = t("schedule.lastError.notInjected");
+          // 送达方说了原因就用它的;没说才落回「创建者不受信」那行 —— 那只是未送达
+          // 的一种,过去被当成唯一一种写死在盘上(评审 #387)。
+          row.lastError = refuseReason ?? t("schedule.lastError.notInjected");
         });
       }
       return accepted;
