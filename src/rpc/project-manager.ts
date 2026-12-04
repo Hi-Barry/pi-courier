@@ -114,6 +114,16 @@ export class ProjectManager {
   private platform: NodeJS.Platform;
   /** roomId -> PiRpc for project rooms (lazily started). */
   private projectRpcs = new Map<string, PiRpc>();
+  /** Per-room in-flight suspension (issue #388): a message arriving while a
+   *  room's process is being suspended must not spawn a second process on the
+   *  same session dir. `getProjectRpc` awaits this before creating a new
+   *  instance, so suspend and spawn are strictly serialized per room. */
+  private suspending = new Map<string, Promise<void>>();
+  /** Rooms currently suspended via /pmctl suspend (issue #388): binding and
+   *  bot stay; the process is dropped and only restarted by the next message.
+   *  In-memory only — after a bridge restart no project process exists anyway,
+   *  so the state naturally collapses to "not started". */
+  private suspended = new Set<string>();
 
   constructor(opts: ProjectManagerOptions) {
     this.defaultRpc = opts.defaultRpc;
@@ -178,6 +188,14 @@ export class ProjectManager {
     return this.projectRpcs.has(roomId);
   }
 
+  /** Whether this room's process is suspended via /pmctl suspend (issue #388).
+   *  In-memory only — never persisted, and a bridge restart clears it (after a
+   *  restart no project process exists, so the state collapses to "not
+   *  started" everywhere the operator can see it). */
+  isSuspended(roomId: string): boolean {
+    return this.suspended.has(roomId);
+  }
+
   /** Every rpc of this instance: the shared default first, then all started
    *  project rpcs (issue #55: login success + /reload all restart the idle
    *  ones so pi subprocesses re-read the credential file). Not-yet-started
@@ -206,6 +224,12 @@ export class ProjectManager {
   }
 
   private async getProjectRpc(roomId: string, entry: ProjectEntry): Promise<PiRpc> {
+    // Suspend vs. spawn serialization (issue #388 detail 1): an inbound
+    // message arriving while a suspension is still stopping the process must
+    // wait for it — spawning past a dying instance would put two processes on
+    // the same session dir.
+    const suspending = this.suspending.get(roomId);
+    if (suspending) await suspending;
     const existing = this.projectRpcs.get(roomId);
     if (existing) {
       // Wait for (or reuse) the in-flight connection so a fast second message
@@ -276,6 +300,10 @@ export class ProjectManager {
     });
 
     this.projectRpcs.set(roomId, rpc);
+    // A running process is the end of any suspension (issue #388): the next
+    // message after /pmctl suspend spawns here, and /pmctl list must show the
+    // room as running again, not stuck on ⏸️ suspended.
+    this.suspended.delete(roomId);
     // Lazy start: spawn the pi process and wait for the handshake. PiRpc.start
     // is idempotent, so subsequent calls reuse the running process.
     logger.withLabel(label).info(`🚀 project pi process started: ${entry.workdir}`);
@@ -398,6 +426,66 @@ export class ProjectManager {
     });
   }
 
+  /** Suspend a project room's process (issue #388, `/pmctl suspend`): stop it
+   *  and drop it from projectRpcs — the binding and the bot in the room stay.
+   *  The next message spawns a fresh PiRpc that re-binds listeners and presets;
+   *  a stopped PiRpc must never be reused in the map (its listeners are
+   *  already cleared, so the room's event binding would be silently lost).
+   *  The suspension promise is also awaited by getProjectRpc so a concurrent
+   *  message can never race the stop and double-spawn on the session dir.
+   *  Idempotent: suspending a room whose process is not running still marks it
+   *  suspended (the operator asked; /pmctl list should say so). */
+  async suspendProject(roomId: string): Promise<void> {
+    const done = (async () => {
+      const rpc = this.projectRpcs.get(roomId);
+      if (rpc) {
+        logger.withLabel(rpc.label).info(`🛑 project pi process suspended (/pmctl suspend; next message starts a fresh instance)`);
+        await this.stopWithWarn(rpc);
+        this.projectRpcs.delete(roomId);
+      }
+    })();
+    this.suspending.set(roomId, done);
+    try {
+      await done;
+    } finally {
+      this.suspending.delete(roomId);
+    }
+    this.suspended.add(roomId);
+  }
+
+  /** Clear a room's suspension marker (issue #388, `/pmctl resume`). Does
+   *  not spawn anything: a resumed room without a process is simply back on
+   *  the lazy "next message starts it" path, exactly like a project that was
+   *  never suspended. */
+  resumeProject(roomId: string): void {
+    this.suspended.delete(roomId);
+  }
+
+  /** Whether the room's pi process currently has a turn in flight or queued
+   *  messages (issue #388 detail 2): manual suspend refuses with a clear reply
+   *  instead of killing a running answer and its queued messages. Returns
+   *  undefined when the state cannot be read (process not running) — the
+   *  caller decides what that means for its gate. */
+  async isRoomBusy(roomId: string): Promise<boolean | undefined> {
+    const rpc = this.projectRpcs.get(roomId);
+    if (!rpc) return undefined;
+    try {
+      const state = await rpc.requireClient().getState();
+      if (state.isStreaming) return true;
+      if (typeof state.pendingMessageCount === "number" && state.pendingMessageCount > 0) return true;
+      return false;
+    } catch {
+      // State unreadable — treat as busy so the refusal path is the safe one.
+      return true;
+    }
+  }
+
+  /** Whether this room is mid-suspension right now (issue #388): the queue
+   *  snapshot sink and tests can observe the race window. */
+  isSuspending(roomId: string): boolean {
+    return this.suspending.has(roomId);
+  }
+
   /** Update a project's workdir (used by /pmctl mv). */
   /** Turn the path guard on or off for a bound room (docs/specs/path-guard.md).
    *
@@ -477,6 +565,7 @@ export class ProjectManager {
     this.updateProjects((projects) => {
       delete projects[roomId];
     });
+    this.suspended.delete(roomId);
   }
 
   async stopAll(): Promise<void> {
@@ -484,5 +573,6 @@ export class ProjectManager {
       await this.stopWithWarn(rpc);
     }
     this.projectRpcs.clear();
+    this.suspended.clear();
   }
 }

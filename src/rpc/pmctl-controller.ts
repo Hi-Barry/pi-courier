@@ -252,6 +252,12 @@ export class PmctlController {
       case "guard":
         await this.guard(rest, reply, roomOps);
         return true;
+      case "suspend":
+        await this.suspend(rest, reply);
+        return true;
+      case "resume":
+        await this.resume(rest, reply);
+        return true;
       default:
         await reply(t("pmctl.unknownOp", { op }));
         return true;
@@ -446,15 +452,22 @@ export class PmctlController {
 
   private listText(): string {
     const pm = this.opts.projectManager;
+    const suspended = new Set(
+      this.opts.projectManager.listProjects().filter(([roomId]) => pm.isSuspended(roomId)).map(([roomId]) => roomId)
+    );
     const projects = pm.listProjects();
     if (projects.length === 0) {
       return t("pmctl.empty");
     }
     const lines = projects.map(([roomId, p]) => {
-      const status = pm.isRunning(roomId) ? t("pmctl.statusRunning") : t("pmctl.statusStopped");
-      // The guard marker belongs on the same line as the directory it covers:
-      // "own instance" and "confined to it" are different facts, and a list
-      // that hides the difference invites exactly that mistake.
+      // Three visible states (issue #388): running, suspended (the process was
+      //  stopped on purpose — binding and bot stay), not started. Suspended is
+      //  in-memory only and collapses to "not started" after a bridge restart.
+      const status = suspended.has(roomId)
+        ? t("pmctl.statusSuspended")
+        : pm.isRunning(roomId)
+          ? t("pmctl.statusRunning")
+          : t("pmctl.statusStopped");
       const marker = p.guard ? ` ${t("pmctl.listGuarded")}` : "";
       return `• ${projectLabelOf(p)} — ${status}${marker}\n  ${p.workdir} (${roomId})`;
     });
@@ -735,6 +748,57 @@ export class PmctlController {
         instructions
       })
     );
+  }
+
+  /** `/pmctl resume <name|roomId>` — clear a room's suspension (issue #388).
+   *  Purely the state marker: a suspended room without a process already
+   *  behaves like "not started" (the next message lazily spawns it); resume
+   *  exists so /pmctl list stops showing ⏸️ suspended without needing a
+   *  message in the room. Idempotent — resuming a room that is not suspended
+   *  just confirms it. */
+  private async resume(rest: string, reply: Reply): Promise<void> {
+    const target = rest.trim();
+    if (!target) {
+      await reply(t("pmctl.suspend.usage", { op: "resume" }));
+      return;
+    }
+    const found = this.findProject(target);
+    if (!found) {
+      await reply(t("pmctl.notFound", { target }));
+      return;
+    }
+    const [roomId] = found;
+    await this.opts.projectManager.resumeProject(roomId);
+    await reply(t("pmctl.resume.ok", { name: projectLabelOf(found[1]) }));
+  }
+
+  /** `/pmctl suspend <name|roomId>` — stop a project's process and drop it
+   *  from the in-memory map, keeping the binding and the bot in the room
+   *  (issue #388, manual suspend; the auto-suspend config lands in a separate
+   *  PR). Refuses while a turn is in flight or messages are queued — a
+   *  running answer must not be killed silently; the operator can /stop it
+   *  first if that is what they want. */
+  private async suspend(rest: string, reply: Reply): Promise<void> {
+    const target = rest.trim();
+    if (!target) {
+      await reply(t("pmctl.suspend.usage", { op: "suspend" }));
+      return;
+    }
+    const found = this.findProject(target);
+    if (!found) {
+      await reply(t("pmctl.notFound", { target }));
+      return;
+    }
+    const [roomId] = found;
+    // Detail 2 of the maintainer review: refuse with a clear reply rather
+    // than silently killing a running answer and its queued messages.
+    const busy = await this.opts.projectManager.isRoomBusy(roomId);
+    if (busy) {
+      await reply(t("pmctl.suspend.busy", { name: projectLabelOf(found[1]) }));
+      return;
+    }
+    await this.opts.projectManager.suspendProject(roomId);
+    await reply(t("pmctl.suspend.ok", { name: projectLabelOf(found[1]), workdir: found[1].workdir }));
   }
 
   /** Room id for a `#alias:server` / `!id:server` / project-label argument, or
