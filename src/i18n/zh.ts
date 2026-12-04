@@ -722,6 +722,13 @@ const zh = {
   "pmctl.statusRunning": "✅ 运行中",
   "pmctl.statusStopped": "⏸️ 未启动",
   "pmctl.statusLazy": "⏸️ 未启动(lazy)",
+  "pmctl.statusSuspended": "⏸️ 已挂起",
+  "pmctl.suspend.usage": "用法: /pmctl {op} <项目名|房间ID>",
+  "pmctl.suspend.ok":
+    "⏸️ 「{name}」已挂起 —— 进程已停止，绑定保留。\n• 房间内下一条消息会拉起新实例(会话延续)。\n• /pmctl resume {name} 只清状态不拉进程。\n• 工作目录保留: {workdir}",
+  "pmctl.suspend.busy":
+    "❌ 「{name}」有正在进行的回合或排队消息 —— 请等它结束，或确要中断时先 /stop。",
+  "pmctl.resume.ok": "▶️ 「{name}」已恢复 —— 下一条消息即启动(或本就在运行)。",
   "pmctl.list": "**项目列表** ({count}):\n{lines}",
   "pmctl.show.usage": "用法: /pmctl show <项目名|房间ID>",
   "pmctl.listGuarded": "🔒 已开护栏",

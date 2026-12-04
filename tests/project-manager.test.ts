@@ -465,3 +465,146 @@ describe("ProjectManager binding-event session dirs (spec #299 票01 评审整�
     expect(store.get().projects!["!o:s"].mode).toBeUndefined();
   });
 });
+
+// ---- /pmctl suspend (issue #388, manual suspend) ---------------------------
+
+describe("ProjectManager.suspendProject", () => {
+  it("stops the process, drops it from the map, keeps the binding", async () => {
+    const { pm, rpcs, store } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    expect(rpcs).toHaveLength(1);
+    await pm.suspendProject("!a:s");
+    expect(rpcs[0].stop).toHaveBeenCalled();
+    expect(pm.isRunning("!a:s")).toBe(false);
+    expect(pm.isSuspended("!a:s")).toBe(true);
+    // The binding survives: the projects map still has the room.
+    expect(store.get().projects!["!a:s"]).toBeDefined();
+  });
+
+  it("the next message spawns a FRESH instance and clears the suspension", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    const first = rpcs[0];
+    await pm.suspendProject("!a:s");
+    const after = await pm.getRpcForRoom("!a:s");
+    // A stopped PiRpc has cleared its listeners — reusing it would silently
+    // lose the room's event binding. The respawn must be a new instance.
+    expect(after).not.toBe(first);
+    expect(rpcs).toHaveLength(2);
+    expect(pm.isSuspended("!a:s")).toBe(false);
+    expect(pm.isRunning("!a:s")).toBe(true);
+  });
+
+  it("respawn after suspend re-binds the room event listener and re-applies presets", async () => {
+    const face = {
+      setModel: vi.fn().mockResolvedValue(undefined),
+      setThinkingLevel: vi.fn().mockResolvedValue(undefined),
+      models: [{ provider: "p", id: "m" }],
+    };
+    const { pm, rpcs, notices } = makePM(
+      { "!a:s": { name: "alpha", workdir: "/w/alpha", model: "p/m" } },
+      true,
+      face
+    );
+    await pm.getRpcForRoom("!a:s");
+    await pm.suspendProject("!a:s");
+    const fresh = await pm.getRpcForRoom("!a:s");
+    // The fresh instance got the listener attached (onEvent called on it).
+    expect((fresh as unknown as { onEvent: ReturnType<typeof vi.fn> }).onEvent).toHaveBeenCalled();
+    // Presets replay on the fresh instance (issue #119 semantics hold).
+    expect(face.setModel).toHaveBeenCalledTimes(2);
+    expect(notices.length).toBeGreaterThan(0);
+  });
+
+  it("suspends an unstarted room idempotently (marks suspended, spawns nothing)", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.suspendProject("!a:s");
+    expect(rpcs).toHaveLength(0);
+    expect(pm.isSuspended("!a:s")).toBe(true);
+    expect(pm.isRunning("!a:s")).toBe(false);
+  });
+
+  it("suspension does not trigger L4 respawn for the stopped process", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    await pm.suspendProject("!a:s");
+    // The stop went through PiRpc.stop() (expectedExit), so no respawn timer
+    // may be armed and the map is empty — the guard/mv pattern, applied here.
+    expect(rpcs[0].stop).toHaveBeenCalledTimes(1);
+    expect(pm.isSuspending("!a:s")).toBe(false);
+    // A getRpcForRoom during a bridge restart (fresh ProjectManager) sees a
+    // clean, empty suspension set — the state is in-memory only by design.
+    expect(pm.isSuspended("!a:s")).toBe(true); // still marked until next message
+  });
+
+  it("serialize: a message arriving mid-suspension waits, never double-spawns", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    // A stop that hangs until we release it — the race window is open.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementationOnce(() => gate);
+    const suspending = pm.suspendProject("!a:s");
+    // Message arrives while the stop is still in flight.
+    const message = pm.getRpcForRoom("!a:s");
+    await Promise.resolve(); // let the suspension enter the stop
+    expect(pm.isSuspending("!a:s")).toBe(true);
+    release();
+    await suspending;
+    const after = await message;
+    // Exactly one fresh instance after the gate — never two on the session dir.
+    expect(rpcs).toHaveLength(2);
+    expect(pm.isRunning("!a:s")).toBe(true);
+    expect(pm.isSuspended("!a:s")).toBe(false);
+    expect(after).toBe(rpcs[1]);
+  });
+
+  it("resume clears the marker without spawning; list semantics follow", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.suspendProject("!a:s");
+    pm.resumeProject("!a:s");
+    expect(pm.isSuspended("!a:s")).toBe(false);
+    expect(rpcs).toHaveLength(0); // no eager spawn — lazy path unchanged
+  });
+
+  it("rm clears the suspension marker along with the binding", async () => {
+    const { pm } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.suspendProject("!a:s");
+    await pm.removeProject("!a:s");
+    expect(pm.isSuspended("!a:s")).toBe(false);
+  });
+
+  it("stopAll clears every suspension marker (bridge restart collapses the state)", async () => {
+    const { pm } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.suspendProject("!a:s");
+    await pm.stopAll();
+    expect(pm.isSuspended("!a:s")).toBe(false);
+  });
+
+  it("isRoomBusy: streaming, queued, and unreadable states", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    // Not running → undefined (caller decides; the controller treats it as "proceed").
+    expect(await pm.isRoomBusy("!a:s")).toBeUndefined();
+    await pm.getRpcForRoom("!a:s");
+    const rpc = rpcs[0] as unknown as {
+      requireClient: ReturnType<typeof vi.fn>;
+    };
+    rpc.requireClient.mockReturnValue({
+      getState: vi.fn().mockResolvedValue({ isStreaming: true, pendingMessageCount: 0 }),
+    });
+    expect(await pm.isRoomBusy("!a:s")).toBe(true);
+    rpc.requireClient.mockReturnValue({
+      getState: vi.fn().mockResolvedValue({ isStreaming: false, pendingMessageCount: 2 }),
+    });
+    expect(await pm.isRoomBusy("!a:s")).toBe(true);
+    rpc.requireClient.mockReturnValue({
+      getState: vi.fn().mockResolvedValue({ isStreaming: false, pendingMessageCount: 0 }),
+    });
+    expect(await pm.isRoomBusy("!a:s")).toBe(false);
+    // Unreadable state → busy (safe refusal).
+    rpc.requireClient.mockImplementation(() => {
+      throw new Error("no client");
+    });
+    expect(await pm.isRoomBusy("!a:s")).toBe(true);
+  });
+});
