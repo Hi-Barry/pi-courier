@@ -16,6 +16,11 @@
  *  - **No overlap.** A fire that arrives while that task's previous run is still
  *    going is skipped with one notice line, so a slow task can never queue behind
  *    itself and spam its room.
+ *  - **A row that throws is set aside, not retried at 0 ms.** The clock keeps one
+ *    timer for the earliest due row; a row that stays overdue and keeps throwing
+ *    would therefore re-arm instantly, forever, burning a process and a log line
+ *    per loop. It is quarantined for a window instead, and tried again when the
+ *    window passes — the failure may be transient.
  */
 
 import { errorMessage } from "../errors.js";
@@ -39,6 +44,13 @@ const MAX_SKIP_ACCOUNTING = 10_000;
 /** An in-flight mark older than this is stale: the run it was tracking ended
  *  without telling us (crash, restart, lost event). It must not wedge the task. */
 export const STUCK_RUN_MS = 60 * 60_000;
+/** How long a row that threw outside its own error path is set aside before it is
+ *  tried again (review #387, round 5). It cannot be zero: `arm()` schedules the
+ *  earliest due row with `Math.max(0, next - now)`, so an overdue row that keeps
+ *  throwing re-arms at 0 ms and the clock spins. Long enough to ride out a
+ *  transient (a store write, a transport hiccup), short enough that a fixed row
+ *  resumes by itself. */
+export const FAIL_QUARANTINE_MS = 15 * 60_000;
 
 export class ScheduleClock {
   private timer: NodeJS.Timeout | undefined;
@@ -54,6 +66,13 @@ export class ScheduleClock {
    *  timestamped and swept like `inFlight`, because an injection that never
    *  settles must not refuse the task until the next restart. */
   private firing = new Map<string, number>();
+  /** taskId → when one of its deliveries threw outside its own error path.
+   *  Instance-level, not per tick: a per-tick set forgets the row the moment the
+   *  pass ends, and `arm()` selects the still-overdue row again at 0 ms — the
+   *  guard only bounded one tick, which is exactly what the test could not see
+   *  (review #387, round 5). While a row is set aside its effective due time is
+   *  the end of the window, so `arm()` waits for the window instead of spinning. */
+  private quarantined = new Map<string, number>();
   private readonly clock: () => number;
 
   constructor(
@@ -81,7 +100,9 @@ export class ScheduleClock {
         // Same guard as in `tick`: `arm()` runs after this loop, so one row the
         // clock cannot read left every room unscheduled (review #387 — a stored
         // `{kind:"cron"}` with no `expr` reached `parseCron`'s `expression.trim()`
-        // from here). Skip that row, arm the rest.
+        // from here). Skip that row, arm the rest — and set it aside, or `arm()`
+        // picks the same unreadable row at 0 ms below.
+        this.quarantined.set(task.id, this.clock());
         logger.warn(`schedule: task ${task.id} could not be armed at start: ${errorMessage(err)}`);
       }
     }
@@ -115,6 +136,7 @@ export class ScheduleClock {
     this.timer = undefined;
     this.inFlight.clear();
     this.firing.clear();
+    this.quarantined.clear();
   }
 
   /** Arm a freshly added task (the store write is the caller's). */
@@ -174,6 +196,27 @@ export class ScheduleClock {
         this.firing.delete(taskId);
       }
     }
+    // 隔离过的行如果已经被删掉,就不必再记着它 —— 否则这张表只会随着一次次的
+    // 添加/删除单调增长,而被隔离的对象早就不存在了。
+    for (const taskId of [...this.quarantined.keys()]) {
+      if (!this.store.byId(taskId)) this.quarantined.delete(taskId);
+    }
+  }
+
+  /** When this row may next be *looked at*: its own next fire, or the end of the
+   *  window it was set aside for when it threw — whichever is later. A row whose
+   *  due time lies in the past while it is quarantined must not be selected, and
+   *  it must not pull `arm()` down to 0 ms either (review #387, round 5). */
+  private effectiveDue(task: ScheduledTask, now: number): number | undefined {
+    const due = task.nextDueAt;
+    if (due === undefined) return undefined;
+    const held = this.quarantined.get(task.id);
+    if (held === undefined) return due;
+    const release = held + FAIL_QUARANTINE_MS;
+    if (release > now) return release;
+    // Window passed: the row gets another chance, now or on its own schedule.
+    this.quarantined.delete(task.id);
+    return due;
   }
 
   /** Exactly one timer for the earliest next fire, chunked at the ceiling. */
@@ -183,7 +226,7 @@ export class ScheduleClock {
     const now = this.clock();
     let next: number | undefined;
     for (const task of this.store.active()) {
-      const due = task.nextDueAt;
+      const due = this.effectiveDue(task, now);
       if (due === undefined) continue;
       if (next === undefined || due < next) next = due;
     }
@@ -202,27 +245,35 @@ export class ScheduleClock {
       return;
     }
     this.ticking = true;
-    // 这一轮里已经抛过错的任务:id 记下来,免得下面的 `for(;;)` 再选中它。
-    const failed = new Set<string>();
     try {
       this.timer = undefined;
       for (;;) {
         const now = this.clock();
         const due = this.store
           .active()
-          .filter((task) => task.nextDueAt !== undefined && task.nextDueAt <= now && !failed.has(task.id))
+          // 隔离窗口内的行不参与本轮:`effectiveDue` 把它推到窗口末尾,这里
+          // 同步排除,两边口径必须一致(否则 `for(;;)` 会把它一路选回来)。
+          .filter((task) => {
+            const when = this.effectiveDue(task, now);
+            return when !== undefined && when <= now;
+          })
           .sort((a, b) => (a.nextDueAt ?? 0) - (b.nextDueAt ?? 0));
         if (due.length === 0) break;
         for (const task of due) {
           try {
             await this.handleDue(task, now);
           } catch (err) {
-            // 本 tick 内不再碰它:否则 `for(;;)` 会永远选回同一条到期记录。
-            failed.add(task.id);
+            // 本 tick 内不再碰它:否则 `for(;;)` 会永远选回同一条到期记录。而
+            // 只记住本轮是不够的 —— 该行仍在过去,下一次 tick 又是一个 0ms 的
+            // 定时器,整座时钟就此空转(评审 #387 第五轮)。记下时间戳,隔离
+            // `FAIL_QUARANTINE_MS` 后再给它一次机会。
+            this.quarantined.set(task.id, now);
             // `arm()` 在这个循环之后:一条任务的异常冒出循环,整座时钟就再也不上弦,
             // 所有房间的调度一起停(评审 #387)。它自己的错误路径本就该接住,这里是
             // 第二道:记一行,继续别的任务。
-            logger.warn(`schedule: task ${task.id} threw outside its own error path: ${errorMessage(err)}`);
+            logger.warn(
+              `schedule: task ${task.id} threw outside its own error path — set aside for ${Math.round(FAIL_QUARANTINE_MS / 60_000)} min: ${errorMessage(err)}`
+            );
           }
         }
       }

@@ -192,10 +192,14 @@ export interface PipelineStageView {
   /** 本阶段自己**执行**了发起人敲的命令(命令面),并给了房间一句回执。它没有
    *  把文本交给 agent,所以没有 agent 回合可等;但对「这次触发算不算跑了一轮」
    *  来说,它和送达是同一边:房间要的效果发生了,`times` 也必须管住它(评审
-   *  #387 第三轮:命令类任务曾永远 runs=0,`times:1` 每次都照样触发)。 */
+   *  #387 第三轮:命令类任务曾永远 runs=0,`times:1` 每次都照样触发)。
+   *  这是「阶段级」默认值,不是免检金牌:同阶段内的拒绝/用法回执要回答 `REFUSED`
+   *  (见 stage-verdict),那才是分支级真相(评审 #387 第五轮)。 */
   executes?: boolean;
-  /** 本阶段拦下消息,是因为**发起人在这个房间不受信** —— 只有这两类(授权门与
-   *  访客触发)配得上「创建者未受信任」那句文案;其余拒绝各有原因。 */
+  /** 本阶段拦下消息,是因为**发起人在这个房间不受信** —— 只有授权门配得上
+   *  「创建者未受信任」那句文案。访客触发(`guestTrigger`)过去也挂这个标记,
+   *  但调度触发在它的门禁之前就被 `origin === "schedule"` 放行,这条分支对触发
+   *  永不可达 —— 留着只会把别的拒绝说成是创建者的问题(评审 #387 第五轮)。 */
   deniesCreator?: boolean;
 }
 
@@ -210,17 +214,12 @@ interface StageContext {
   roomRpc: () => Promise<PiRpc>;
 }
 
-/** 阶段返回这个值而不是 `true`:消息归本阶段,可它没送出去。与 `false` 的区别是
- *  后面的阶段不该再接到它(附件已取、信箱已退款,重复投递只会多一份);与 `true`
- *  的区别是调用方不能记账。
- *  Stage verdict `true` cannot say: this stage took the message and the send to pi
- *  then failed. Not `false` — the later stages must not also act on a message whose
- *  attachments were already taken and whose mailbox was already refunded. Only the
- *  prompt stage can answer this way, and only because its send can fail. */
-export const NOT_DELIVERED = "not-delivered" as const;
+/** 阶段判决(`NOT_DELIVERED` / `REFUSED`)住在 stage-verdict:命令面
+ *  (`command-map`)也要回答同一个三选一,而它不能 import 正在 import 它的 router。
+ *  此处按原路径转出,router 的阶段表读起来不必换名字。 */
+export { NOT_DELIVERED, REFUSED } from "./stage-verdict.js";
 
-/** Verdict of one pipeline stage. */
-type StageVerdict = boolean | typeof NOT_DELIVERED;
+import { NOT_DELIVERED, REFUSED, type StageVerdict } from "./stage-verdict.js";
 
 /** Outcome of one message through the pipeline (spec #401). A caller that
  *  charges work for the delivery — the schedule clock — has to tell "the room's
@@ -237,6 +236,9 @@ export type PipelineOutcome =
       deliveryFailed?: true;
       /** the stage ran the sender's command itself, so the room got the effect */
       executed?: true;
+      /** the stage answered the sender a refusal (permission, usage, unknown target,
+       *  feature not wired) without running anything — no run may be charged */
+      refused?: true;
       /** stopped because this room does not trust the sender */
       deniesCreator?: true };
 
@@ -960,7 +962,6 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "guestTrigger",
-      deniesCreator: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: false,
@@ -978,6 +979,8 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         if (!ctx.multiProject || !ctx.msg.isGroupChat) return false;
         if (projectManager.modeForRoom(ctx.msg.chatId) !== "guest") return false;
         // spec #401:定时触发不靠 @ 触发 —— 这个房间自己就是要求这次运行的人。
+        // (本阶段因此对调度触发永不开口,它过去挂的 `deniesCreator` 对触发不可达,
+        //  已删 —— 评审 #387 第五轮。)
         if (ctx.msg.wasMentioned === true || ctx.msg.origin === "schedule") return false;
         if (!auth.isTrustedUser(ctx.msg.userId, ctx.msg.transport)) return true; // 未受信静默
         if (ctx.msg.payload.kind === "text" && ctx.text && /^\/compact(\s|$)/i.test(ctx.text)) {
@@ -1214,13 +1217,13 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         const mode = parts[1] ? parseChannelMode(parts[1]) : "trusted-only";
         if (mode === undefined) {
           await sendReply(msg.chatId, msg.transport, t("router.enable.usage"));
-          return true;
+          return REFUSED;
         }
         // "all" responds to everyone — admin-only. Trusted users may only
         // request trusted-only / mentions.
         if (mode === "all" && !auth.isAdminUser(msg.userId, msg.transport)) {
           await sendReply(msg.chatId, msg.transport, t("router.enable.allAdminOnly"));
-          return true;
+          return REFUSED;
         }
         auth.enableChannel(msg.chatId, mode);
         store.update({ auth: auth.exportConfig() });
@@ -1244,7 +1247,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         if (!ctx.multiProject || !msg.isGroupChat || !projectManager.isProjectRoom(msg.chatId)) return false;
         if (!auth.isAdminUser(msg.userId, msg.transport)) {
           await sendReply(msg.chatId, msg.transport, t("pmctl.adminOnly"));
-          return true;
+          return REFUSED;
         }
         const arg = text.split(/\s+/)[1]?.toLowerCase() ?? "";
         if (arg === "status") {
@@ -1266,7 +1269,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         }
         if (arg !== "auto" && arg !== "on" && arg !== "off") {
           await sendReply(msg.chatId, msg.transport, t("collab.tools.usage"));
-          return true;
+          return REFUSED;
         }
         projectManager.setRoomShowToolCalls(msg.chatId, arg);
         const auto = arg === "auto" ? await resolveAutoVisibilityFresh(msg.chatId) : undefined;
@@ -1344,7 +1347,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         const isTrusted = auth.isTrustedUser(msg.userId, msg.transport);
         if (!isTrusted) {
           await sendReply(msg.chatId, msg.transport, t("router.multiproject.forbidden"));
-          return true;
+          return REFUSED;
         }
         const action = text.split(/\s+/)[1]?.toLowerCase() ?? "";
         const current = projectManager.isMultiProject ? t("router.multiproject.currentOn") : t("router.multiproject.currentOff");
@@ -1365,6 +1368,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           );
         } else {
           await sendReply(msg.chatId, msg.transport, t("router.multiproject.usage", { current }));
+          return REFUSED;
         }
         return true;
       },
@@ -1395,7 +1399,6 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "roomBinding",
-      executes: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: true,
@@ -1428,6 +1431,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "login",
+      executes: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: false,
@@ -1862,6 +1866,11 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           const verdict = await stage.handle(ctx);
           if (verdict === NOT_DELIVERED) {
             return { accepted: false, consumedBy: stage.name, deliveryFailed: true };
+          }
+          // 分支级判决优先于阶段级标记:`executes` 说的是这个*阶段*会执行命令,
+          // 它从不为「这一次它执行了」作证 —— 回一句「你没权限」的阶段没执行。
+          if (verdict === REFUSED) {
+            return { accepted: false, consumedBy: stage.name, refused: true };
           }
           if (verdict) {
             // 只有真正把文本交给 agent 的阶段才算送达;其余都是半路吐掉 ——

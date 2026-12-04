@@ -47,9 +47,20 @@ export async function fireScheduledTask(task: ScheduledTask, deps: FireDeps): Pr
     deps.log(`schedule: fire of task ${task.id} failed to send to pi in stage "${outcome.consumedBy}" — no run is charged`);
     return { accepted: false, reason: t("schedule.lastError.sendFailed", { stage: outcome.consumedBy }) };
   }
+  // The stage owned the command and replied "no" — a permission line, a usage
+  // line, an unknown target, a feature that is not wired. The room saw a reply,
+  // so the fire is over; but nothing ran, so charging it would retire a
+  // `times: 1` task on a refusal and `/schedule show` would say nothing had
+  // gone wrong (round 5 of review #387).
+  if (outcome.refused) {
+    deps.log(`schedule: fire of task ${task.id} was refused by stage "${outcome.consumedBy}" — the room got a refusal, no run is charged`);
+    return { accepted: false, reason: t("schedule.lastError.commandRefused", { stage: outcome.consumedBy }) };
+  }
   if (outcome.deniesCreator) {
     deps.log(`schedule: fire of task ${task.id} was refused by stage "${outcome.consumedBy}" — the room does not trust its creator`);
-    // No reason: this is the one case the fallback sentence describes.
+    // No reason: this is the one case the fallback sentence describes — and the
+    // only stage that still carries the flag is `authorizationGate`, since
+    // `guestTrigger` lets a scheduled fire past before it asks about trust.
     return { accepted: false };
   }
   deps.log(`schedule: fire of task ${task.id} was consumed by pipeline stage "${outcome.consumedBy}" — no run is charged`);

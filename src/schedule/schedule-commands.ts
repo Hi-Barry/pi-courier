@@ -16,12 +16,14 @@ export interface ScheduleCommandPort {
   clock: ScheduleClock;
 }
 
-/** The room-bound surface `command-map` consumes. */
 /** Why a deliberate "run this now" did not run (spec #401). `overlap` and `firing`
  *  are both known before the fire starts, so the caller can answer the person
- *  instead of announcing a run that never happened. */
+ *  instead of announcing a run that never happened — and they are different
+ *  sentences: one previous *run* is still going, the other is this task's own
+ *  *injection* (the recursion guard) (review #387, round 5). */
 export type RunVerdict = "started" | "overlap" | "firing" | "refused";
 
+/** The room-bound surface `command-map` consumes. */
 export interface BoundScheduleCommands {
   /** This room's tasks, in list order. */
   list(): ScheduledTask[];

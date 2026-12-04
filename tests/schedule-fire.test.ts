@@ -1,10 +1,11 @@
 /**
  * The mapping between what the pipeline did with a fire and what the clock
- * charges for it (spec #401). Four outcomes, four different sentences: an agent
- * turn, a command the bridge ran itself, a send that threw, and a stage that
- * stopped the message. Only one of those four means "the creator is not
- * authorized here", and writing that sentence for the others sent the next
- * reader to the room's permission list (review #387).
+ * charges for it (spec #401). Five outcomes, five different sentences: an agent
+ * turn, a command the bridge ran itself, a send that threw, a refusal the bridge
+ * answered without running anything, and a stage that swallowed the message.
+ * Only one of those means "the creator is not authorized here", and writing that
+ * sentence for the others sent the next reader to the room's permission list
+ * (review #387).
  */
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { setLocale } from "../src/i18n";
@@ -55,13 +56,33 @@ describe("fireScheduledTask (spec #401)", () => {
     expect(verdict.reason).toBe("the send to pi failed (stage prompt) — the room got the failure notice, the agent never received the command");
   });
 
-  it("keeps the authorization sentence for the two stages that deny the creator", async () => {
+  it("keeps the authorization sentence for the stage that denies the creator", async () => {
     // No reason on purpose: the clock's fallback wording ("its creator is not
-    // authorized here") is right for these two and wrong for everything else.
-    for (const stage of ["authorizationGate", "guestTrigger"]) {
-      const verdict = await fireScheduledTask(TASK, harness({ accepted: false, consumedBy: stage, deniesCreator: true }));
-      expect(verdict).toEqual({ accepted: false });
-    }
+    // authorized here") is right for this stage and wrong for everything else.
+    // `guestTrigger` used to carry the flag too, but a scheduled fire is let
+    // past it before any trust question is asked, so the flag could only ever
+    // misattribute a fire (round 5 of review #387).
+    const verdict = await fireScheduledTask(TASK, harness({ accepted: false, consumedBy: "authorizationGate", deniesCreator: true }));
+    expect(verdict).toEqual({ accepted: false });
+  });
+
+  it("names a refusal as a refusal, not as an executed command", async () => {
+    // 评审 #387 第五轮:命令面里的权限/用法/目标不存在回执过去被 `executes` 一并
+    // 说成「桥执行了命令」:runs+1、lastError 清空、`times` 消耗,而房间里只有一句
+    // 「不行」。现在它有自己的判决与自己的那句话。
+    const verdict = await fireScheduledTask(TASK, harness({ accepted: false, consumedBy: "login", refused: true }));
+    expect(verdict.accepted).toBe(false);
+    expect(verdict.reason).toBe(
+      "the command was refused before it ran (stage login) — the room got a refusal or a usage line, nothing happened"
+    );
+    expect(verdict.reason).not.toContain("authorized");
+    expect(logs[0]).toContain('was refused by stage "login"');
+
+    setLocale("zh");
+    const zh = await fireScheduledTask(TASK, harness({ accepted: false, consumedBy: "groupEnable", refused: true }));
+    expect(zh.reason).toContain("命令在执行前就被拒绝");
+    expect(zh.reason).toContain("groupEnable");
+    expect(zh.reason).not.toContain("未受信任");
   });
 
   it("names the stage for every other stop, in the room's language", async () => {

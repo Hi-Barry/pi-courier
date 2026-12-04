@@ -209,30 +209,59 @@ Two rules are specific to recurring work:
   fire is skipped with one notice line, never queued behind itself, so a slow task can never
   spam its own room. A recurring task that outruns its own interval is a bug, and the cheapest
   correct behaviour is to say so loudly and keep the schedule.
+- **What no-overlap does not cover: the command plane.** The mark that enforces it is `inFlight`,
+  and only an `agent_end` clears it. A fire the bridge answered itself is charged with
+  `settles: false` and leaves no mark — a `!` command or a long `/pmctl new` that outruns its own
+  interval **can** therefore overlap its next occurrence. That is the accepted trade: holding a
+  mark that nothing will ever settle would freeze the task until the stuck window expired, which
+  is the worse of the two. Overlap during the *injection* itself is a different guard (`firing`)
+  and it does hold, which is what bounds a task that names another task in `/schedule run`.
 
 ### What one fire charges
 
-A fire is charged once, in one place (`deliverOnce`), and the pipeline's answer is read through
-three stage flags instead of one boolean (round 3 of review #387):
+A fire is charged once, in one place (`deliverOnce`). The pipeline answers with a *verdict*, not a
+boolean (rounds 3-5 of review #387). Three stage flags describe what a stage is able to do; a
+stage-level flag is never evidence about one message, so a stage that replies "no" this time
+answers `REFUSED` for itself and that outranks its `executes` flag:
 
 | what the pipeline did | charged? | an agent turn follows? | what `lastError` says |
 | --- | --- | --- | --- |
 | injected, the agent accepted it | yes | yes | cleared |
 | the bridge ran the command itself (`executes`: the slash plane, `!` commands) | yes | no — so nothing may hold `inFlight` | cleared |
+| the bridge refused it before running anything (`REFUSED`: usage, unknown target, permission, a feature not wired) | no | no | the command was refused, stage named |
 | the send to pi threw (`deliveryFailed`) | no | no | the send failed, stage named |
-| the room does not trust the creator (`deniesCreator`: `authorizationGate`, `guestTrigger`) | no | no | the authorization sentence |
+| the room does not trust the creator (`deniesCreator`: `authorizationGate` and nothing else) | no | no | the authorization sentence |
 | any other stage stopped it | no | no | the stage is named |
 
-Writing "its creator is not authorized in this room" for the last two rows accused the wrong
-person: task `a` running `/schedule run b` is stopped by `slashCommands`, and the room does not
-care who created `a`. The flags sit next to each stage declaration, and a stage without a flag
-is treated as "the fire stopped here", not as "the creator is untrusted". A command the bridge
-ran itself is still a run — `times` has to bound it, or a `times: 1` cron task fires every
-occurrence forever.
+Writing "its creator is not authorized in this room" for the rows that are not about trust
+accused the wrong person: task `a` running `/schedule run b` is stopped by `slashCommands`, and
+the room does not care who created `a`. The flags sit next to each stage declaration, and a stage
+without a flag is treated as "the fire stopped here", not as "the creator is untrusted". A command
+the bridge ran itself is still a run — `times` has to bound it, or a `times: 1` cron task fires
+every occurrence forever.
 
-`/schedule run` answers with what actually happened (`started`, `overlap`, refused) instead of
-announcing a run the guards declined, and the tool's `run` action asks the same question before
-it acks: that ack is synchronous, so it reads a probe rather than waiting for the fire.
+Two flag corrections came with the same round. `roomBinding` no longer claims `executes`: its
+handler resolves the room's process and always returns `false`, so it consumes nothing. And
+`guestTrigger` no longer claims `deniesCreator`: a scheduled fire leaves that stage at its
+`origin === "schedule"` line, before any trust question is asked, so the flag described a path no
+fire can take and would have labelled an unreachable case as the creator's fault.
+
+What is deliberately **not** a refusal: a command that ran and then failed — the `❌ command
+execution failed` reply, `/compact` interrupted, an extension cancelling `/new`. The room was
+told the outcome of a run, and re-running a command that was already half applied is worse than
+charging one. `REFUSED` is for the case where nothing was attempted.
+
+Two stages still answer only "handled", so a refusal inside them is charged as an executed run:
+`pmctl` (its gates and usage lines live in `PmctlController`, whose verbs return `void`) and
+`adminCommands` (the pure module's verdict is `handled`). Registered under *recorded, not changed*
+below.
+
+`/schedule run` answers with what actually happened — `started`, `overlap`, `firing`, `refused` —
+and each of the three declines has its own wording, because "the previous run is still going" and
+"its own fire is still being injected" are different facts a reader acts on differently. A declined
+run answers `REFUSED` out of the command plane as well, so it is not charged there either. The
+tool's `run` action asks the same question before it acks: that ack is synchronous, so it reads a
+probe rather than waiting for the fire.
 
 Two bounds keep a single bad fire from quieting the whole clock:
 
@@ -240,8 +269,14 @@ Two bounds keep a single bad fire from quieting the whole clock:
   the child killed between accept and run — writes that fire off: no charge, the occurrence
   passes, one loud line. It has to be a deadline and not just an expiring mark, because the
   tick awaits the injection and would otherwise never return.
-- a due row that throws is set aside for the rest of that tick, so the `for (;;)` pass cannot
-  sit on the row that just failed.
+- a due row that throws is quarantined on the clock itself, with a timestamp. While a row is set
+  aside, its effective due time is the end of the window (`FAIL_QUARANTINE_MS`, 15 minutes) — both
+  for the `for (;;)` pass and for `arm()`, which picks the earliest due row and waits
+  `Math.max(0, next - now)`. A set remembered for one tick was not enough: the row is still in the
+  past when the next tick starts, so the guard expired exactly when it was needed and the clock
+  re-selected the same throwing row at 0 ms, burning the process and the log around one bad row.
+  When the window passes the row is tried again — the throw may have been a transient write or a
+  transport hiccup — and the rest of the clock kept running throughout.
 
 `times` decrements on a *delivered* fire only — a skip does not consume a run. On reaching the
 limit the row is marked `done` and reported once, rather than deleted, so `/schedule list`
@@ -476,6 +511,7 @@ measured; none is on the merge path.
   `slash`, `reminder`, `forward`, `reaction`, `loop` — a scheduled send still arrives as an
   ordinary one, so the audit cannot tell a scheduled send from a model writing directly.
 - **`name` is 80 characters in code and 40 in this file.** The code is right; the sentence was
+  not corrected when the cap moved.
 - **An `agent_end` that names no task is ignored.** The settle timer is what eventually frees
   an `inFlight` mark in that case. The bridge could fall back to `markRunFinished()` with no
   argument on the task's own channel — `agent-side.ts` accepts it and the bridge knows which
@@ -487,9 +523,14 @@ measured; none is on the merge path.
   `from + 1000`, so a cron `0 * * * *` asked at 09:00:00.000 runs at 09:00. Right for a task
   written in the past tense ("every hour at :00, starting now"), and it is what `parseOnce`
   has always done for a bare time.
-- **`deliver()`'s charge guard has one caller in production.** The slash path reaches the fire
-  through the inbox, which declines a run that is in flight *before* asking; the direct
-  `runNow` path is the one that relies on `inFlight`. The guard is correct either way —
-  `runNow` and `handleDue` both call it — but a change there is only observable through the
-  inbox today.
-  not corrected when the cap moved.
+- **`deliver()`'s charge guard is reached by two callers that answer differently.** `handleDue`
+  arrives at it after its own overlap check, so for a scheduled fire the guard is a
+  double-check; `runNow` is the caller that depends on it, and the inbox path declines an
+  in-flight run before asking at all. The guard is right either way, but a change to it is only
+  observable through `/schedule run` and the inbox — not through a normal due fire.
+- **Two stages cannot tell a refusal from a run.** `pmctl` and `adminCommands` answer only
+  "handled", so a scheduled `/pmctl rm …` that stops at the admin gate still consumes one of its
+  `times`, while the identical shape in `groupEnable` or `slashCommands` no longer does. Splitting
+  them means changing what the controller and the pure module return (`CommandVerdict` through
+  every verb of `PmctlController`, a `refused` bit on `AdminCommandResult`); the verdict itself is
+  already in place for them to report into.

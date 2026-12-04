@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ScheduleClock, STUCK_RUN_MS } from "../src/schedule/schedule-clock";
+import { FAIL_QUARANTINE_MS, ScheduleClock, STUCK_RUN_MS } from "../src/schedule/schedule-clock";
 import { setLocale } from "../src/i18n";
 import { TaskStore, MAX_TASKS_PER_ROOM, type ScheduledTask } from "../src/schedule/task-store";
 import type { Schedule } from "../src/schedule/schedule-rule";
@@ -262,6 +262,47 @@ describe("ScheduleClock (spec #401)", () => {
     await vi.advanceTimersByTimeAsync(MIN + 10);
     expect(store.byId(boom!.id)!.runs).toBe(0);
     expect(store.byId(other!.id)!.runs).toBe(1);
+    await sick.stop();
+  });
+
+  it("keeps a row that keeps throwing set aside across ticks, then lets it back in", async () => {
+    // 评审 #387 第五轮:`failed` 曾是 `tick()` 里的局部集合 —— 抛错的行留在过去,
+    // `arm()` 取最早到期并用 `Math.max(0, next - now)` 上弦,于是下一轮 tick 以
+    // 0ms 选中同一行、再抛、再 0ms:整座时钟围着一行坏记录空转。上一轮那条
+    // 测试只推进 `MIN + 10`,只看得见一个 tick,看不出这件事。
+    const boom = store.add(makeTask({ nextDueAt: BASE + MIN }))!;
+    const steady = store.add(
+      makeTask({ name: "steady", command: "steady", nextDueAt: BASE + MIN, schedule: { kind: "interval", every: "1m", everyMs: MIN } })
+    )!;
+    let attempts = 0;
+    let broken = true;
+    const sick = new ScheduleClock(store, async () => true, () => {}, { now: () => Date.now() });
+    const guts = sick as unknown as { handleDue: (task: ScheduledTask, at: number) => Promise<void> };
+    const healthy = guts.handleDue.bind(sick);
+    guts.handleDue = async (task: ScheduledTask, at: number) => {
+      if (task.id === boom!.id) {
+        attempts++;
+        if (broken) throw new Error("boom");
+      }
+      return await healthy(task, at);
+    };
+    await sick.start();
+
+    // 好几个 tick 之后仍然只有一次:隔离是实例级的,不随 tick 遗忘。
+    await vi.advanceTimersByTimeAsync(MIN + 10);
+    expect(attempts).toBe(1);
+    await vi.advanceTimersByTimeAsync(5 * MIN);
+    expect(attempts).toBe(1);
+    // 而别的任务照被服务:被隔离的是一行,不是整座时钟。(不比 `runs`:注入没有
+    // agent_end,不叠加规则本来就会跳过后面的触发 —— 这里要看的正是调度本身。)
+    expect(store.byId(steady.id)!.runs).toBe(1);
+    expect(store.byId(steady.id)!.nextDueAt!).toBeGreaterThan(BASE + 5 * MIN);
+
+    // 窗口过去后它自己回来 —— 抛错可能是瞬时的(一次写盘、一次网络抖动)。
+    broken = false;
+    await vi.advanceTimersByTimeAsync(FAIL_QUARANTINE_MS + MIN);
+    expect(attempts).toBeGreaterThanOrEqual(2);
+    expect(store.byId(boom!.id)!.runs).toBe(1);
     await sick.stop();
   });
 

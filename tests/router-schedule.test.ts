@@ -21,7 +21,7 @@ const MIN = 60_000;
 const HOUR = 3_600_000;
 
 describe("/schedule and scheduled fires (spec #401)", () => {
-  let dir: string;
+  const dirs: string[] = [];
   let store: TaskStore;
   let clock: ScheduleClock;
   let router: MessageRouter;
@@ -30,10 +30,12 @@ describe("/schedule and scheduled fires (spec #401)", () => {
   let injected: ScheduledTask[];
   let logs: string[];
 
-  beforeEach(() => {
-    vi.useFakeTimers();
-    vi.setSystemTime(BASE);
-    dir = mkdtempSync(join(tmpdir(), "pi-courier-schedule-router-"));
+  /** One bridge: a real router, a real clock, and the real fire mapping between
+   *  them. `fixture` reaches the router (trusted list, the /login seams) so a test
+   *  can put its creator on the side of a gate that has one. */
+  const makeHarness = (fixture: Parameters<typeof makeRouterFixture>[0] = {}) => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-courier-schedule-router-"));
+    dirs.push(dir);
     replies = [];
     injected = [];
     logs = [];
@@ -68,12 +70,18 @@ describe("/schedule and scheduled fires (spec #401)", () => {
       (chatId, transport, text) => sendReply(chatId, transport, text),
       { now: () => Date.now() }
     );
-    router = makeRouterFixture({ rpc, sendReply, extra: { schedules: { store, clock } } }).router;
+    router = makeRouterFixture({ rpc, sendReply, ...fixture, extra: { schedules: { store, clock }, ...fixture.extra } }).router;
+  };
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(BASE);
+    makeHarness();
   });
 
   afterEach(() => {
     vi.useRealTimers();
-    rmSync(dir, { recursive: true, force: true });
+    for (const one of dirs.splice(0)) rmSync(one, { recursive: true, force: true });
   });
 
   const lastReply = () => replies.at(-1)!.text;
@@ -262,5 +270,68 @@ describe("/schedule and scheduled fires (spec #401)", () => {
     await vi.advanceTimersByTimeAsync(MIN + 1);
     expect(injected).toHaveLength(0);
     expect(store.list()).toHaveLength(0);
+  });
+
+  it("a fire whose command the bridge refused charges no run and says it was refused", async () => {
+    // 评审 #387 第五轮:`executes` 是阶段级标记,命令面里的拒绝/用法回执一度被
+    // 当成「桥执行了命令」记账 —— `/bash`(未带命令)只换来一句用法行,却烧掉
+    // 一次运行:`times: 1` 的任务在一次「用法不对」之后静默退休,`/schedule show`
+    // 里连拒绝的原因都查不到。
+    const task = seed({ command: "/bash", times: 1, nextDueAt: BASE + MIN, schedule: { kind: "interval", every: "1m", everyMs: MIN } });
+    clock.resync();
+    await vi.advanceTimersByTimeAsync(MIN + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    const row = store.byId(task.id)!;
+    expect(prompt).not.toHaveBeenCalled();
+    expect(row.runs).toBe(0);
+    expect(row.done).toBe(false);
+    // 不是「创建者未受信任」,也不是「阶段抢走了触发」:那两句会把人带去查名单。
+    expect(row.lastError).toContain("命令在执行前就被拒绝");
+    expect(row.lastError).toContain("slashCommands");
+    expect(row.lastError).not.toContain("未受信任");
+    // 房间收到的是用法行,不是「跑完了」。
+    expect(replies.some((reply) => reply.text.includes("/bash <shell 命令>"))).toBe(true);
+    expect(replies.some((reply) => reply.text.includes("已跑完"))).toBe(false);
+    expect(logs.some((line) => line.includes('was refused by stage "slashCommands"'))).toBe(true);
+  });
+
+  it("a /login the bridge ran is charged; a /login it refused is not", async () => {
+    // 评审 #387 第五轮:`login` 阶段连 `executes` 都没标,跑成的 `/login` 因此
+    // 落到「什体都没跑」那行;而 `handleLoginFamily` 对 forbidden / roomRestricted /
+    // 用法回绝也一样回 true —— 两者在判决上长得分不开。现在分成两边:跑成的记
+    // 一轮(房间拿到了效果,`times` 要管住它),被拒的不记,并写下拒绝原因。
+    const login = {
+      listProviders: vi.fn(async () => {}),
+      startLogin: vi.fn(async () => {}),
+      logout: vi.fn(async () => {}),
+      authStatus: vi.fn(async () => {})
+    };
+    makeHarness({ trusted: ["matrix:@barry:server", "matrix:@rosa:server"], login: login as never });
+    const one = (overrides: Partial<ScheduledTask>) =>
+      seed({ nextDueAt: BASE + MIN, schedule: { kind: "interval", every: "1m", everyMs: MIN }, ...overrides });
+
+    // 管理员的 `/auth` —— 桥自己跑了这条命令并回了房间。
+    const ran = one({ command: "/auth" });
+    clock.resync();
+    await vi.advanceTimersByTimeAsync(MIN + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(login.authStatus).toHaveBeenCalledTimes(1);
+    expect(store.byId(ran.id)!.runs).toBe(1);
+    expect(store.byId(ran.id)!.lastError).toBeUndefined();
+
+    // 同一条命令,换一个受信但非管理员的创建者 —— 房间只收到一句「不行」。
+    // 先拆上一座时钟:它的定时器还上着弦,不然第二次推进会把 barry 那条再跑一遍。
+    clock.stop();
+    makeHarness({ trusted: ["matrix:@barry:server", "matrix:@rosa:server"], login: login as never });
+    const refused = one({ command: "/auth", userId: "matrix:@rosa:server", username: "rosa" });
+    clock.resync();
+    await vi.advanceTimersByTimeAsync(MIN + 1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(login.authStatus).toHaveBeenCalledTimes(1); // 第二次根本没被执行
+    const row = store.byId(refused.id)!;
+    expect(row.runs).toBe(0);
+    expect(row.done).toBe(false);
+    expect(row.lastError).toContain("命令在执行前就被拒绝");
+    expect(row.lastError).toContain("login");
   });
 });
