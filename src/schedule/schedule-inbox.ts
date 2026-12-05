@@ -51,6 +51,11 @@ const ACK_ROTATE_BYTES = 128 * 1024;
 /** Bound on remembered uuids (36 chars each). */
 const SEEN_UUID_CAP = 500;
 
+/** How many read/apply/rewrite passes one drain makes before it leaves the rest
+ *  of the file to the sweep. A child that appends faster than we apply is not a
+ *  case to win against, it is a case to stay honest about. */
+const DRAIN_PASSES = 8;
+
 /** A tool-side request, as written by `extensions/scheduler.ts`. */
 export interface ScheduleRequest {
   uuid: string;
@@ -196,27 +201,44 @@ export class ScheduleInbox {
   }
 
   /** One file, one instance. A trailing line without a newline is a write still in
-   *  flight, so it stays for the next drain instead of being read as corrupt. */
+   *  flight, so it stays for the next drain instead of being read as corrupt.
+   *
+   *  Draining is a read-modify-write while the child appends, so the rewrite may
+   *  only drop bytes that were actually applied. Each pass applies the complete
+   *  lines it read and then re-stats the file before rewriting: a line the child
+   *  appended while we were applying was in neither the read nor the tail, and it
+   *  used to vanish with no store entry, no ack and no rejection log. It now keeps
+   *  its bytes and gets its own pass (bounded by `DRAIN_PASSES`, with the 15 s
+   *  sweep as the backstop). Already-applied requests are safe to re-read — the
+   *  `seen` ledger drops them (review #387, round 6). */
   private drainFile(file: string, instanceKey: string): void {
-    const raw = fs.readFileSync(file, "utf8");
-    if (raw.length === 0) return;
-    const lines = raw.split("\n");
-    const tail = raw.endsWith("\n") ? "" : (lines.pop() ?? "");
-    for (const line of lines) {
-      const text = line.trim();
-      if (!text) continue;
-      const parsed = parseRequest(text, this.now());
-      if (!parsed.ok) {
-        this.reject(text, parsed.reason);
-        continue;
+    for (let pass = 0; pass < DRAIN_PASSES; pass++) {
+      const raw = fs.readFileSync(file, "utf8");
+      if (raw.length === 0) return;
+      const lines = raw.split("\n");
+      const tail = raw.endsWith("\n") ? "" : (lines.pop() ?? "");
+      for (const line of lines) {
+        const text = line.trim();
+        if (!text) continue;
+        const parsed = parseRequest(text, this.now());
+        if (!parsed.ok) {
+          this.reject(text, parsed.reason);
+          continue;
+        }
+        if (this.seen.has(parsed.request.uuid)) continue;
+        const ack = this.apply(instanceKey, parsed.request);
+        this.ack(parsed.request.uuid, ack.ok, ack.text);
+        this.remember(parsed.request.uuid);
       }
-      if (this.seen.has(parsed.request.uuid)) continue;
-      const ack = this.apply(instanceKey, parsed.request);
-      this.ack(parsed.request.uuid, ack.ok, ack.text);
-      this.remember(parsed.request.uuid);
+      if (tail === raw) return; // only a partial line: nothing was consumed
+      // Nothing landed since the read? Then, and only then, rewrite the tail.
+      if (fs.statSync(file).size === Buffer.byteLength(raw)) {
+        fs.writeFileSync(file, tail, { mode: 0o600 });
+        return;
+      }
+      logger.debug(`schedule inbox: ${file} grew during drain, taking another pass`);
     }
-    if (tail === "") fs.writeFileSync(file, "", { mode: 0o600 });
-    else if (tail !== raw) fs.writeFileSync(file, tail, { mode: 0o600 });
+    logger.warn(`schedule inbox: ${file} kept growing through ${DRAIN_PASSES} passes; the rest waits for the next sweep`);
   }
 
   /** Apply one request and answer with the text the tool reports. */
@@ -269,9 +291,12 @@ export class ScheduleInbox {
           this.deps.store.update(row.id, (entry) => {
             entry.enabled = true;
           });
-          // Re-derive the next fire when the row has none (paused past its own
-          // horizon), otherwise just re-arm the clock around it.
-          if (row.nextDueAt === undefined && !row.done) this.deps.clock.trackAdded(row.id);
+          // Re-derive the next fire when the row has none *or* its stored fire is
+          // already past: a row paused across its own interval would otherwise arm
+          // at 0 ms and deliver one late run, and the rule is that missed fires are
+          // skipped, never delivered late (review #387, round 6).
+          const stale = row.nextDueAt === undefined || row.nextDueAt <= this.now();
+          if (stale && !row.done) this.deps.clock.trackAdded(row.id);
           else this.deps.clock.resync();
         }, "schedule.tool.enabled");
       case "disable":

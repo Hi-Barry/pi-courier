@@ -117,6 +117,11 @@ function parseField(token: string, spec: FieldSpec): number[] | string {
         to = spec.max;
       }
     }
+    // A weekday range that ends on Sunday means the *end of the week*, not a
+    // step back to the start: `SAT-SUN` is Sat and Sun, the way every cron
+    // spells it. Only a resolved 0 at the end of a weekday range gets the 7
+    // reading, so `5-1` stays the typo it is (review #387, round 6).
+    if (spec.name === "day-of-week" && to === 0 && from > 0) to = 7;
     if (from > to) return `${spec.name}: range "${rangePart}" runs backwards`;
     for (let value = from; value <= to; value += step) {
       // A star over the weekday field spans 0-7 in some crontabs; 7 is Sunday, so
@@ -131,7 +136,10 @@ function parseField(token: string, spec: FieldSpec): number[] | string {
 }
 
 /** Resolve one value: numeric, or a three-letter name for the two fields that
- *  have names. Weekday 7 normalises to Sunday (0). */
+ *  have names. Weekday 7 stays 7 here on purpose — it is a legal bound, and
+ *  normalising before the range comparison is what made `1-7` look like it ran
+ *  backwards and `0-7` look like Sunday (review #387, round 6). The mapping to
+ *  Sunday happens when the selected values are collected. */
 function resolveValue(token: string, spec: FieldSpec): number | string {
   let value: number;
   const named = spec.names?.[token.toUpperCase()];
@@ -142,7 +150,6 @@ function resolveValue(token: string, spec: FieldSpec): number | string {
   } else {
     return `"${token}" is not a number${spec.names ? " or a name" : ""}`;
   }
-  if (spec.name === "day-of-week" && value === 7) value = 0;
   if (value < spec.min || value > spec.max) {
     return `${token} is outside ${spec.name} (${spec.min}-${spec.max})`;
   }

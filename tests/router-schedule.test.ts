@@ -25,6 +25,7 @@ describe("/schedule and scheduled fires (spec #401)", () => {
   let store: TaskStore;
   let clock: ScheduleClock;
   let router: MessageRouter;
+  let rpc: PiRpc;
   let replies: Array<{ chatId: string; transport: string; text: string }>;
   let prompt: ReturnType<typeof vi.fn>;
   let injected: ScheduledTask[];
@@ -41,7 +42,7 @@ describe("/schedule and scheduled fires (spec #401)", () => {
     logs = [];
     prompt = vi.fn().mockResolvedValue(undefined);
 
-    const rpc = {
+    rpc = {
       prompt,
       getState: vi.fn().mockResolvedValue({ isStreaming: false, model: { id: "m" }, pendingMessageCount: 0 }),
       label: undefined,
@@ -103,6 +104,58 @@ describe("/schedule and scheduled fires (spec #401)", () => {
     if (Object.keys(overrides).length > 0) store.update(created.id, (row) => Object.assign(row, overrides));
     return store.byId(created.id)!;
   };
+
+  it("releases a fire's in-flight mark when the room's run ends, so the next occurrence still fires", async () => {
+    // Single-project mode is the case the release used to miss: the room's process is
+    // never pinned, so the final `turn_end` deletes its binding and `agent_end` arrives
+    // with no reply target — the hook never ran, the mark stayed, and every interval
+    // under the stuck window was skipped as an overlap until 60 minutes had passed
+    // (review #387, round 6).
+    makeHarness({ extra: { onRunSettled: (chatId: string) => clock.markRunFinished(chatId) } });
+    const task = seed({ schedule: { kind: "interval", every: "5m", everyMs: 5 * MIN }, nextDueAt: BASE + 5 * MIN });
+    clock.resync();
+    await vi.advanceTimersByTimeAsync(5 * MIN + 1);
+    expect(prompt).toHaveBeenCalledTimes(1);
+    expect(store.byId(task.id)!.runs).toBe(1);
+
+    // The room's answer, in the order the bridge really sees it.
+    router.handleEvent(
+      { type: "turn_end", message: { role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" } } as never,
+      rpc
+    );
+    router.handleEvent({ type: "agent_end", willRetry: false } as never, rpc);
+
+    await vi.advanceTimersByTimeAsync(5 * MIN + 1);
+    expect(prompt).toHaveBeenCalledTimes(2);
+    expect(store.byId(task.id)!.runs).toBe(2);
+  });
+
+  it("re-enabling a task paused past its own interval starts from now, without a late run", async () => {
+    const task = seed({ schedule: { kind: "interval", every: "1h", everyMs: HOUR }, nextDueAt: BASE + HOUR });
+    clock.resync();
+    await router.handleIncoming(makeMsg({ text: "/schedule off 1" }));
+    await vi.advanceTimersByTimeAsync(3 * HOUR);
+
+    await router.handleIncoming(makeMsg({ text: "/schedule on 1" }));
+    await vi.advanceTimersByTimeAsync(MIN);
+
+    // Missed fires are skipped, never delivered late (spec #401): the row restarts on
+    // its own rhythm from this minute, instead of running the fire it slept through.
+    expect(prompt).not.toHaveBeenCalled();
+    expect(store.byId(task.id)!.nextDueAt!).toBeGreaterThan(BASE + 3 * HOUR);
+  });
+
+  it("names the served room only when the message is actually served", async () => {
+    // The marker is how a `schedule_task` issued mid-turn finds its room. A message the
+    // bridge answers by itself, or stops at a gate, used to retitle it on arrival
+    // (review #387, round 6).
+    const served: string[] = [];
+    makeHarness({ extra: { onRoomServed: () => served.push("served") } });
+    await router.handleIncoming(makeMsg({ text: "/schedule list" }));
+    expect(served).toEqual([]);
+    await router.handleIncoming(makeMsg({ text: "summarise the CI failures" }));
+    expect(served).toEqual(["served"]);
+  });
 
   it("lists this room's tasks and nothing else's", async () => {
     seed();

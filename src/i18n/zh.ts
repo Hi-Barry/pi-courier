@@ -161,7 +161,7 @@ const zh = {
   "cmd.schedule.unavailable": "❌ 定时任务未装配(状态目录不可用)。",
   "cmd.schedule.usage":
     "用法: /schedule list | show <id> | rm <序号> | on|off <序号> | silent <序号> | run <序号>\n" +
-    "建任务直接跟 pi 说(例:「每个工作日 9 点汇总一次 CI」);手打规则见 /schedule usage。",
+    "建任务直接跟 pi 说(例:「每个工作日 9 点汇总一次 CI」)。",
   "cmd.schedule.list.header": "⏰ 本房间的定时任务:\n{lines}",
   "cmd.schedule.list.empty": "💤 本房间没有定时任务。直接跟我说想要什么规律就对了。",
   "cmd.schedule.list.item":

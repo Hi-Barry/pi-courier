@@ -403,7 +403,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // hot path in this codebase.
   const roomRequesters = new Map<string, { userId: string; username: string; transport: string; isGroupChat: boolean }>();
   let servingRoom: { chatId: string; transport: string; updatedAt: number } | undefined;
-  const noteRoomActivity = (msg: ExternalMessage): void => {
+  /** Who last spoke in this room — a fact, recorded for every inbound message: the
+   *  scheduler asks it who set a task, whether or not the room ends up being served. */
+  const noteSpeaker = (msg: ExternalMessage): void => {
     roomRequesters.set(msg.chatId, {
       userId: msg.userId,
       username: msg.username,
@@ -412,6 +414,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       // (猜错就是触发静默消失在闸门里,spec #401 实测踩过)。
       isGroupChat: msg.isGroupChat
     });
+  };
+  /** Which room the shared default process is serving. Only a message the bridge takes
+   *  to a prompt may move it (`onRoomServed`): a message stopped by a gate, answered by
+   *  the bridge itself, or replayed out of the backlog used to retitle the instance, and
+   *  a `schedule_task` issued during room A's turn was filed in room B under B's last
+   *  speaker (review #387, round 6). */
+  const markServingRoom = (msg: ExternalMessage): void => {
     // 只有真正由共享 default 进程服务的房间才能撑这位「我现在在服务谁」。
     // 项目房有自己的 pi 进程(收件箱文件名就是房间号),它一说话就把 marker
     // 抢走,会把共享房里的定时任务错误地登记到项目房里 —— 实测:DM 里的一分钟
@@ -721,11 +730,11 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     (task) =>
       fireScheduledTask(task, {
         handleIncoming: (msg) => {
-          // 触发就是那一房的一回合:marker 要跟着走。共享实例里,`schedule_task`
+          // 触发就是那一房的一回合:说话人的记录要跟着走;marker 只跟真被服务的消息走(onRoomServed)。共享实例里,`schedule_task`
           // 读的就是这个 marker 决定新任务登记到哪一房 —— 触发不刷新的话,A 房里
           // 的一次触发会让工具把任务登记进最后有人说话的那间 B,并以 B 的发言人
           // 身份运行(评审 #387)。
-          noteRoomActivity(msg);
+          noteSpeaker(msg);
           return router.handleIncoming(msg);
         },
         messageFor: scheduledTaskMessage,
@@ -849,6 +858,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     schedules: { store: scheduleStore, clock: scheduleClock },
     // run 收尾释放任务的在途标记 —— no-overlap 规则的释放点。
     onRunSettled: (chatId) => scheduleClock.markRunFinished(chatId),
+    // 共享实例服务对象的 marker:只有真被送去 prompt 的消息才能搬它(评审 #387 第六轮)。
+    onRoomServed: markServingRoom,
     queueSnapshots,
     audit: auditLog,
     // /update 热更新(桥自更新 spec §8):编排器经 router 的 slashCommands
@@ -882,8 +893,8 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
 
   matrix?.onMessage((msg) => {
     // 谁在这间房说话、共享进程正在服务哪间房 —— 调度器用它回答「这条任务是
-    // 谁定的」与「这个请求来自哪间房」(spec #401)。
-    noteRoomActivity(msg);
+    // 谁定的」(「现在服务哪间房」改到真要 prompt 时才刷)(spec #401)。
+    noteSpeaker(msg);
     router.handleIncoming(msg).catch((err) => {
       logger.error("❌ message handling error:", errorMessage(err));
     });
@@ -984,15 +995,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   await reminderClock.start().catch((err: unknown) => {
     logger.warn(`reminder clock failed to start: ${errorMessage(err)}`);
   });
-  // 调度器(spec #401):先装钟(错过的一概跳过并汇成一行),再开信箱。
-  // 信箱自己听文件系统事件,再加一把兼顶扫 — — watcher 挂了也不会「工具
-  // 写了没人收」。
-  await scheduleClock.start().catch((err: unknown) => {
-    logger.warn(`schedule clock failed to start: ${errorMessage(err)}`);
-  });
-  scheduleInbox.start();
-  const scheduleDrainSweep = setInterval(() => scheduleInbox.drain(), 15_000);
-  scheduleDrainSweep.unref();
   if (roomOps) {
     const spaceResult = await ensureSpaceAndManagementRoom({ roomOps, store, sendReply });
     if (spaceResult === "degraded") startup.allowAdoption();
@@ -1022,6 +1024,20 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     releaseLock(layout.lockPath);
     process.exit(1);
   }
+  // spec #401: the scheduler arms only after the pi RPC is up — a row due inside the
+  // old window fired into a mailbox nobody had opened, recorded `sendFailed`, and spent
+  // the occurrence (review #387, round 6). `start()` derives from *now*, so starting
+  // later accounts more as missed and never replays a fire.
+  // 调度器(spec #401):先装钟(错过的一概跳过并汇成一行),再开信箱。
+  // 信箱自己听文件系统事件,再加一把兼顶扫 — — watcher 挂了也不会「工具
+  // 写了没人收」。
+  await scheduleClock.start().catch((err: unknown) => {
+    logger.warn(`schedule clock failed to start: ${errorMessage(err)}`);
+  });
+  scheduleInbox.start();
+  const scheduleDrainSweep = setInterval(() => scheduleInbox.drain(), 15_000);
+  scheduleDrainSweep.unref();
+
 
   // ---- crash guard (spec #247 票03) ---------------------------------------------
   // L1 全局兜底:未捕获异常/未处理 Promise 拒绝 → 记录死因 → 尽力向管理房

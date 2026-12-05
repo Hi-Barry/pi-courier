@@ -124,6 +124,16 @@ export interface MessageRouterDeps {
   /** spec #401: 一次 run 收尾(带当时绑定的房间)。调度器用它释放任务的
    *  在途标记 —— 就是 no-overlap 规则的释放点。 */
   onRunSettled?: (chatId: string) => void;
+  /** spec #401: the pipeline names a room when it is about to hand this message to
+   *  an agent — the first `delivers` stage of the run. The scheduler uses it for
+   *  "which room does the shared default process serve", which is what a
+   *  `schedule_task` filed during this turn gets filed under. A message stopped by
+   *  a gate, answered by the bridge itself (no command stage delivers), or replayed
+   *  out of the backlog used to move that marker on arrival, so a task asked for in
+   *  room A was registered in room B under B's last speaker (review #387, round 6).
+   *  Note this is not `needsRpc`: a stage may resolve the process on its way past a
+   *  command without ever serving the message. */
+  onRoomServed?: (msg: ExternalMessage) => void;
   /** Cross-process queue snapshot store (issue #115 stage 2): every mirror
    *  change for a project-room process lands on disk, and the next service
    *  start reports the lost queue (standalone wires the store + startup
@@ -396,8 +406,18 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   // interrupted. Recorded at `turn_start`, dropped when the answer is sent.
   const turnAskers = new WeakMap<PiRpc, string>();
   const bindings = new WeakMap<PiRpc, RoomBinding>();
+  /** The room whose run this process is finishing, kept past the binding. The
+   *  final `turn_end` deletes an unpinned binding and `target` is re-read at the top
+   *  of every event, so `agent_end` normally arrives with no reply target — and in
+   *  single-project mode *every* binding is unpinned, so the run-settled hook (the
+   *  scheduler's no-overlap release point) never ran and a task stayed in flight
+   *  until the stuck window stretched its next occurrence (review #387, round 6).
+   *  Written where a binding is released, read by the settle, and dropped by the
+   *  next bind, so a finished room can never release a later run's mark. */
+  const finishingRunRooms = new WeakMap<PiRpc, string>();
   const bindReplyTarget = (rpc: PiRpc, replyTarget: ReplyTarget, pinned: boolean): void => {
     bindings.set(rpc, { pinned, replyTarget });
+    finishingRunRooms.delete(rpc);
   };
 
   // 瞬态状态(spec #72 票6/C5):队列镜像 + 悬置提问,失效时机自治 ——
@@ -1304,7 +1324,9 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           if (verdict.blocked) {
             await sendReply(ctx.msg.chatId, ctx.msg.transport, t("guest.denied", { command: verdict.command }));
             auditTrail(AUDIT_EVENTS.guestDenied, ctx.msg, `blocked command: ${verdict.command}`);
-            return true;
+            // A named refusal: this stage also carries `deniesCreator`, and `true`
+            // both charged the run and told the room the wrong reason.
+            return REFUSED;
           }
         }
         return false;
@@ -1862,7 +1884,18 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       };
 
       try {
+        // Marked at the first stage that delivers, before it runs: a `schedule_task`
+        // called during the turn has to find this room, and a message that falls
+        // through several delivering stages must still move the marker once.
+        let roomServed = false;
         for (const stage of stages) {
+          // spec #401: from here the message goes to an agent, so the shared default
+          // instance serves this room — the marker a `schedule_task` filed during
+          // the turn is filed under. Nothing before this point may move it.
+          if (stage.delivers && !roomServed) {
+            roomServed = true;
+            deps.onRoomServed?.(msg);
+          }
           const verdict = await stage.handle(ctx);
           if (verdict === NOT_DELIVERED) {
             return { accepted: false, consumedBy: stage.name, deliveryFailed: true };
@@ -2171,7 +2204,12 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         if (!turn.pendingTools && !isErrorTurn && binding && !binding.pinned) {
           const mirror = transient.mirror(rpc);
           const queued = (mirror?.steering.length ?? 0) + (mirror?.followUp.length ?? 0);
-          if (queued === 0) bindings.delete(rpc);
+          if (queued === 0) {
+            // The run is over, but `agent_end` will arrive with no target to name:
+            // hand it the room before the binding goes away.
+            finishingRunRooms.set(rpc, binding.replyTarget.chatId);
+            bindings.delete(rpc);
+          }
         }
         return;
       }
@@ -2230,7 +2268,14 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         const timeline = timelines.get(rpc);
         if (timeline) void timeline.agentEnd(event.willRetry === true);
         // spec #401:调度器的在途标记在这里释放(重试轮不算收尾)。
-        if (event.willRetry !== true && target) deps.onRunSettled?.(target.chatId);
+        // The binding is usually gone by now — see `finishingRunRooms`.
+        if (event.willRetry !== true) {
+          const settled = target?.chatId ?? finishingRunRooms.get(rpc);
+          if (settled) {
+            finishingRunRooms.delete(rpc);
+            deps.onRunSettled?.(settled);
+          }
+        }
         return;
       }
 
@@ -2241,8 +2286,12 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         fallbackStreak.endRetry(rpc);
         const timeline = timelines.get(rpc);
         if (timeline) void timeline.agentEnd(false);
-        // spec #401:同样释放调度器的在途标记。
-        if (target) deps.onRunSettled?.(target.chatId);
+        // spec #401:同样释放调度器的在途标记(同上:绑定可能已经不在)。
+        const settled = target?.chatId ?? finishingRunRooms.get(rpc);
+        if (settled) {
+          finishingRunRooms.delete(rpc);
+          deps.onRunSettled?.(settled);
+        }
         return;
       }
 

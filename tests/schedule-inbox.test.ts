@@ -29,6 +29,9 @@ describe("ScheduleInbox (spec #401)", () => {
   let serving: string | undefined;
   let admin = ADMIN;
   let guest = false;
+  // The guest stub records whose identity it was asked about: the rule judges the
+  // stored requester, never a claim inside the request (review #387 nit).
+  let guestVerdicts: string[] = [];
 
   const deps = () => ({
     inboxDir: paths.inboxDir,
@@ -58,7 +61,10 @@ describe("ScheduleInbox (spec #401)", () => {
         : chatId === ADMIN
           ? { userId: "matrix:@admin-person:server", username: "admin-person" }
           : undefined,
-    isGuestRequester: () => guest,
+    isGuestRequester: (userId: string) => {
+      guestVerdicts.push(userId);
+      return guest;
+    },
     now: () => Date.now()
   });
 
@@ -75,6 +81,7 @@ describe("ScheduleInbox (spec #401)", () => {
     serving = undefined;
     admin = ADMIN;
     guest = false;
+    guestVerdicts = [];
     inbox = new ScheduleInbox(deps());
   });
 
@@ -245,6 +252,7 @@ describe("ScheduleInbox (spec #401)", () => {
     submit(ROOM, { action: "add", command: "spam every minute", every: "1m" });
     expect(acks()[0]!.ok).toBe(false);
     expect(acks()[0]!.text).toContain("trusted-user");
+    expect(guestVerdicts).toContain("matrix:@barry:server");
     expect(store.listForRoom(ROOM)).toHaveLength(0);
   });
 
@@ -252,6 +260,58 @@ describe("ScheduleInbox (spec #401)", () => {
     submit(ROOM, { action: "self-destruct" });
     expect(store.listForRoom(ROOM)).toHaveLength(0);
     expect(readFileSync(paths.rejectFile, "utf8")).toContain("self-destruct");
+  });
+
+  it("applies a request the child appended while this drain was already running", () => {
+    // The child writes with O_APPEND while the bridge reads and rewrites the same file.
+    // A line landing between the read and the rewrite is in neither the content read nor
+    // the tail, and it used to vanish: no row, no ack, no rejection (review #387, r6).
+    // Plant it where the race happens — inside the apply of the first request.
+    const file = instanceInboxFile(paths, ROOM);
+    const line = (uuid: string, command: string) =>
+      JSON.stringify({ uuid, sentAt: Date.now(), action: "add", command, every: "5m" });
+    writeFileSync(file, `${line("racy-req-1", "first")}\n`, "utf8");
+
+    const realAdd = store.add.bind(store);
+    let planted = false;
+    store.add = (input) => {
+      const row = realAdd(input);
+      if (!planted && row) {
+        planted = true;
+        appendFileSync(file, `${line("racy-req-2", "second")}\n`, "utf8");
+      }
+      return row;
+    };
+    inbox.drain();
+    store.add = realAdd;
+
+    expect(store.listForRoom(ROOM).map((row) => row.command).sort()).toEqual(["first", "second"]);
+    expect(acks().map((entry) => entry.uuid).sort()).toEqual(["racy-req-1", "racy-req-2"]);
+    // The rewrite dropped only what was consumed.
+    expect(readFileSync(file, "utf8")).toBe("");
+  });
+
+  it("re-derives a stale fire when a paused row is enabled through the tool", () => {
+    const created = store.add({
+      name: "morning",
+      chatId: ROOM,
+      transport: "matrix",
+      userId: "matrix:@barry:server",
+      username: "barry",
+      command: "standup notes",
+      schedule: { kind: "interval", every: "1h", everyMs: 3_600_000 },
+      times: 0,
+      silent: false,
+      nextDueAt: BASE - 10 * MIN // paused across its own interval
+    })!;
+    store.update(created.id, (row) => {
+      row.enabled = false;
+    });
+
+    submit(ROOM, { action: "enable", id: created.id });
+
+    // Missed fires are skipped, never delivered late: enabling restarts from now.
+    expect(store.byId(created.id)!.nextDueAt).toBeGreaterThan(BASE);
   });
 
   it("leaves an unrelated file in the inbox alone", () => {

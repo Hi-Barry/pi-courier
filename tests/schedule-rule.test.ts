@@ -211,3 +211,37 @@ describe("normaliseRule (properties)", () => {
     }
   });
 });
+
+
+describe("normaliseRule: a pinned date is bounded like every other shape", () => {
+  // The `year` + month/day branch built a `Date` directly, and `Date` rolls an
+  // out-of-range field into another time instead of failing: `minute: 90` became
+  // 01:30, `hour: 25` became tomorrow, `weekday` was dropped. Both paths now share
+  // the calendar path's bounds (review #387, round 6).
+  it.each([
+    [{ year: 2027, month: 6, day: 1, minute: 90 }, "minute"],
+    [{ year: 2027, month: 6, day: 1, hour: 25 }, "hour"],
+    [{ year: 2027, month: 13, day: 1 }, "month"],
+    [{ year: 2027, month: 6, day: 40 }, "day"]
+  ])("refuses %j and names %s", (input, field) => {
+    const result = normaliseRule(input, NOW);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain(field);
+  });
+
+  it("refuses `weekday` beside a pinned date instead of dropping it", () => {
+    // One pinned date already is one weekday, so `weekday` can only contradict it —
+    // and a silently ignored field is a rule that is not the one asked for.
+    const result = normaliseRule({ year: 2027, month: 6, day: 1, weekday: 3 }, NOW);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("weekday");
+  });
+
+  it("still pins a well-formed anniversary to the minute it names", () => {
+    const schedule = okRule({ year: 2027, month: 6, day: 1, hour: 9, minute: 30 });
+    expect(schedule.kind).toBe("once");
+    if (schedule.kind === "once") {
+      expect(schedule.at).toBe(new Date(2027, 5, 1, 9, 30, 0, 0).getTime());
+    }
+  });
+});

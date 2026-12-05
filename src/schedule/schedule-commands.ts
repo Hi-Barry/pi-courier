@@ -68,9 +68,12 @@ export function bindScheduleCommands(port: ScheduleCommandPort, chatId: string):
       store.update(task.id, (row) => {
         row.enabled = enabled;
       });
-      // A row that lost its next fire (paused past its own horizon) needs the
-      // arithmetic redone, not just an arm.
-      if (enabled && task.nextDueAt === undefined && !task.done) clock.trackAdded(task.id);
+      // Enabling re-derives the next fire when the row has none *or* when its
+      // stored fire is already past. A row paused across its own interval keeps a
+      // stale `nextDueAt`, and arming that runs one late occurrence — the rule is
+      // that missed fires are skipped, never delivered late (review #387, round 6).
+      const stale = task.nextDueAt === undefined || task.nextDueAt <= Date.now();
+      if (enabled && stale && !task.done) clock.trackAdded(task.id);
       else clock.resync();
       return store.byId(task.id);
     },

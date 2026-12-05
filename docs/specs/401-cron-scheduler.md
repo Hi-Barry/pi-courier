@@ -169,9 +169,15 @@ a Matrix room id.
 - **Shared default instance** (single-project mode, or unmapped rooms in multi-project mode):
   one process serves several rooms, and an env captured at spawn would name the first one
   forever. The bridge therefore writes the room it is serving to the file named by
-  `PI_COURIER_SERVING_ROOM` at the same point where it calls `bindReplyTarget()`, and the tool
-  reads it. A tool call always happens during the turn that is currently being served, so the
-  value is right for the same reason the reply binding is right.
+  `PI_COURIER_SERVING_ROOM`, and the tool reads it. A tool call always happens during the turn
+  that is currently being served, so the value is right for the same reason the reply binding is
+  right.
+- **When the marker moves.** At the point the pipeline hands the message to a pi process — the
+  first `delivers` stage of the run — and not before. Arrival is not service: a message stopped
+  by a gate, one the bridge answers itself (no command stage delivers), and one replayed out of
+  the backlog all used to retitle the shared instance, so a `schedule_task` issued during room
+  A's turn was filed in room B under B's last speaker. Nor is `needsRpc`: a stage may resolve a
+  process on its way past a command without ever serving the message (review #387, round 6).
 - **Age is not a rejection reason.** The marker is rewritten on a room *switch*, not per
   message, so an hour-old `updatedAt` is what one room talking to one shared session for an
   hour looks like. A ten-minute cutoff on the reader used to answer "not bound to a room" in
@@ -480,6 +486,30 @@ thing while doing another.
   instance the marker kept naming the last *human* room: a `schedule_task` called during a fire
   in room A filed the new task in room B, under B's last speaker. Injecting a fire now records
   the room it fires into, like any other inbound message.
+- **A fire's run releases its mark in single-project mode.** `onRunSettled` was wired to the
+  reply target, but the final `turn_end` deletes an unpinned binding and every binding is
+  unpinned when there is only one project: the hook never fired, `inFlight` survived to the
+  60-minute stuck sweep, and every interval under it was skipped as an overlap (`every: 5m`
+  became hourly). The room whose run ended is now recorded where the binding is released and the
+  settle reads it from there. No test emitted an `agent_end` before this, which is how it hid.
+- **The spool keeps what it did not consume.** `drainFile` read the whole file, applied the
+  lines, rewrote it — and a line the child appended inside that window was in neither the read
+  nor the tail, so it vanished without a store entry, an ack or a rejection. Each pass now
+  re-reads before rewriting and takes the grown tail; the rewrite drops only what was applied.
+- **Enabling is not a late delivery.** Both surfaces re-derived a row's next fire only when it
+  had none, so a task paused past its own interval came back with a stale `nextDueAt`, armed at
+  0 ms, and ran once late. A stored fire at or before now is treated like no fire.
+- **A pinned date is bounded like any other rule.** The `year` + month/day branch built a `Date`
+  directly, and `Date` rolls rather than fails: `minute: 90` became 01:30, `hour: 25` became
+  tomorrow, `weekday` was dropped. The bounds are the calendar path's, shared now, and
+  `weekday` beside a pinned date is refused instead of ignored. The tool schema carries the same
+  ranges so the model is told before it guesses.
+- **A weekday range may end on 7.** `resolveValue` normalised 7 to Sunday *before* comparing the
+  bounds, so `1-7` and `SAT-SUN` were refused as running backwards and `0-7` narrowed to Sunday.
+  Values are expanded first and mapped to Sunday when they are collected.
+- **The scheduler arms after the RPC does.** A row due inside the startup window fired into a
+  mailbox nobody had opened: `sendFailed`, and the occurrence spent. `clock.start()` now runs
+  after `rpc.start()`; a fire missed in that window is accounted as missed, which is the rule.
 
 ## Tracked after the review, not fixed here
 
@@ -528,9 +558,11 @@ measured; none is on the merge path.
   double-check; `runNow` is the caller that depends on it, and the inbox path declines an
   in-flight run before asking at all. The guard is right either way, but a change to it is only
   observable through `/schedule run` and the inbox — not through a normal due fire.
-- **Two stages cannot tell a refusal from a run.** `pmctl` and `adminCommands` answer only
-  "handled", so a scheduled `/pmctl rm …` that stops at the admin gate still consumes one of its
-  `times`, while the identical shape in `groupEnable` or `slashCommands` no longer does. Splitting
-  them means changing what the controller and the pure module return (`CommandVerdict` through
-  every verb of `PmctlController`, a `refused` bit on `AdminCommandResult`); the verdict itself is
-  already in place for them to report into.
+- **Three stages cannot tell a refusal from a run.** `pmctl`, `adminCommands` and the inner
+  branches of `/mcp` answer only "handled", so a scheduled `/pmctl rm …` that stops at the admin
+  gate, a `/truste …` refused in a non-admin room, or an `/mcp` usage line still consumes one of
+  its `times`, while the identical shape in `groupEnable` or `slashCommands` no longer does.
+  Splitting them means changing what the controller and the pure module return (`CommandVerdict`
+  through every verb of `PmctlController`, a `refused` bit on `AdminCommandResult`, and the ten
+  or so `return true` sites inside `handleMcpCommand`); the verdict itself is already in place for
+  them to report into.

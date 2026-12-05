@@ -98,6 +98,17 @@ function isValid(entry: ScheduledTask): boolean {
   );
 }
 
+/** A short id is only short if it is unused: 24 bits over a few hundred rows collides
+ *  rarely and unrecoverably — one row would shadow another in every `find`. The loop that
+ *  prevents it costs nothing (review #387, round 6). */
+function uniqueId(taken: string[]): string {
+  const used = new Set(taken);
+  for (;;) {
+    const id = randomUUID().slice(0, 6);
+    if (!used.has(id)) return id;
+  }
+}
+
 export class TaskStore {
   private entries: ScheduledTask[] = [];
 
@@ -145,7 +156,7 @@ export class TaskStore {
     if (this.countForRoom(input.chatId) >= MAX_TASKS_PER_ROOM) return undefined;
     const row: ScheduledTask = {
       ...input,
-      id: randomUUID().slice(0, 6),
+      id: uniqueId(this.entries.map((row) => row.id)),
       runs: 0,
       enabled: true,
       done: false,

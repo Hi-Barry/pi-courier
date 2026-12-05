@@ -130,6 +130,11 @@ describe("scheduler extension request spool (spec #401 T07)", () => {
     const request = await readRequest(inbox);
     expect(request).not.toHaveProperty("chatId");
     expect(request).toMatchObject({ action: "list" });
+    // Answer it: the tool parks on the bridge's ack, and a promise left hanging here
+    // outlives the temporary directory it was pointed at (review #387 nit).
+    appendFileSync(acks, `${JSON.stringify({ uuid: request.uuid, ok: true, text: "⏰ nothing scheduled" })}\n`, "utf8");
+    const result = await pending;
+    expect(result.details).toMatchObject({ ok: true, action: "list" });
   });
 
   it("hands a refusal back as a refusal, in the bridge's words", async () => {

@@ -77,6 +77,29 @@ function shapesOf(input: RuleInput): string[] {
 
 type CalendarError = { error: string };
 
+/** The calendar fields and the range each one accepts. Shared by the repeating
+ *  path and the pinned-date path: `Date` rolls `minute: 90` into 01:30 and
+ *  `hour: 25` into the next day instead of failing, and a rule that quietly
+ *  means another time is worse than a refusal (review #387, round 6). */
+const CALENDAR_BOUNDS: Array<[CalendarKey, number, number]> = [
+  ["minute", 0, 59],
+  ["hour", 0, 23],
+  ["day", 1, 31],
+  ["month", 1, 12],
+  ["weekday", 0, 6]
+];
+
+function calendarBoundsError(input: RuleInput): CalendarError | undefined {
+  for (const [field, low, high] of CALENDAR_BOUNDS) {
+    const value = input[field];
+    if (!isFilled(value)) continue;
+    if (!Number.isInteger(value) || value < low || value > high) {
+      return { error: `${field} must be a whole number from ${low} to ${high}, got ${value}` };
+    }
+  }
+  return undefined;
+}
+
 /**
  * Calendar sugar → a cron expression.
  *
@@ -91,20 +114,8 @@ type CalendarError = { error: string };
  * builds a rule that fires more often than the user asked for.
  */
 function calendarToCron(input: RuleInput): { expr: string } | CalendarError {
-  const bounds: Array<[CalendarKey, number, number]> = [
-    ["minute", 0, 59],
-    ["hour", 0, 23],
-    ["day", 1, 31],
-    ["month", 1, 12],
-    ["weekday", 0, 6]
-  ];
-  for (const [field, low, high] of bounds) {
-    const value = input[field];
-    if (!isFilled(value)) continue;
-    if (!Number.isInteger(value) || value < low || value > high) {
-      return { error: `${field} must be a whole number from ${low} to ${high}, got ${value}` };
-    }
-  }
+  const boundsError = calendarBoundsError(input);
+  if (boundsError) return boundsError;
 
   const hasCoarserThanMinute = isFilled(input.hour) || isFilled(input.day) || isFilled(input.weekday) || isFilled(input.month);
   const hasCoarserThanHour = isFilled(input.day) || isFilled(input.weekday) || isFilled(input.month);
@@ -184,6 +195,19 @@ export function normaliseRule(input: RuleInput, now: number): RuleResult {
   // is not something a repeating rule can express.
   if (isFilled(input.year) && (isFilled(input.month) || isFilled(input.day))) {
     if (input.year < 1970 || input.year > 9999) return { ok: false, error: `year must be 1970-9999, got ${input.year}` };
+    // One pinned date already is one weekday, so `weekday` next to it can only
+    // mean a contradiction. Refuse it instead of dropping it silently: the
+    // person asked for two things and one of them was ignored (review #387).
+    if (isFilled(input.weekday)) {
+      return {
+        ok: false,
+        error: `weekday cannot be combined with year + month/day: a pinned date is already one weekday (got weekday=${input.weekday})`
+      };
+    }
+    // Same bounds as the repeating path — below them `Date` would roll the value
+    // into a different hour or day rather than fail (review #387, round 6).
+    const boundsError = calendarBoundsError(input);
+    if (boundsError) return { ok: false, error: boundsError.error };
     const month = isFilled(input.month) ? input.month - 1 : 0;
     const day = isFilled(input.day) ? input.day : 1;
     const stamp = new Date(

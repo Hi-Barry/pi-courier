@@ -169,4 +169,32 @@ describe("hour arithmetic stays local", () => {
     const now = LOCAL(2026, 6, 10, 8, 0);
     expect(nextAfter("0 0 9 * * *", now)).toBe(nextAfter("0 9 * * *", now));
   });
+
+  it("a weekday range that ends on 7 spans to Sunday instead of refusing", () => {
+    // 7 is Sunday (see the file header), so `1-7` is the whole week and `SAT-SUN` is
+    // the weekend. Normalising 7 to 0 before comparing the bounds made `1-7` "run
+    // backwards" and `0-7` Sunday alone (review #387, round 6).
+    const week = parseCron("0 0 * * 1-7");
+    expect(week.ok && week.rule.dows).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    const named = parseCron("0 0 * * SAT-SUN");
+    expect(named.ok && named.rule.dows).toEqual([0, 6]);
+    const every = parseCron("0 0 * * 0-7");
+    expect(every.ok && every.rule.dows).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    const loneSunday = parseCron("0 0 * * 7");
+    expect(loneSunday.ok && loneSunday.rule.dows).toEqual([0]);
+    // A range that walks back over the week is still the typo it looks like, and an
+    // out-of-range bound is still out of range.
+    expect(validateCron("0 0 * * 5-1")).toContain("runs backwards");
+    expect(validateCron("0 0 * * 1-8")).toContain("outside");
+  });
+
+  it("a weekday range ending on 7 fires the days it names", () => {
+    // The value set is one thing; the fire is the promise. 2026-12-02 is a Wednesday,
+    // so `1-7` — the whole week — fires that same evening, and `SAT-SUN` walks
+    // Wed → Sat → Sun instead of stopping on Saturday or jumping to Sunday alone.
+    expect(show(nextAfter("0 9 * * 1-7", LOCAL(2026, 12, 2, 8, 0)))).toBe("2026-12-02 09:00");
+    expect(new Date(nextAfter("0 9 * * SAT-SUN", LOCAL(2026, 12, 2, 8, 0))!).getDay()).toBe(6);
+    expect(new Date(nextAfter("0 9 * * SAT-SUN", LOCAL(2026, 12, 5, 10, 0))!).getDay()).toBe(0);
+    expect(new Date(nextAfter("0 9 * * 7", LOCAL(2026, 12, 2, 8, 0))!).getDay()).toBe(0);
+  });
 });

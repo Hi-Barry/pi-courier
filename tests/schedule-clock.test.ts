@@ -87,13 +87,13 @@ describe("ScheduleClock (spec #401)", () => {
     return next;
   };
 
-  it("arms a new task at its next fire and persists it", () => {
+  it("arms a new task at its next fire and persists it", async () => {
     const task = add();
     expect(task.nextDueAt).toBe(BASE + 5 * MIN);
-    // The number survived the write, so a restart re-arms the same instant.
-    void reload().then((reloaded) => {
-      expect(reloaded.byId(task.id)?.nextDueAt).toBe(BASE + 5 * MIN);
-    });
+    // The number survived the write, so a restart re-arms the same instant. Awaited:
+    // an assertion inside a floating `.then` says nothing at all when it fails.
+    const reloaded = await reload();
+    expect(reloaded.byId(task.id)?.nextDueAt).toBe(BASE + 5 * MIN);
     expect(JSON.parse(readFileSync(file, "utf8"))).toHaveLength(1);
   });
 
