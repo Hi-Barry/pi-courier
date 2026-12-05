@@ -151,14 +151,15 @@
 - **房间独占实例**(绑定的项目房间,或任何受保护房间):桥在 spawn 时就知道房间,于是传
   `PI_COURIER_ROOM_ID`,工具读它。
 - **共享的默认实例**(单工程模式,或多工程模式下未绑定的房间):一个进程服务好几个房间,
-  spawn 时抓到的 env 会永远指着第一个。所以桥在调用 `bindReplyTarget()` 的那个位置,把它正在
-  服务的房间写进 `PI_COURIER_SERVING_ROOM` 指的文件,工具读不到 env 时回退到它。工具调用
-  必然发生在当轮正在被服务的时候,这个值可靠的理由和回复绑定完全相同。
-- **marker 什么时候可以挪。** 管道把消息交给某个 pi 进程的那一刻 —— 本轮第一个 `delivers`
-  阶段开跑 —— 而不是更早。收到不等于被服务:被闸门拦下的消息、桥自己回答的消息(命令族都不
-  deliver)、积压里回放的消息,过去都会在消息到达时给共享实例改名,于是 A 房回合里发的
-  `schedule_task` 被登记到 B 房、挂在 B 的最后发言人名下。`needsRpc` 也不算:一个阶段可以只是
-  路过一条命令时解析了进程,却没服务这条消息(评审 #387 第六轮)。
+  spawn 时抓到的 env 会永远指着第一个。所以桥把它正在服务的房间写进
+  `PI_COURIER_SERVING_ROOM` 指的文件,工具读不到 env 时回退到它。工具调用必然发生在当轮
+  正在被服务的时候,这个值可靠的理由和回复绑定完全相同。
+- **marker 什么时候可以挪。** prompt 真正被房间的 pi 进程接受的那一刻 —— `prompt` 阶段,以及
+  命令面直接调用 `rpc.prompt` / `promptQueued` 的几处(`/queue`、`/interrupt`、未识别斜杠的
+  fallthrough)—— 而不是更早。收到不等于被服务:被闸门拦下的消息、桥自己回答的消息、积压里
+  回放的消息,过去都会在消息到达时给共享实例改名,于是 A 房回合里发的 `schedule_task` 被
+  登记到 B 房、挂在 B 的最后发言人名下。`delivers` 和 `needsRpc` 都不是判据:捕获阶段可以
+  deliver 却不启动回合,命令面则会跳过 `delivers` 直接启动回合(评审 #387 第六、七轮)。
 - **新鲜度不是拒绝的理由。** marker 只在**换房**时重写,不是每条消息都重写;于是一个
   `updatedAt` 一小时前的 marker,正是一个房间同一个共享会话聊了一个小时该有的样子。读取侧
   曾有十分钟的有效期,恰好让这种会话回答「本会话没有绑定房间」——「每 30 分钟」因此根本
@@ -322,7 +323,7 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
 `schedulerSpawnArgs`、逐房间 `schedulerChildEnv`、护栏 `extraAllow` 加上技能目录)。
 115 个用例分布在 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`。
 
-与上文有七处偏差:
+与上文的偏差:
 
 - **只有真正由共享 default 进程服务的房间才能移动 serving-room marker。** 项目房
   跑自己的 pi 进程,收件箱文件名就已经写明房间号;让它改写 marker 等于把共享实例
@@ -332,7 +333,7 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
 
 - **触发沿用房间自己的私聊/群聊判定**, 不再自己推导。初版按「是否项目房或
   管理房」设 `isGroupChat`, 于是在普通群聊房里 `authorizationGate` 把每一次触发
-  都静默吐掉 —— `⏰` 提示到了, 命令却从未进 pi。现在 `noteRoomActivity` 从该房间
+  都静默吐掉 —— `⏰` 提示到了, 命令却从未进 pi。现在 `noteSpeaker` 从该房间
   真实入站消息里记下 `isGroupChat`, 触发直接复用; 本进程还没听过这个房间时先做
   一次 `MatrixProvider.isRoomGroupChat` 查询, 再不成才回退群聊语义。
 
@@ -398,9 +399,9 @@ DST 测试表),以及 **`/schedule edit`**(原地改规则,要有可信的规则
   pi 时抛错也算。注入现在交回一份判决(`{ accepted, reason }`),原因落进 `lastError`;而
   管道结果与「记不记运行」之间的映射只有 `fireScheduledTask` 一份 —— 测的是这份映射本身,
   不是在 fixture 里重写一遍。
-- **触发就是那一房的一个回合。** 触发过去不走 `noteRoomActivity`,于是共享实例里 marker 一直
-  指着最后**开口说话的人**所在那间房:A 房触发时工具调用会把新任务登记到 B、并以 B 的发言人
-  身份运行。现在注入一次触发就像任何一条入站消息那样,先记下它进的是哪间房。
+- **触发就是那一房的一个回合。** 触发过去不走旧的逐消息 `noteRoomActivity`,于是共享实例里
+  marker 一直指着最后**开口说话的人**所在那间房:A 房触发时工具调用会把新任务登记到 B、并以
+  B 的发言人身份运行。现在注入一次触发,和人类 prompt 在同一个时点移动 marker。
 
 ## 评审之后记录在案、本轮不改
 

@@ -165,6 +165,12 @@ export interface SlashCommandContext {
   rpc: PiRpc;
   /** Send a reply back to the originating chat */
   reply: (text: string) => Promise<void>;
+  /** Called right before a prompt is handed to pi — the point the shared
+   *  default instance starts serving this room. The router binds it to the
+   *  serving-room marker; absent in tests that do not care. (Review #387,
+   *  round 7: `delivers` missed `/queue`, `/interrupt` and the unhandled-slash
+   *  fallthrough, which all start turns from the command plane.) */
+  onTurnStarted?: () => void;
   /** Live queue snapshot maintained by the router (queue_update mirror).
    *  Absent/undefined entries mean "no queue seen yet" = empty. */
   queueView?: () => QueueSnapshot | undefined;
@@ -1379,6 +1385,7 @@ export async function handleSlashCommand(
         }
         // Alt+Enter semantics: followUp queue while streaming; an idle session
         // degenerates to a plain prompt upstream (deliberately no state check).
+        ctx.onTurnStarted?.();
         await rpc.promptQueued(args);
         await reply(t("cmd.queue.enqueued"));
         return true;
@@ -1391,6 +1398,7 @@ export async function handleSlashCommand(
         }
         const state = await rpc.requireClient().getState();
         if (!state.isStreaming) {
+          ctx.onTurnStarted?.();
           await rpc.prompt(args);
           await reply(t("cmd.interrupt.idle"));
           return true;
@@ -1401,6 +1409,7 @@ export async function handleSlashCommand(
         const { snapshot, cleared, clearFailed } = await clearQueuesBeforeAbort(rpc, queueView);
         await rpc.requireClient().abort();
         await waitForAgentIdle(rpc.requireClient());
+        ctx.onTurnStarted?.();
         await rpc.prompt(args);
         // 与 /stop 同款钉零(issue #115):清队成功后不等 queue_update 推送。
         if (cleared) setQueueMirror?.({ steering: [], followUp: [] });
@@ -1756,6 +1765,7 @@ export async function handleSlashCommand(
         // itself. Always forward: pi's prompt treats unknown commands as plain
         // text and expands skills/templates, so a whitelist here would break
         // /skill: (skills are never in get_commands).
+        ctx.onTurnStarted?.();
         await rpc.prompt(trimmed);
         return true;
       }

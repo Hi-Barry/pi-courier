@@ -222,6 +222,12 @@ interface StageContext {
   multiProject: boolean;
   /** 懒解析 pi 进程:第一次取用才 spawn,失败回执并抛 RPC_ABORT。 */
   roomRpc: () => Promise<PiRpc>;
+  /** This message is about to start an agent turn. Called once per message, at
+   *  the point the prompt is actually accepted — the prompt stage and the
+   *  command-plane prompt sites (`/queue`, `/interrupt`, unhandled slashes).
+   *  The serving-room marker moves here, not on arrival and not on `delivers`
+   *  (review #387, round 7). */
+  onTurnStarted: () => void;
 }
 
 /** 阶段判决(`NOT_DELIVERED` / `REFUSED`)住在 stage-verdict:命令面
@@ -1488,6 +1494,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           const handled = await handleSlashCommand(ctx.text, {
             rpc,
             reply: async (replyText) => sendReply(ctx.msg.chatId, ctx.msg.transport, replyText),
+            onTurnStarted: ctx.onTurnStarted,
             queueView: () => transient.mirror(rpc),
             setQueueMirror: (snapshot) => transient.setMirror(rpc, snapshot),
             allRpcs: () => projectManager.allRpcs(),
@@ -1775,6 +1782,8 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
                   text: basePrompt,
                 })
               : basePrompt;
+          // The prompt is about to be accepted: from here the room is served.
+          ctx.onTurnStarted();
           await rpc.prompt(gapNote + promptText);
           // 声明在 prompt 成功后烧掉(评审整改):首次触发失败(refund)时,
           // 下次触发仍会补声明 —— 不因一次失败永久哑火。
@@ -1854,6 +1863,18 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       }
 
       let rpcOnce: Promise<PiRpc> | undefined;
+      // spec #401: the shared default instance serves this room from the moment
+      // its prompt is accepted. The marker must move there — not on arrival
+      // (a gate or a bridge-answered command would retitle it) and not at the
+      // first `delivers` stage (a capture stage may never start a turn, while
+      // the command plane starts turns without one). Both halves are routed
+      // through this one idempotent callback (review #387, round 7).
+      let roomServed = false;
+      const markServed = (): void => {
+        if (roomServed) return;
+        roomServed = true;
+        deps.onRoomServed?.(msg);
+      };
       const ctx: StageContext = {
         msg,
         text,
@@ -1861,6 +1882,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         isAuthorized: false,
         isManagementRoom: false,
         multiProject: projectManager.isMultiProject,
+        onTurnStarted: markServed,
         roomRpc: () => {
           // 懒解析(spec #72 票3):pi 进程只为真正需要它的阶段启动——
           // 命令族(附件/pmux 管理命令/登录)不触发 spawn。失败回执后以
@@ -1884,18 +1906,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       };
 
       try {
-        // Marked at the first stage that delivers, before it runs: a `schedule_task`
-        // called during the turn has to find this room, and a message that falls
-        // through several delivering stages must still move the marker once.
-        let roomServed = false;
         for (const stage of stages) {
-          // spec #401: from here the message goes to an agent, so the shared default
-          // instance serves this room — the marker a `schedule_task` filed during
-          // the turn is filed under. Nothing before this point may move it.
-          if (stage.delivers && !roomServed) {
-            roomServed = true;
-            deps.onRoomServed?.(msg);
-          }
           const verdict = await stage.handle(ctx);
           if (verdict === NOT_DELIVERED) {
             return { accepted: false, consumedBy: stage.name, deliveryFailed: true };

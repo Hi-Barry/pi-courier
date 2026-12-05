@@ -70,8 +70,10 @@ Three traps worth knowing:
 
 - **Missed fires are skipped, never run late.** If the bridge was down at 09:00, the run
   does not happen at 11:00; the room gets one line saying how many were skipped.
-- **No overlap.** While a task's previous run is still going, its next fire is skipped
-  with one notice line. A slow task cannot pile up on its room.
+- **No overlap for agent turns.** While a task's previous run is still going, its next fire is
+  skipped with one notice line. A slow task cannot pile up on its room. A fire the bridge
+  answers itself (a `!` command, `/pmctl …`) has no agent turn and can overlap its next
+  occurrence.
 - Each fire posts a short `⏰` notice first unless the task is `silent`
   (`/schedule silent <n>`), and the agent's replies after it are the progress feed.
 - A task can never outrank the person who created it: the fire is injected as them.

@@ -172,12 +172,15 @@ a Matrix room id.
   `PI_COURIER_SERVING_ROOM`, and the tool reads it. A tool call always happens during the turn
   that is currently being served, so the value is right for the same reason the reply binding is
   right.
-- **When the marker moves.** At the point the pipeline hands the message to a pi process — the
-  first `delivers` stage of the run — and not before. Arrival is not service: a message stopped
-  by a gate, one the bridge answers itself (no command stage delivers), and one replayed out of
-  the backlog all used to retitle the shared instance, so a `schedule_task` issued during room
-  A's turn was filed in room B under B's last speaker. Nor is `needsRpc`: a stage may resolve a
-  process on its way past a command without ever serving the message (review #387, round 6).
+- **When the marker moves.** At the point a prompt is actually accepted by the room's pi
+  process — the `prompt` stage, and the command-plane sites that call `rpc.prompt` /
+  `promptQueued` (`/queue`, `/interrupt`, and the unhandled-slash fallthrough) — and not
+  before. Arrival is not service: a message stopped by a gate, one the bridge answers itself,
+  and one replayed out of the backlog all used to retitle the shared instance, so a
+  `schedule_task` issued during room A's turn was filed in room B under B's last speaker.
+  Neither `delivers` nor `needsRpc` is the test: a capture stage may deliver without starting
+  a turn, and the command plane starts turns without a `delivers` stage (review #387,
+  rounds 6-7).
 - **Age is not a rejection reason.** The marker is rewritten on a room *switch*, not per
   message, so an hour-old `updatedAt` is what one room talking to one shared session for an
   hour looks like. A ten-minute cutoff on the reader used to answer "not bound to a room" in
@@ -384,7 +387,7 @@ wiring (`schedulerSpawnArgs` on every instance, per-room
 `schedulerChildEnv`, guard `extraAllow` += the skills dir). 115 tests in
 `tests/{cron,schedule-rule,schedule-clock,schedule-inbox,router-schedule,guest-policy}.test.ts`.
 
-Seven deltas from the text above:
+Deltas from the text above:
 
 - **Only rooms served by the shared default process may move the serving-room
   marker.** Project rooms run their own pi process, whose inbox file name already
@@ -397,7 +400,7 @@ Seven deltas from the text above:
 - **A fire copies the room's own DM/group verdict**, it does not derive one. The
   first version set `isGroupChat` from "is this a project or management room", and
   in a plain group room `authorizationGate` then dropped every fire silently — the
-  `⏰` notice arrived, the command never reached pi. `noteRoomActivity` now records
+  `⏰` notice arrived, the command never reached pi. `noteSpeaker` now records
   `isGroupChat` from each room's real inbound envelope, a fire reuses it, and a
   room the process has not heard from yet gets one `MatrixProvider.isRoomGroupChat`
   lookup before falling back to group semantics.
@@ -482,10 +485,10 @@ thing while doing another.
   verdict (`{ accepted, reason }`), the reason travels into `lastError`, and
   `fireScheduledTask` is now the single mapping between a pipeline outcome and what the clock
   charges — tested at the mapping, not copied into a fixture.
-- **A fire is a turn in its room.** It never went through `noteRoomActivity`, so in a shared
-  instance the marker kept naming the last *human* room: a `schedule_task` called during a fire
-  in room A filed the new task in room B, under B's last speaker. Injecting a fire now records
-  the room it fires into, like any other inbound message.
+- **A fire is a turn in its room.** It never went through the old per-message
+  `noteRoomActivity`, so in a shared instance the marker kept naming the last *human* room: a
+  `schedule_task` called during a fire in room A filed the new task in room B, under B's last
+  speaker. Injecting a fire now moves the marker at the same point a human prompt does.
 - **A fire's run releases its mark in single-project mode.** `onRunSettled` was wired to the
   reply target, but the final `turn_end` deletes an unpinned binding and every binding is
   unpinned when there is only one project: the hook never fired, `inFlight` survived to the

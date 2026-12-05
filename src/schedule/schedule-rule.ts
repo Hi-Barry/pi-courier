@@ -194,6 +194,7 @@ export function normaliseRule(input: RuleInput, now: number): RuleResult {
   // `year` together with month/day pins an exact one-shot date, because "in 2027"
   // is not something a repeating rule can express.
   if (isFilled(input.year) && (isFilled(input.month) || isFilled(input.day))) {
+    if (!Number.isInteger(input.year)) return { ok: false, error: `year must be a whole number, got ${input.year}` };
     if (input.year < 1970 || input.year > 9999) return { ok: false, error: `year must be 1970-9999, got ${input.year}` };
     // One pinned date already is one weekday, so `weekday` next to it can only
     // mean a contradiction. Refuse it instead of dropping it silently: the

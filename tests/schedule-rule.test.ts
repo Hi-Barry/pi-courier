@@ -136,6 +136,14 @@ describe("normaliseRule: calendar sugar", () => {
     expect(schedule.kind).toBe("once");
     if (schedule.kind === "once") expect(schedule.at).toBe(new Date(2027, 2, 1, 0, 0, 0, 0).getTime());
   });
+
+  it("refuses a fractional year instead of letting Date truncate it", () => {
+    // The schema says integer, but the rule module is the other door: Date would
+    // silently turn 2027.5 into 2027 (review #387, round 6 follow-up).
+    const result = normaliseRule({ year: 2027.5, month: 3, day: 1 }, NOW);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain("whole number");
+  });
 });
 
 describe("normaliseRule: one-shot", () => {

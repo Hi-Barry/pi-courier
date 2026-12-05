@@ -44,6 +44,7 @@ describe("/schedule and scheduled fires (spec #401)", () => {
 
     rpc = {
       prompt,
+      promptQueued: vi.fn().mockResolvedValue(undefined),
       getState: vi.fn().mockResolvedValue({ isStreaming: false, model: { id: "m" }, pendingMessageCount: 0 }),
       label: undefined,
       onEvent: vi.fn()
@@ -145,16 +146,19 @@ describe("/schedule and scheduled fires (spec #401)", () => {
     expect(store.byId(task.id)!.nextDueAt!).toBeGreaterThan(BASE + 3 * HOUR);
   });
 
-  it("names the served room only when the message is actually served", async () => {
-    // The marker is how a `schedule_task` issued mid-turn finds its room. A message the
-    // bridge answers by itself, or stops at a gate, used to retitle it on arrival
-    // (review #387, round 6).
+  it("names the served room only when the message actually starts a turn", async () => {
+    // The marker is how a `schedule_task` issued mid-turn finds its room. A message
+    // the bridge answers by itself, or stops at a gate, used to retitle it on
+    // arrival; a command-plane turn (`/queue`) used to be missed entirely
+    // (review #387, rounds 6-7).
     const served: string[] = [];
-    makeHarness({ extra: { onRoomServed: () => served.push("served") } });
+    makeHarness({ extra: { onRoomServed: (msg) => served.push(msg.chatId) } });
     await router.handleIncoming(makeMsg({ text: "/schedule list" }));
     expect(served).toEqual([]);
+    await router.handleIncoming(makeMsg({ text: "/queue summarise the CI failures" }));
+    expect(served).toEqual(["!dm:server"]);
     await router.handleIncoming(makeMsg({ text: "summarise the CI failures" }));
-    expect(served).toEqual(["served"]);
+    expect(served).toEqual(["!dm:server", "!dm:server"]);
   });
 
   it("lists this room's tasks and nothing else's", async () => {
