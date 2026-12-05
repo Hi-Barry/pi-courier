@@ -66,6 +66,10 @@ describe("PmctlController", () => {
       suspendProject: vi.fn().mockImplementation((roomId: string) => {
         suspendedRooms.add(roomId);
       }),
+      suspendProjectIfIdle: vi.fn().mockImplementation(async (roomId: string) => {
+        suspendedRooms.add(roomId);
+        return "suspended" as const;
+      }),
       resumeProject: vi.fn().mockImplementation((roomId: string) => {
         suspendedRooms.delete(roomId);
       }),
@@ -1395,7 +1399,7 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
     const dir = mkdtempSync(join(tmpDir, "proj-"));
     pm.registerProject("!room:server", resolve(dir), "proj");
     await handle("/pmctl suspend proj");
-    expect(pm.suspendProject).toHaveBeenCalledWith("!room:server");
+    expect(pm.suspendProjectIfIdle).toHaveBeenCalledWith("!room:server");
     // The reply names the project and its kept workdir.
     expect(replies.at(-1)).toContain("proj");
     expect(replies.at(-1)).toContain(resolve(dir));
@@ -1407,15 +1411,16 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
     const dir = mkdtempSync(join(tmpDir, "proj-"));
     pm.registerProject("!room:server", resolve(dir), "proj");
     await handle("/pmctl suspend !room:server");
-    expect(pm.suspendProject).toHaveBeenCalledWith("!room:server");
+    expect(pm.suspendProjectIfIdle).toHaveBeenCalledWith("!room:server");
   });
 
   it("refuses to suspend while a turn is in flight or messages are queued", async () => {
     const dir = mkdtempSync(join(tmpDir, "proj-"));
     pm.registerProject("!room:server", resolve(dir), "proj");
-    (pm.isRoomBusy as ReturnType<typeof vi.fn>).mockResolvedValueOnce(true);
+    (pm.suspendProjectIfIdle as ReturnType<typeof vi.fn>).mockResolvedValueOnce("busy");
     await handle("/pmctl suspend proj");
-    expect(pm.suspendProject).not.toHaveBeenCalled();
+    // The atomic seam was consulted (not the separate isRoomBusy+stop pair).
+    expect(pm.suspendProjectIfIdle).toHaveBeenCalledWith("!room:server");
     // The refusal tells the operator what to do instead of killing silently.
     expect(replies.at(-1)).toContain("proj");
     expect(replies.at(-1)).toMatch(/\/stop|等待|先 \/stop/);
@@ -1424,14 +1429,15 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
   it("an unreadable busy state is the safe refusal (suspend does not proceed)", async () => {
     const dir = mkdtempSync(join(tmpDir, "proj-"));
     pm.registerProject("!room:server", resolve(dir), "proj");
-    // isRoomBusy never rejects (it catches internally and reports busy), but
-    // the controller must not depend on that: a throwing seam surfaces as a
-    // rejected handle() promise, and the suspend never proceeds.
-    (pm.isRoomBusy as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
+    // suspendProjectIfIdle never rejects (isRoomBusy catches internally and
+    // reports busy), but the controller must not depend on that: a throwing
+    // seam surfaces as a rejected handle() promise, and the suspend never
+    // proceeds to the ok receipt.
+    (pm.suspendProjectIfIdle as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
       throw new Error("rpc gone");
     });
     await expect(handle("/pmctl suspend proj")).rejects.toThrow("rpc gone");
-    expect(pm.suspendProject).not.toHaveBeenCalledWith("!room:server");
+    expect(replies.at(-1)?.match(/suspended|已挂起/)).toBeFalsy();
   });
 
   it("suspend of an unknown project is reported, not a crash", async () => {
@@ -1478,6 +1484,6 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
     // Gate wording (single-project mode), not a suspend — and the manager was
     // never asked to stop anything.
     expect(replies.at(-1)).toContain("单工程模式");
-    expect(pm.suspendProject).not.toHaveBeenCalled();
+    expect(pm.suspendProjectIfIdle).not.toHaveBeenCalled();
   });
 });

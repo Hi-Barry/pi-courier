@@ -511,7 +511,11 @@ export class PmctlController {
         name: projectLabelOf(entry),
         room: roomId,
         workdir: entry.workdir,
-        status: pm.isRunning(roomId) ? t("pmctl.statusRunning") : t("pmctl.statusLazy"),
+        status: pm.isSuspended(roomId)
+          ? t("pmctl.statusSuspended")
+          : pm.isRunning(roomId)
+            ? t("pmctl.statusRunning")
+            : t("pmctl.statusLazy"),
         session: pm.sessionDirFor(roomId),
         presets: presets.join(" · ") || t("pmctl.show.noPresets"),
       })
@@ -790,14 +794,16 @@ export class PmctlController {
       return;
     }
     const [roomId] = found;
-    // Detail 2 of the maintainer review: refuse with a clear reply rather
-    // than silently killing a running answer and its queued messages.
-    const busy = await this.opts.projectManager.isRoomBusy(roomId);
-    if (busy) {
+    // Review blocking item 2 (issue #388): the busy check and the stop must be
+    // atomic — with a separate isRoomBusy() + suspendProject() pair, a message
+    // slipping between them starts a turn the stop then kills. The manager's
+    // suspendProjectIfIdle() takes the suspension lock first and reads the
+    // state inside it, so no turn can start in the check→stop window.
+    const outcome = await this.opts.projectManager.suspendProjectIfIdle(roomId);
+    if (outcome === "busy") {
       await reply(t("pmctl.suspend.busy", { name: projectLabelOf(found[1]) }));
       return;
     }
-    await this.opts.projectManager.suspendProject(roomId);
     await reply(t("pmctl.suspend.ok", { name: projectLabelOf(found[1]), workdir: found[1].workdir }));
   }
 
