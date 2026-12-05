@@ -719,7 +719,7 @@ const en: Record<MessageKey, string> = {
   "pmctl.managementRoomOnly": "❌ /pmctl is only available in the management room (a DM with the bot)",
   "pmctl.matrixOnly": "❌ /pmctl unavailable (Matrix deployments only)",
   "pmctl.adminOnly": "❌ Not allowed (/pmctl is admin-only)",
-  "pmctl.unknownOp": "❌ Unknown operation: {op}\nAvailable: new / list / show / rm / mv / rename",
+  "pmctl.unknownOp": "❌ Unknown operation: {op}\nAvailable: new / list / show / rm / mv / rename / claim / share / wt / bind / unbind / guard / suspend / resume",
   "pmctl.new.usage":
     "Usage: /pmctl new <project name> [path]\nPath is optional: defaults to a same-named directory under the project root (e.g. newapp → ~/Projects/newapp); relative and absolute paths work too.",
   "pmctl.noInviteTarget": "❌ No invite target (no trusted users configured)",

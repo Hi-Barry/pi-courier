@@ -483,21 +483,41 @@ export class ProjectManager {
    *  The suspension promise is also awaited by getProjectRpc so a concurrent
    *  message can never race the stop and double-spawn on the session dir.
    *  Idempotent: suspending a room whose process is not running still marks it
-   *  suspended (the operator asked; /pmctl list should say so). */
+   *  suspended (the operator asked; /pmctl list should say so).
+   *
+   *  Overlapping calls (two /pmctl suspend commands, or the future PR2
+   *  idle-suspend timer racing a manual one) REUSE the in-flight suspension
+   *  instead of overwriting it, and every cleanup deletes only what it owns:
+   *  an overwritten entry would let the first call's finally remove the
+   *  second call's still-pending promise — the getProjectRpc gate would open
+   *  mid-stop and the second call's delete would drop the fresh instance it
+   *  just let spawn. Both ownership guards below close exactly that. */
   async suspendProject(roomId: string): Promise<void> {
+    const inFlight = this.suspending.get(roomId);
+    if (inFlight) {
+      // Already suspending — ride along instead of double-stopping (the
+      // marker is set by the call that owns the suspension).
+      await inFlight;
+      return;
+    }
     const done = (async () => {
       const rpc = this.projectRpcs.get(roomId);
       if (rpc) {
         logger.withLabel(rpc.label).info(`🛑 project pi process suspended (/pmctl suspend; next message starts a fresh instance)`);
         await this.stopWithWarn(rpc);
-        this.projectRpcs.delete(roomId);
+        // Ownership guard (review): delete only the instance this stop
+        // captured — a respawn that sneaked in past a lost race must never
+        // be dropped by a stale delete.
+        if (this.projectRpcs.get(roomId) === rpc) this.projectRpcs.delete(roomId);
       }
     })();
     this.suspending.set(roomId, done);
     try {
       await done;
     } finally {
-      this.suspending.delete(roomId);
+      // Ownership guard (review): a concurrent suspension that replaced this
+      // entry must keep its own gate — never delete a promise you do not own.
+      if (this.suspending.get(roomId) === done) this.suspending.delete(roomId);
     }
     this.suspended.add(roomId);
   }
@@ -526,6 +546,57 @@ export class ProjectManager {
     } catch {
       // State unreadable — treat as busy so the refusal path is the safe one.
       return true;
+    }
+  }
+
+  /** Suspend-if-idle as ONE atomic step (review blocking item 2, issue #388):
+   *  the busy check and the stop must share the suspension lock, or a message
+   *  that slips between `await isRoomBusy()` and `suspendProject()` starts a
+   *  turn that the stop then kills — the exact "silently kill a running
+   *  answer" the spec forbids. The lock is taken FIRST, then the state read
+   *  happens inside it: a message arriving during the check waits on the gate
+   *  in getProjectRpc, so no turn can start inside the check→stop window.
+   *  Busy → the gate is released WITHOUT stopping and the room stays exactly
+   *  as it was ("not suspended"). Unreadable state counts as busy (safe side).
+   *  An in-flight suspension is awaited, never overwritten (blocking item 1). */
+  async suspendProjectIfIdle(roomId: string): Promise<"suspended" | "busy"> {
+    const inFlight = this.suspending.get(roomId);
+    if (inFlight) {
+      // Another suspension is already in flight; do not stack a second stop
+      // behind it — the busy check cannot be trusted across two stops anyway.
+      await inFlight;
+      return "suspended";
+    }
+    // The gate: stored in `suspending` BEFORE the first await so getProjectRpc
+    // serializes inbound messages behind the whole check+stop window. It
+    // settles exactly when the decision (busy release / stop done) is final.
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((resolve) => (releaseGate = resolve));
+    this.suspending.set(roomId, gate);
+    let outcome!: "suspended" | "busy";
+    try {
+      const busy = await this.isRoomBusy(roomId);
+      if (busy) {
+        outcome = "busy";
+      } else {
+        const rpc = this.projectRpcs.get(roomId);
+        if (rpc) {
+          logger.withLabel(rpc.label).info(`🛑 project pi process suspended (/pmctl suspend; next message starts a fresh instance)`);
+          await this.stopWithWarn(rpc);
+          // Ownership guard (blocking item 1): delete only the instance this
+          // stop captured — never a respawn a lost race let slip in.
+          if (this.projectRpcs.get(roomId) === rpc) this.projectRpcs.delete(roomId);
+        }
+        outcome = "suspended";
+      }
+      if (outcome === "suspended") this.suspended.add(roomId);
+      return outcome;
+    } finally {
+      // Release the gate on BOTH exits (busy or stopped): a dangling gate
+      // would block every future message of the room. Ownership guard: only
+      // the call that stored its own entry may remove it (blocking item 1).
+      releaseGate();
+      if (this.suspending.get(roomId) === gate) this.suspending.delete(roomId);
     }
   }
 
@@ -609,7 +680,10 @@ export class ProjectManager {
     if (rpc) {
       logger.withLabel(rpc.label).info(`🛑 project pi process stopped (/pmctl rm)`);
       await this.stopWithWarn(rpc);
-      this.projectRpcs.delete(roomId);
+      // Ownership guard (review, #388): an overlapping suspension may have
+      // already deleted this entry (or let a respawn replace it) — deleting
+      // unconditionally could drop an instance this stop does not own.
+      if (this.projectRpcs.get(roomId) === rpc) this.projectRpcs.delete(roomId);
     }
     this.updateProjects((projects) => {
       delete projects[roomId];
@@ -623,6 +697,10 @@ export class ProjectManager {
       await this.stopWithWarn(rpc);
     }
     this.projectRpcs.clear();
+    // In-flight suspensions (if any survive this loop) must not re-add their
+    // markers after the restart wiped the state: rm/stopAll win over a
+    // suspension still unwinding (a stopped process, a cleared binding —
+    // nothing left for the marker to describe).
     this.suspended.clear();
   }
 }
