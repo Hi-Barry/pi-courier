@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { handleSlashCommand, type SlashCommandContext } from "../src/rpc/command-map.js";
 import type { PiRpc } from "../src/rpc/pi-rpc.js";
+import { REFUSED } from "../src/rpc/stage-verdict.js";
 
 /**
  * /update 命令层接线验收(桥自更新 spec §4/§5.3/§11.7):case "/update" 是
@@ -33,10 +34,11 @@ function makeCtx(overrides: Partial<SlashCommandContext> = {}) {
 }
 
 describe("case /update · 命令层接线(§4/§11.7)", () => {
-  it("未装配 → unavailable 回执 + handled=true,不落回 pi(§11.7 防线)", async () => {
+  it("未装配 → unavailable 回执 + refused,不落回 pi(§11.7 防线)", async () => {
     const { ctx, replies } = makeCtx(); // 无 updater 插槽
     const handled = await handleSlashCommand("/update", ctx);
-    expect(handled).toBe(true);
+    // 接走了但什么都没跑(#387 第五轮:调度侧要能分辨「桥执行了」与「桥拒了」)。
+    expect(handled).toBe(REFUSED);
     expect(replies).toEqual(["ℹ️ /update 未装配(当前部署不支持)。"]);
     expect(vi.mocked(fakeRpc.prompt)).not.toHaveBeenCalled(); // 落回即把命令文本喂给模型
   });

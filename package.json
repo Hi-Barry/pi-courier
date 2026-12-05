@@ -11,6 +11,7 @@
     "dist/",
     "deploy/",
     "extensions/",
+    "skills/",
     "scripts/",
     "assets/",
     "README.md",
@@ -25,8 +26,8 @@
     "start": "node dist/standalone.js",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "test": "vitest run",
-    "lint": "biome check src/",
-    "lint:fix": "biome check --fix src/"
+    "lint": "biome check src/ extensions/",
+    "lint:fix": "biome check --fix src/ extensions/"
   },
   "keywords": [
     "pi-package",

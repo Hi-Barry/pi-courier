@@ -35,6 +35,7 @@ import { isEnabled, type LeveledLogger, logger } from "../logger.js";
 import { createMentionResolver } from "../mentions/outbound.js";
 import { demoteTrustedUserEverywhere } from "../power-heal.js";
 import type { ReminderController } from "../reminders/reminder-clock.js";
+import { bindScheduleCommands, type ScheduleCommandPort } from "../schedule/schedule-commands.js";
 import { inviteUserToManagementRoomOnce, inviteUserToSpaceOnce, maybeInitManagementRoom } from "../space-topology.js";
 import type { JsonStateFile } from "../state/json-file.js";
 import { formatBytes } from "../transports/attachments.js";
@@ -115,6 +116,24 @@ export interface MessageRouterDeps {
    *  message's room+sender before the command layer sees it. Absent =
    *  /remind replies unavailable. */
   reminders?: ReminderController;
+  /** Scheduled tasks (/schedule + the `schedule_task` tool, spec #401): the
+   *  store/clock pair. The router binds `/schedule` to the message's room, and it
+   *  is the only place that knows which room a command came from. Absent =
+   *  /schedule replies unavailable. */
+  schedules?: ScheduleCommandPort;
+  /** spec #401: 一次 run 收尾(带当时绑定的房间)。调度器用它释放任务的
+   *  在途标记 —— 就是 no-overlap 规则的释放点。 */
+  onRunSettled?: (chatId: string) => void;
+  /** spec #401: the pipeline names a room when it is about to hand this message to
+   *  an agent — the first `delivers` stage of the run. The scheduler uses it for
+   *  "which room does the shared default process serve", which is what a
+   *  `schedule_task` filed during this turn gets filed under. A message stopped by
+   *  a gate, answered by the bridge itself (no command stage delivers), or replayed
+   *  out of the backlog used to move that marker on arrival, so a task asked for in
+   *  room A was registered in room B under B's last speaker (review #387, round 6).
+   *  Note this is not `needsRpc`: a stage may resolve the process on its way past a
+   *  command without ever serving the message. */
+  onRoomServed?: (msg: ExternalMessage) => void;
   /** Cross-process queue snapshot store (issue #115 stage 2): every mirror
    *  change for a project-room process lands on disk, and the next service
    *  start reports the lost queue (standalone wires the store + startup
@@ -180,6 +199,18 @@ export interface PipelineStageView {
   consumesLedger: boolean;
   /** 需要为当前房间解析 pi 进程(懒启动副作用发生在第一次取用)。 */
   needsRpc: boolean;
+  /** 本阶段自己**执行**了发起人敲的命令(命令面),并给了房间一句回执。它没有
+   *  把文本交给 agent,所以没有 agent 回合可等;但对「这次触发算不算跑了一轮」
+   *  来说,它和送达是同一边:房间要的效果发生了,`times` 也必须管住它(评审
+   *  #387 第三轮:命令类任务曾永远 runs=0,`times:1` 每次都照样触发)。
+   *  这是「阶段级」默认值,不是免检金牌:同阶段内的拒绝/用法回执要回答 `REFUSED`
+   *  (见 stage-verdict),那才是分支级真相(评审 #387 第五轮)。 */
+  executes?: boolean;
+  /** 本阶段拦下消息,是因为**发起人在这个房间不受信** —— 只有授权门配得上
+   *  「创建者未受信任」那句文案。访客触发(`guestTrigger`)过去也挂这个标记,
+   *  但调度触发在它的门禁之前就被 `origin === "schedule"` 放行,这条分支对触发
+   *  永不可达 —— 留着只会把别的拒绝说成是创建者的问题(评审 #387 第五轮)。 */
+  deniesCreator?: boolean;
 }
 
 interface StageContext {
@@ -191,11 +222,46 @@ interface StageContext {
   multiProject: boolean;
   /** 懒解析 pi 进程:第一次取用才 spawn,失败回执并抛 RPC_ABORT。 */
   roomRpc: () => Promise<PiRpc>;
+  /** This message is about to start an agent turn. Called once per message, at
+   *  the point the prompt is actually accepted — the prompt stage and the
+   *  command-plane prompt sites (`/queue`, `/interrupt`, unhandled slashes).
+   *  The serving-room marker moves here, not on arrival and not on `delivers`
+   *  (review #387, round 7). */
+  onTurnStarted: () => void;
 }
 
+/** 阶段判决(`NOT_DELIVERED` / `REFUSED`)住在 stage-verdict:命令面
+ *  (`command-map`)也要回答同一个三选一,而它不能 import 正在 import 它的 router。
+ *  此处按原路径转出,router 的阶段表读起来不必换名字。 */
+export { NOT_DELIVERED, REFUSED } from "./stage-verdict.js";
+
+import { NOT_DELIVERED, REFUSED, type StageVerdict } from "./stage-verdict.js";
+
+/** Outcome of one message through the pipeline (spec #401). A caller that
+ *  charges work for the delivery — the schedule clock — has to tell "the room's
+ *  agent received it" apart from "a stage swallowed it": a swallowed fire that
+ *  counts as a run is a task that stops working in silence. `deliveryFailed`
+ *  marks the other half of that question: nothing swallowed it, the send itself
+ *  failed — the room was told, and no run may be charged. */
+export type PipelineOutcome =
+  | { accepted: true }
+  | {
+      accepted: false;
+      consumedBy: string;
+      /** the send to pi threw — the room was told, nothing was delivered */
+      deliveryFailed?: true;
+      /** the stage ran the sender's command itself, so the room got the effect */
+      executed?: true;
+      /** the stage answered the sender a refusal (permission, usage, unknown target,
+       *  feature not wired) without running anything — no run may be charged */
+      refused?: true;
+      /** stopped because this room does not trust the sender */
+      deniesCreator?: true };
+
 export interface MessageRouter {
-  /** Handle an incoming messenger message */
-  handleIncoming(msg: ExternalMessage): Promise<void>;
+  /** Handle an incoming messenger message; the outcome names the stage that
+   *  stopped it, when a stage did. */
+  handleIncoming(msg: ExternalMessage): Promise<PipelineOutcome>;
   /**
    * reaction 统一入口(票02 #269):provider 的 onReaction 汇入后先做信任
    * 校验(fail-closed,与消息管道 authorizationGate 同一 isTrustedUser 判定
@@ -346,8 +412,18 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   // interrupted. Recorded at `turn_start`, dropped when the answer is sent.
   const turnAskers = new WeakMap<PiRpc, string>();
   const bindings = new WeakMap<PiRpc, RoomBinding>();
+  /** The room whose run this process is finishing, kept past the binding. The
+   *  final `turn_end` deletes an unpinned binding and `target` is re-read at the top
+   *  of every event, so `agent_end` normally arrives with no reply target — and in
+   *  single-project mode *every* binding is unpinned, so the run-settled hook (the
+   *  scheduler's no-overlap release point) never ran and a task stayed in flight
+   *  until the stuck window stretched its next occurrence (review #387, round 6).
+   *  Written where a binding is released, read by the settle, and dropped by the
+   *  next bind, so a finished room can never release a later run's mark. */
+  const finishingRunRooms = new WeakMap<PiRpc, string>();
   const bindReplyTarget = (rpc: PiRpc, replyTarget: ReplyTarget, pinned: boolean): void => {
     bindings.set(rpc, { pinned, replyTarget });
+    finishingRunRooms.delete(rpc);
   };
 
   // 瞬态状态(spec #72 票6/C5):队列镜像 + 悬置提问,失效时机自治 ——
@@ -855,7 +931,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   const bootedAt = new Date();
   const restartGapDeclared = new Set<string>();
 
-  const stages: Array<PipelineStageView & { handle: (ctx: StageContext) => Promise<boolean> }> = [
+  /** `delivers` 标出真正把文本交给本房间 pi 进程的阶段(答题/登录/常规
+   *  prompt)—— 定时触发只能对它们记账(spec #401)。“阶段没报错”不等于
+   *  “房间收到了”:被授权门吐掉的那次触发曾经也当成跑过一轮。 */
+  const stages: Array<PipelineStageView & { handle: (ctx: StageContext) => Promise<StageVerdict>; delivers?: boolean }> = [
     {
       name: "botFilter",
       preAuth: true,
@@ -925,7 +1004,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       handle: async (ctx) => {
         if (!ctx.multiProject || !ctx.msg.isGroupChat) return false;
         if (projectManager.modeForRoom(ctx.msg.chatId) !== "guest") return false;
-        if (ctx.msg.wasMentioned === true) return false;
+        // spec #401:定时触发不靠 @ 触发 —— 这个房间自己就是要求这次运行的人。
+        // (本阶段因此对调度触发永不开口,它过去挂的 `deniesCreator` 对触发不可达,
+        //  已删 —— 评审 #387 第五轮。)
+        if (ctx.msg.wasMentioned === true || ctx.msg.origin === "schedule") return false;
         if (!auth.isTrustedUser(ctx.msg.userId, ctx.msg.transport)) return true; // 未受信静默
         if (ctx.msg.payload.kind === "text" && ctx.text && /^\/compact(\s|$)/i.test(ctx.text)) {
           return false; // 房间级命令:受信者放行本端执行
@@ -1030,6 +1112,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "adminCommands",
+      executes: true,
       preAuth: true,
       consumesLedger: false,
       needsRpc: false,
@@ -1142,6 +1225,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "groupEnable",
+      executes: true,
       preAuth: true,
       consumesLedger: false,
       needsRpc: false,
@@ -1159,13 +1243,13 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         const mode = parts[1] ? parseChannelMode(parts[1]) : "trusted-only";
         if (mode === undefined) {
           await sendReply(msg.chatId, msg.transport, t("router.enable.usage"));
-          return true;
+          return REFUSED;
         }
         // "all" responds to everyone — admin-only. Trusted users may only
         // request trusted-only / mentions.
         if (mode === "all" && !auth.isAdminUser(msg.userId, msg.transport)) {
           await sendReply(msg.chatId, msg.transport, t("router.enable.allAdminOnly"));
-          return true;
+          return REFUSED;
         }
         auth.enableChannel(msg.chatId, mode);
         store.update({ auth: auth.exportConfig() });
@@ -1176,6 +1260,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "roomToolsToggle",
+      executes: true,
       preAuth: true,
       consumesLedger: false,
       needsRpc: false,
@@ -1188,7 +1273,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         if (!ctx.multiProject || !msg.isGroupChat || !projectManager.isProjectRoom(msg.chatId)) return false;
         if (!auth.isAdminUser(msg.userId, msg.transport)) {
           await sendReply(msg.chatId, msg.transport, t("pmctl.adminOnly"));
-          return true;
+          return REFUSED;
         }
         const arg = text.split(/\s+/)[1]?.toLowerCase() ?? "";
         if (arg === "status") {
@@ -1210,7 +1295,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         }
         if (arg !== "auto" && arg !== "on" && arg !== "off") {
           await sendReply(msg.chatId, msg.transport, t("collab.tools.usage"));
-          return true;
+          return REFUSED;
         }
         projectManager.setRoomShowToolCalls(msg.chatId, arg);
         const auto = arg === "auto" ? await resolveAutoVisibilityFresh(msg.chatId) : undefined;
@@ -1229,6 +1314,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "authorizationGate",
+      deniesCreator: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: false,
@@ -1244,7 +1330,9 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           if (verdict.blocked) {
             await sendReply(ctx.msg.chatId, ctx.msg.transport, t("guest.denied", { command: verdict.command }));
             auditTrail(AUDIT_EVENTS.guestDenied, ctx.msg, `blocked command: ${verdict.command}`);
-            return true;
+            // A named refusal: this stage also carries `deniesCreator`, and `true`
+            // both charged the run and told the room the wrong reason.
+            return REFUSED;
           }
         }
         return false;
@@ -1275,6 +1363,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "multiproject",
+      executes: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: false,
@@ -1286,7 +1375,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         const isTrusted = auth.isTrustedUser(msg.userId, msg.transport);
         if (!isTrusted) {
           await sendReply(msg.chatId, msg.transport, t("router.multiproject.forbidden"));
-          return true;
+          return REFUSED;
         }
         const action = text.split(/\s+/)[1]?.toLowerCase() ?? "";
         const current = projectManager.isMultiProject ? t("router.multiproject.currentOn") : t("router.multiproject.currentOff");
@@ -1307,6 +1396,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           );
         } else {
           await sendReply(msg.chatId, msg.transport, t("router.multiproject.usage", { current }));
+          return REFUSED;
         }
         return true;
       },
@@ -1353,6 +1443,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "pmctl",
+      executes: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: false,
@@ -1368,6 +1459,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "login",
+      executes: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: false,
@@ -1388,6 +1480,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "slashCommands",
+      executes: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: true,
@@ -1401,6 +1494,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           const handled = await handleSlashCommand(ctx.text, {
             rpc,
             reply: async (replyText) => sendReply(ctx.msg.chatId, ctx.msg.transport, replyText),
+            onTurnStarted: ctx.onTurnStarted,
             queueView: () => transient.mirror(rpc),
             setQueueMirror: (snapshot) => transient.setMirror(rpc, snapshot),
             allRpcs: () => projectManager.allRpcs(),
@@ -1442,6 +1536,9 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
                   removeByIndex: (index) => deps.reminders!.removeByIndex(ctx.msg.chatId, index),
                 }
               : undefined,
+            // /schedule(spec #401):同样按本消息的房间预绑定 —— 命令层不接
+            // 触 store,也不接触 chatId。
+            schedules: deps.schedules ? bindScheduleCommands(deps.schedules, ctx.msg.chatId) : undefined,
             sessionMirror: {
               attach: async () => attachMirror(rpc, { chatId: ctx.msg.chatId, transport: ctx.msg.transport, username: ctx.msg.username }),
               detach: async () =>
@@ -1485,6 +1582,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "bashBang",
+      executes: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: true,
@@ -1589,6 +1687,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "loginCapture",
+      delivers: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: false,
@@ -1609,6 +1708,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "extensionCapture",
+      delivers: true,
       preAuth: false,
       consumesLedger: false,
       needsRpc: true,
@@ -1624,6 +1724,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     },
     {
       name: "prompt",
+      delivers: true,
       preAuth: false,
       consumesLedger: true,
       needsRpc: true,
@@ -1681,6 +1782,8 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
                   text: basePrompt,
                 })
               : basePrompt;
+          // The prompt is about to be accepted: from here the room is served.
+          ctx.onTurnStarted();
           await rpc.prompt(gapNote + promptText);
           // 声明在 prompt 成功后烧掉(评审整改):首次触发失败(refund)时,
           // 下次触发仍会补声明 —— 不因一次失败永久哑火。
@@ -1691,6 +1794,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
           // 信箱退款(票05 评审整改):失败不消耗,重试仍带上 —— 与附件同款语义。
           mailbox.refund(ctx.msg.chatId, mail);
           await sendReply(ctx.msg.chatId, ctx.msg.transport, t("router.prompt.failed", { message: errorMessage(err) }));
+          // 评审(#387 P1):本行过去掉到 `return true`,于是「无法发送给 pi」
+          // 在调度侧就是一次送达:runs+1、done=true、还发一条「✅ 已跑完」。
+          // 房间收到的是失败回执,运行不能记账。
+          return NOT_DELIVERED;
         }
         return true;
       },
@@ -1736,11 +1843,11 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         });
     },
 
-    async handleIncoming(msg: ExternalMessage): Promise<void> {
+    async handleIncoming(msg: ExternalMessage): Promise<PipelineOutcome> {
       const text = msg.payload.kind === "text" ? msg.payload.text.trim() : "";
       // 空文本本身直接返回 — 非文本载荷(附件/失败/不支持)必须继续走,
       // 否则就是又一个静默吞消息的点(issue #66 票3)。
-      if (msg.payload.kind === "text" && !text) return;
+      if (msg.payload.kind === "text" && !text) return { accepted: false, consumedBy: "emptyText" };
 
       // Project tagging (spec #34): a mapped room's lines carry its label;
       // everything else (single-project mode, DM, unmapped rooms) resolves to
@@ -1756,6 +1863,18 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       }
 
       let rpcOnce: Promise<PiRpc> | undefined;
+      // spec #401: the shared default instance serves this room from the moment
+      // its prompt is accepted. The marker must move there — not on arrival
+      // (a gate or a bridge-answered command would retitle it) and not at the
+      // first `delivers` stage (a capture stage may never start a turn, while
+      // the command plane starts turns without one). Both halves are routed
+      // through this one idempotent callback (review #387, round 7).
+      let roomServed = false;
+      const markServed = (): void => {
+        if (roomServed) return;
+        roomServed = true;
+        deps.onRoomServed?.(msg);
+      };
       const ctx: StageContext = {
         msg,
         text,
@@ -1763,6 +1882,7 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         isAuthorized: false,
         isManagementRoom: false,
         multiProject: projectManager.isMultiProject,
+        onTurnStarted: markServed,
         roomRpc: () => {
           // 懒解析(spec #72 票3):pi 进程只为真正需要它的阶段启动——
           // 命令族(附件/pmux 管理命令/登录)不触发 spawn。失败回执后以
@@ -1787,11 +1907,34 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
 
       try {
         for (const stage of stages) {
-          if (await stage.handle(ctx)) return;
+          const verdict = await stage.handle(ctx);
+          if (verdict === NOT_DELIVERED) {
+            return { accepted: false, consumedBy: stage.name, deliveryFailed: true };
+          }
+          // 分支级判决优先于阶段级标记:`executes` 说的是这个*阶段*会执行命令,
+          // 它从不为「这一次它执行了」作证 —— 回一句「你没权限」的阶段没执行。
+          if (verdict === REFUSED) {
+            return { accepted: false, consumedBy: stage.name, refused: true };
+          }
+          if (verdict) {
+            // 只有真正把文本交给 agent 的阶段才算送达;其余都是半路吐掉 ——
+            // 但「吐掉」分三种:自己把命令执行了、因为不信人而拦下、以及别的原因。
+            if (stage.delivers) return { accepted: true };
+            return {
+              accepted: false,
+              consumedBy: stage.name,
+              ...(stage.executes ? { executed: true as const } : {}),
+              ...(stage.deniesCreator ? { deniesCreator: true as const } : {})
+            };
+          }
         }
       } catch (err) {
         if (err !== RPC_ABORT) throw err;
+        // pi 进程起不来:回执已由 roomRpc 发出,这里只报告管道止步何处。
+        return { accepted: false, consumedBy: "rpcStart" };
       }
+      // 走到尽头仍无人接手(prompt 是末位且必消费,现实上到不了这里)。
+      return { accepted: false, consumedBy: "noStage" };
     },
 
     handleEvent(rawEvent: unknown, rpc: PiRpc): void {
@@ -2072,7 +2215,12 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         if (!turn.pendingTools && !isErrorTurn && binding && !binding.pinned) {
           const mirror = transient.mirror(rpc);
           const queued = (mirror?.steering.length ?? 0) + (mirror?.followUp.length ?? 0);
-          if (queued === 0) bindings.delete(rpc);
+          if (queued === 0) {
+            // The run is over, but `agent_end` will arrive with no target to name:
+            // hand it the room before the binding goes away.
+            finishingRunRooms.set(rpc, binding.replyTarget.chatId);
+            bindings.delete(rpc);
+          }
         }
         return;
       }
@@ -2130,6 +2278,15 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       if (event.type === "agent_end") {
         const timeline = timelines.get(rpc);
         if (timeline) void timeline.agentEnd(event.willRetry === true);
+        // spec #401:调度器的在途标记在这里释放(重试轮不算收尾)。
+        // The binding is usually gone by now — see `finishingRunRooms`.
+        if (event.willRetry !== true) {
+          const settled = target?.chatId ?? finishingRunRooms.get(rpc);
+          if (settled) {
+            finishingRunRooms.delete(rpc);
+            deps.onRunSettled?.(settled);
+          }
+        }
         return;
       }
 
@@ -2140,6 +2297,12 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         fallbackStreak.endRetry(rpc);
         const timeline = timelines.get(rpc);
         if (timeline) void timeline.agentEnd(false);
+        // spec #401:同样释放调度器的在途标记(同上:绑定可能已经不在)。
+        const settled = target?.chatId ?? finishingRunRooms.get(rpc);
+        if (settled) {
+          finishingRunRooms.delete(rpc);
+          deps.onRunSettled?.(settled);
+        }
         return;
       }
 
