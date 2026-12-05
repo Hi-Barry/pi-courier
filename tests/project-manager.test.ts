@@ -428,3 +428,289 @@ describe("ProjectManager binding-event session dirs (spec #299 票01 评审整�
     expect(store.get().projects!["!o:s"].mode).toBeUndefined();
   });
 });
+
+// ---- /pmctl suspend (issue #388, manual suspend) ---------------------------
+
+describe("ProjectManager.suspendProject", () => {
+  it("stops the process, drops it from the map, keeps the binding", async () => {
+    const { pm, rpcs, store } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    expect(rpcs).toHaveLength(1);
+    await pm.suspendProject("!a:s");
+    expect(rpcs[0].stop).toHaveBeenCalled();
+    expect(pm.isRunning("!a:s")).toBe(false);
+    expect(pm.isSuspended("!a:s")).toBe(true);
+    // The binding survives: the projects map still has the room.
+    expect(store.get().projects!["!a:s"]).toBeDefined();
+  });
+
+  it("the next message spawns a FRESH instance and clears the suspension", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    const first = rpcs[0];
+    await pm.suspendProject("!a:s");
+    const after = await pm.getRpcForRoom("!a:s");
+    // A stopped PiRpc has cleared its listeners — reusing it would silently
+    // lose the room's event binding. The respawn must be a new instance.
+    expect(after).not.toBe(first);
+    expect(rpcs).toHaveLength(2);
+    expect(pm.isSuspended("!a:s")).toBe(false);
+    expect(pm.isRunning("!a:s")).toBe(true);
+  });
+
+  it("respawn after suspend re-binds the room event listener and re-applies presets", async () => {
+    const face = {
+      setModel: vi.fn().mockResolvedValue(undefined),
+      setThinkingLevel: vi.fn().mockResolvedValue(undefined),
+      models: [{ provider: "p", id: "m" }],
+    };
+    const { pm, rpcs, notices } = makePM(
+      { "!a:s": { name: "alpha", workdir: "/w/alpha", model: "p/m" } },
+      true,
+      face
+    );
+    await pm.getRpcForRoom("!a:s");
+    await pm.suspendProject("!a:s");
+    const fresh = await pm.getRpcForRoom("!a:s");
+    // The fresh instance got the listener attached (onEvent called on it).
+    expect((fresh as unknown as { onEvent: ReturnType<typeof vi.fn> }).onEvent).toHaveBeenCalled();
+    // Presets replay on the fresh instance (issue #119 semantics hold).
+    expect(face.setModel).toHaveBeenCalledTimes(2);
+    expect(notices.length).toBeGreaterThan(0);
+  });
+
+  it("suspends an unstarted room idempotently (marks suspended, spawns nothing)", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.suspendProject("!a:s");
+    expect(rpcs).toHaveLength(0);
+    expect(pm.isSuspended("!a:s")).toBe(true);
+    expect(pm.isRunning("!a:s")).toBe(false);
+  });
+
+  it("suspension does not trigger L4 respawn for the stopped process", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    await pm.suspendProject("!a:s");
+    // The stop went through PiRpc.stop() (expectedExit), so no respawn timer
+    // may be armed and the map is empty — the guard/mv pattern, applied here.
+    // NOTE (review, non-blocking): this asserts the FAKE stop was called once
+    // and the manager-state invariants — the real expectedExit/no-respawn
+    // guarantee is pinned at the PiRpc level in tests/pi-rpc-respawn.test.ts
+    // ("主动 stop() 置位预期标志 → exit 不触发自动拉起"); a fake cannot
+    // exercise PiRpc's respawn path.
+    expect(rpcs[0].stop).toHaveBeenCalledTimes(1);
+    expect(pm.isSuspending("!a:s")).toBe(false);
+    // A getRpcForRoom during a bridge restart (fresh ProjectManager) sees a
+    // clean, empty suspension set — the state is in-memory only by design.
+    expect(pm.isSuspended("!a:s")).toBe(true); // still marked until next message
+  });
+
+  it("serialize: a message arriving mid-suspension waits, never double-spawns", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    // A stop that hangs until we release it — the race window is open.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementationOnce(() => gate);
+    const suspending = pm.suspendProject("!a:s");
+    // Message arrives while the stop is still in flight.
+    const message = pm.getRpcForRoom("!a:s");
+    await Promise.resolve(); // let the suspension enter the stop
+    expect(pm.isSuspending("!a:s")).toBe(true);
+    release();
+    await suspending;
+    const after = await message;
+    // Exactly one fresh instance after the gate — never two on the session dir.
+    expect(rpcs).toHaveLength(2);
+    expect(pm.isRunning("!a:s")).toBe(true);
+    expect(pm.isSuspended("!a:s")).toBe(false);
+    expect(after).toBe(rpcs[1]);
+  });
+
+  it("resume clears the marker without spawning; list semantics follow", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.suspendProject("!a:s");
+    pm.resumeProject("!a:s");
+    expect(pm.isSuspended("!a:s")).toBe(false);
+    expect(rpcs).toHaveLength(0); // no eager spawn — lazy path unchanged
+  });
+
+  it("rm clears the suspension marker along with the binding", async () => {
+    const { pm } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.suspendProject("!a:s");
+    await pm.removeProject("!a:s");
+    expect(pm.isSuspended("!a:s")).toBe(false);
+  });
+
+  it("stopAll clears every suspension marker (bridge restart collapses the state)", async () => {
+    const { pm } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.suspendProject("!a:s");
+    await pm.stopAll();
+    expect(pm.isSuspended("!a:s")).toBe(false);
+  });
+
+  it("isRoomBusy: streaming, queued, and unreadable states", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    // Not running → undefined (caller decides; the controller treats it as "proceed").
+    expect(await pm.isRoomBusy("!a:s")).toBeUndefined();
+    await pm.getRpcForRoom("!a:s");
+    const rpc = rpcs[0] as unknown as {
+      requireClient: ReturnType<typeof vi.fn>;
+    };
+    rpc.requireClient.mockReturnValue({
+      getState: vi.fn().mockResolvedValue({ isStreaming: true, pendingMessageCount: 0 }),
+    });
+    expect(await pm.isRoomBusy("!a:s")).toBe(true);
+    rpc.requireClient.mockReturnValue({
+      getState: vi.fn().mockResolvedValue({ isStreaming: false, pendingMessageCount: 2 }),
+    });
+    expect(await pm.isRoomBusy("!a:s")).toBe(true);
+    rpc.requireClient.mockReturnValue({
+      getState: vi.fn().mockResolvedValue({ isStreaming: false, pendingMessageCount: 0 }),
+    });
+    expect(await pm.isRoomBusy("!a:s")).toBe(false);
+    // Unreadable state → busy (safe refusal).
+    rpc.requireClient.mockImplementation(() => {
+      throw new Error("no client");
+    });
+    expect(await pm.isRoomBusy("!a:s")).toBe(true);
+  });
+
+  // Review blocking item 1 (PR #392): overlapping suspensions must never
+  // clobber each other's gate or delete an instance they do not own.
+  it("overlapping suspends reuse the in-flight gate: exactly one stop, no early gate release", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    // A stop that hangs until we release it — the race window is open.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);
+    const first = pm.suspendProject("!a:s");
+    const second = pm.suspendProject("!a:s"); // overlaps the first
+    await Promise.resolve();
+    // A message waits on the SAME gate — the second call must not have
+    // overwritten it (the old bug released the gate early).
+    const message = pm.getRpcForRoom("!a:s");
+    await Promise.resolve();
+    expect(pm.isSuspending("!a:s")).toBe(true);
+    release();
+    await Promise.all([first, second]);
+    const after = await message;
+    // Exactly one stop, one fresh instance after the gate — never two on the
+    // session dir, and never a still-running instance dropped from the map.
+    expect(rpcs[0].stop).toHaveBeenCalledTimes(1);
+    expect(rpcs).toHaveLength(2);
+    expect(after).toBe(rpcs[1]);
+    expect(pm.isRunning("!a:s")).toBe(true);
+    expect(pm.isSuspended("!a:s")).toBe(false);
+  });
+
+  it("overlapping suspends never delete a fresh instance the race let spawn", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    // First stop hangs; the second call rides along on the same suspension.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);
+    const first = pm.suspendProject("!a:s");
+    const second = pm.suspendProject("!a:s");
+    await Promise.resolve();
+    release();
+    await first;
+    // The second call resolves after the first; a message may have spawned a
+    // fresh instance in between — the second call's cleanup must not delete
+    // an entry it does not own (the old bug dropped the fresh instance).
+    const fresh = await pm.getRpcForRoom("!a:s");
+    await second;
+    expect(pm.projectRpcs.get("!a:s") ?? pm.isRunning("!a:s")).toBeTruthy();
+    expect(fresh).toBe(rpcs[1]);
+    expect(pm.isRunning("!a:s")).toBe(true);
+    expect(rpcs).toHaveLength(2); // still exactly one spawn
+  });
+
+  // Review blocking item 2 (PR #392): busy check and stop must be atomic.
+  it("suspendProjectIfIdle: idle room suspends under the gate; a concurrent message waits", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    const rpc = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    // A state read that hangs — the check→stop window is open.
+    let releaseState!: () => void;
+    const stateGate = new Promise<void>((r) => (releaseState = r));
+    rpc.requireClient.mockImplementation(() => ({
+      getState: vi.fn().mockImplementation(() => stateGate.then(() => ({ isStreaming: false, pendingMessageCount: 0 }))),
+    }));
+    const outcome = pm.suspendProjectIfIdle("!a:s");
+    const message = pm.getRpcForRoom("!a:s"); // arrives inside the window
+    await Promise.resolve();
+    expect(pm.isSuspending("!a:s")).toBe(true);
+    releaseState();
+    expect(await outcome).toBe("suspended");
+    const after = await message;
+    // The message waited for the WHOLE window (no turn started inside it) and
+    // then spawned exactly one fresh instance.
+    expect(rpcs).toHaveLength(2);
+    expect(after).toBe(rpcs[1]);
+    // The fresh instance cleared the suspension marker by design (a running
+    // process is the end of any suspension — same as the serialize test above).
+    expect(pm.isSuspended("!a:s")).toBe(false);
+    expect(pm.isRunning("!a:s")).toBe(true);
+    expect(rpcs[0].stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("suspendProjectIfIdle: busy room releases the gate WITHOUT stopping", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    const rpc = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc.requireClient.mockReturnValue({
+      getState: vi.fn().mockResolvedValue({ isStreaming: true, pendingMessageCount: 0 }),
+    });
+    expect(await pm.suspendProjectIfIdle("!a:s")).toBe("busy");
+    expect(rpcs[0].stop).not.toHaveBeenCalled();
+    expect(pm.isRunning("!a:s")).toBe(true); // untouched
+    expect(pm.isSuspended("!a:s")).toBe(false);
+    expect(pm.isSuspending("!a:s")).toBe(false); // gate released
+    // A message behind the busy release proceeds normally on the SAME instance.
+    expect(await pm.getRpcForRoom("!a:s")).toBe(rpcs[0]);
+  });
+
+  it("suspendProjectIfIdle: unreadable state is the safe busy refusal, gate released", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    const rpc = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc.requireClient.mockImplementation(() => {
+      throw new Error("no client");
+    });
+    expect(await pm.suspendProjectIfIdle("!a:s")).toBe("busy");
+    expect(rpcs[0].stop).not.toHaveBeenCalled();
+    expect(pm.isSuspending("!a:s")).toBe(false);
+  });
+
+  it("suspendProjectIfIdle: an unstarted room suspends idempotently (no process, marker set)", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    expect(await pm.suspendProjectIfIdle("!a:s")).toBe("suspended");
+    expect(rpcs).toHaveLength(0);
+    expect(pm.isSuspended("!a:s")).toBe(true);
+  });
+
+  it("suspendProjectIfIdle: overlapping calls ride the in-flight gate (single stop)", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    // The state read must report idle (the fake rpc's requireClient returns
+    // nothing by default — mock it explicitly for the busy check).
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue({
+      getState: vi.fn().mockResolvedValue({ isStreaming: false, pendingMessageCount: 0 }),
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);
+    const first = pm.suspendProjectIfIdle("!a:s");
+    const second = pm.suspendProjectIfIdle("!a:s"); // overlaps: rides along
+    await Promise.resolve();
+    release();
+    const [a, b] = await Promise.all([first, second]);
+    expect([a, b]).toEqual(["suspended", "suspended"]);
+    expect(rpcs[0].stop).toHaveBeenCalledTimes(1);
+    expect(pm.isSuspended("!a:s")).toBe(true);
+  });
+});
