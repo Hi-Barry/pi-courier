@@ -63,9 +63,6 @@ describe("PmctlController", () => {
       renameProject: vi.fn(),
       stopAll: vi.fn(),
       isSuspended: vi.fn().mockReturnValue(false),
-      suspendProject: vi.fn().mockImplementation((roomId: string) => {
-        suspendedRooms.add(roomId);
-      }),
       suspendProjectIfIdle: vi.fn().mockImplementation(async (roomId: string) => {
         suspendedRooms.add(roomId);
         return "suspended" as const;
@@ -1443,7 +1440,7 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
   it("suspend of an unknown project is reported, not a crash", async () => {
     await handle("/pmctl suspend nope");
     expect(replies.at(-1)).toContain("nope");
-    expect(pm.suspendProject).not.toHaveBeenCalled();
+    expect(pm.suspendProjectIfIdle).not.toHaveBeenCalled();
   });
 
   it("bare /pmctl suspend shows usage", async () => {

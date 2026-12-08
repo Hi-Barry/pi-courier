@@ -467,13 +467,25 @@ describe("ProjectManager binding-event session dirs (spec #299 票01 评审整�
 });
 
 // ---- /pmctl suspend (issue #388, manual suspend) ---------------------------
+// Single stop path (review, PR #392): suspendProjectIfIdle is THE suspend —
+// busy check and stop share one per-room gate whose promise carries the
+// owner's outcome to overlapping callers.
 
-describe("ProjectManager.suspendProject", () => {
+/** Idle face for a running fake rpc: not streaming, nothing queued. */
+function idleFace() {
+  return {
+    getState: vi.fn().mockResolvedValue({ isStreaming: false, pendingMessageCount: 0 }),
+  };
+}
+
+describe("ProjectManager.suspendProjectIfIdle", () => {
   it("stops the process, drops it from the map, keeps the binding", async () => {
     const { pm, rpcs, store } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
     await pm.getRpcForRoom("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
     expect(rpcs).toHaveLength(1);
-    await pm.suspendProject("!a:s");
+    await expect(pm.suspendProjectIfIdle("!a:s")).resolves.toBe("suspended");
     expect(rpcs[0].stop).toHaveBeenCalled();
     expect(pm.isRunning("!a:s")).toBe(false);
     expect(pm.isSuspended("!a:s")).toBe(true);
@@ -484,8 +496,10 @@ describe("ProjectManager.suspendProject", () => {
   it("the next message spawns a FRESH instance and clears the suspension", async () => {
     const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
     await pm.getRpcForRoom("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
     const first = rpcs[0];
-    await pm.suspendProject("!a:s");
+    await pm.suspendProjectIfIdle("!a:s");
     const after = await pm.getRpcForRoom("!a:s");
     // A stopped PiRpc has cleared its listeners — reusing it would silently
     // lose the room's event binding. The respawn must be a new instance.
@@ -507,7 +521,9 @@ describe("ProjectManager.suspendProject", () => {
       face
     );
     await pm.getRpcForRoom("!a:s");
-    await pm.suspendProject("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
+    await pm.suspendProjectIfIdle("!a:s");
     const fresh = await pm.getRpcForRoom("!a:s");
     // The fresh instance got the listener attached (onEvent called on it).
     expect((fresh as unknown as { onEvent: ReturnType<typeof vi.fn> }).onEvent).toHaveBeenCalled();
@@ -518,7 +534,7 @@ describe("ProjectManager.suspendProject", () => {
 
   it("suspends an unstarted room idempotently (marks suspended, spawns nothing)", async () => {
     const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
-    await pm.suspendProject("!a:s");
+    await expect(pm.suspendProjectIfIdle("!a:s")).resolves.toBe("suspended");
     expect(rpcs).toHaveLength(0);
     expect(pm.isSuspended("!a:s")).toBe(true);
     expect(pm.isRunning("!a:s")).toBe(false);
@@ -527,7 +543,9 @@ describe("ProjectManager.suspendProject", () => {
   it("suspension does not trigger L4 respawn for the stopped process", async () => {
     const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
     await pm.getRpcForRoom("!a:s");
-    await pm.suspendProject("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
+    await pm.suspendProjectIfIdle("!a:s");
     // The stop went through PiRpc.stop() (expectedExit), so no respawn timer
     // may be armed and the map is empty — the guard/mv pattern, applied here.
     // NOTE (review, non-blocking): this asserts the FAKE stop was called once
@@ -545,17 +563,19 @@ describe("ProjectManager.suspendProject", () => {
   it("serialize: a message arriving mid-suspension waits, never double-spawns", async () => {
     const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
     await pm.getRpcForRoom("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
     // A stop that hangs until we release it — the race window is open.
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementationOnce(() => gate);
-    const suspending = pm.suspendProject("!a:s");
+    const suspending = pm.suspendProjectIfIdle("!a:s");
     // Message arrives while the stop is still in flight.
     const message = pm.getRpcForRoom("!a:s");
     await Promise.resolve(); // let the suspension enter the stop
     expect(pm.isSuspending("!a:s")).toBe(true);
     release();
-    await suspending;
+    expect(await suspending).toBe("suspended");
     const after = await message;
     // Exactly one fresh instance after the gate — never two on the session dir.
     expect(rpcs).toHaveLength(2);
@@ -566,7 +586,7 @@ describe("ProjectManager.suspendProject", () => {
 
   it("resume clears the marker without spawning; list semantics follow", async () => {
     const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
-    await pm.suspendProject("!a:s");
+    await pm.suspendProjectIfIdle("!a:s");
     pm.resumeProject("!a:s");
     expect(pm.isSuspended("!a:s")).toBe(false);
     expect(rpcs).toHaveLength(0); // no eager spawn — lazy path unchanged
@@ -574,14 +594,14 @@ describe("ProjectManager.suspendProject", () => {
 
   it("rm clears the suspension marker along with the binding", async () => {
     const { pm } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
-    await pm.suspendProject("!a:s");
+    await pm.suspendProjectIfIdle("!a:s");
     await pm.removeProject("!a:s");
     expect(pm.isSuspended("!a:s")).toBe(false);
   });
 
   it("stopAll clears every suspension marker (bridge restart collapses the state)", async () => {
     const { pm } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
-    await pm.suspendProject("!a:s");
+    await pm.suspendProjectIfIdle("!a:s");
     await pm.stopAll();
     expect(pm.isSuspended("!a:s")).toBe(false);
   });
@@ -613,17 +633,48 @@ describe("ProjectManager.suspendProject", () => {
     expect(await pm.isRoomBusy("!a:s")).toBe(true);
   });
 
-  // Review blocking item 1 (PR #392): overlapping suspensions must never
-  // clobber each other's gate or delete an instance they do not own.
+  // ---- review follow-ups (PR #392 round 2) --------------------------------
+
+  // Blocking item 1: the gate must carry the OWNER's outcome — a rider never
+  // reports "suspended" over an owner's "busy", and never sets the marker.
+  it("overlapping suspend on a BUSY first call: the rider returns busy too, nothing stops, no marker", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    // The busy check hangs until we release it — the rider must wait on the
+    // very same decision, not invent its own.
+    let releaseState!: () => void;
+    const stateGate = new Promise<void>((r) => (releaseState = r));
+    rpc0.requireClient.mockImplementation(
+      () => ({
+        getState: vi.fn().mockImplementation(() =>
+          stateGate.then(() => ({ isStreaming: true, pendingMessageCount: 0 }))
+        ),
+      })
+    );
+    const first = pm.suspendProjectIfIdle("!a:s");
+    const second = pm.suspendProjectIfIdle("!a:s"); // overlaps the first
+    await Promise.resolve();
+    expect(pm.isSuspending("!a:s")).toBe(true); // one gate, still open
+    releaseState();
+    expect(await Promise.all([first, second])).toEqual(["busy", "busy"]);
+    expect(rpcs[0].stop).not.toHaveBeenCalled(); // nothing was stopped
+    expect(pm.isRunning("!a:s")).toBe(true);
+    expect(pm.isSuspended("!a:s")).toBe(false); // no marker from either call
+    expect(pm.isSuspending("!a:s")).toBe(false); // gate released once
+  });
+
   it("overlapping suspends reuse the in-flight gate: exactly one stop, no early gate release", async () => {
     const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
     await pm.getRpcForRoom("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
     // A stop that hangs until we release it — the race window is open.
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);
-    const first = pm.suspendProject("!a:s");
-    const second = pm.suspendProject("!a:s"); // overlaps the first
+    const first = pm.suspendProjectIfIdle("!a:s");
+    const second = pm.suspendProjectIfIdle("!a:s"); // overlaps the first
     await Promise.resolve();
     // A message waits on the SAME gate — the second call must not have
     // overwritten it (the old bug released the gate early).
@@ -631,7 +682,7 @@ describe("ProjectManager.suspendProject", () => {
     await Promise.resolve();
     expect(pm.isSuspending("!a:s")).toBe(true);
     release();
-    await Promise.all([first, second]);
+    expect(await Promise.all([first, second])).toEqual(["suspended", "suspended"]);
     const after = await message;
     // Exactly one stop, one fresh instance after the gate — never two on the
     // session dir, and never a still-running instance dropped from the map.
@@ -645,12 +696,14 @@ describe("ProjectManager.suspendProject", () => {
   it("overlapping suspends never delete a fresh instance the race let spawn", async () => {
     const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
     await pm.getRpcForRoom("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
     // First stop hangs; the second call rides along on the same suspension.
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);
-    const first = pm.suspendProject("!a:s");
-    const second = pm.suspendProject("!a:s");
+    const first = pm.suspendProjectIfIdle("!a:s");
+    const second = pm.suspendProjectIfIdle("!a:s");
     await Promise.resolve();
     release();
     await first;
@@ -659,13 +712,114 @@ describe("ProjectManager.suspendProject", () => {
     // an entry it does not own (the old bug dropped the fresh instance).
     const fresh = await pm.getRpcForRoom("!a:s");
     await second;
-    expect(pm.projectRpcs.get("!a:s") ?? pm.isRunning("!a:s")).toBeTruthy();
+    expect(pm.isRunning("!a:s")).toBe(true); // public API only (CI typecheck)
     expect(fresh).toBe(rpcs[1]);
-    expect(pm.isRunning("!a:s")).toBe(true);
     expect(rpcs).toHaveLength(2); // still exactly one spawn
   });
 
-  // Review blocking item 2 (PR #392): busy check and stop must be atomic.
+  // Blocking item 2: rm / stopAll / stale-entry races against the gate.
+  it("rm during an in-flight suspend: no suspended marker resurfaces for the removed room", async () => {
+    const { pm, rpcs, store } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);
+    const suspending = pm.suspendProjectIfIdle("!a:s");
+    await Promise.resolve();
+    // rm lands while the suspension's stop is still unwinding; it joins the
+    // same gate, so its binding delete + marker delete are ordered AFTER the
+    // suspension's decision — nothing can re-add the marker afterwards.
+    const rm = pm.removeProject("!a:s");
+    await Promise.resolve();
+    release();
+    expect(await suspending).toBe("suspended");
+    await rm;
+    expect(store.get().projects!["!a:s"]).toBeUndefined(); // binding gone
+    expect(pm.isSuspended("!a:s")).toBe(false); // no zombie marker
+    expect(pm.isRunning("!a:s")).toBe(false);
+  });
+
+  it("rm while a message waits on the gate: the message spawns NOTHING for the removed room", async () => {
+    const { pm, rpcs, store, defaultRpc } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);
+    const suspending = pm.suspendProjectIfIdle("!a:s");
+    // A message arrives and waits on the gate ...
+    const message = pm.getRpcForRoom("!a:s");
+    await Promise.resolve();
+    expect(pm.isSuspending("!a:s")).toBe(true);
+    // ... and rm removes the binding while the message still waits.
+    const rm = pm.removeProject("!a:s");
+    await Promise.resolve();
+    release();
+    expect(await suspending).toBe("suspended");
+    await rm;
+    // The waiting message re-read the binding AFTER the gate: the room is
+    // gone, so it falls back to the shared default — no orphan process for a
+    // room /pmctl list cannot even see.
+    expect(await message).toBe(defaultRpc);
+    expect(store.get().projects!["!a:s"]).toBeUndefined();
+    expect(rpcs).toHaveLength(1); // only the original instance, never a spawn
+  });
+
+  it("mv while a message waits on the gate: the respawn uses the NEW workdir entry", async () => {
+    const { pm, rpcs, spawnOpts, store } = makePM({
+      "!a:s": { name: "alpha", workdir: "/w/old" },
+      "!b:s": { name: "beta", workdir: "/w/beta" },
+    });
+    await pm.getRpcForRoom("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);
+    const suspending = pm.suspendProjectIfIdle("!a:s");
+    const message = pm.getRpcForRoom("!a:s"); // waits on the gate
+    await Promise.resolve();
+    // mv rewrites the binding while the message still waits on the gate.
+    const mv = pm.updateProjectWorkdir("!a:s", "/w/new");
+    await Promise.resolve();
+    release();
+    expect(await suspending).toBe("suspended");
+    await mv;
+    const after = await message;
+    // The respawn ran with the FRESH entry (re-read after the gate), not the
+    // entry captured before the wait: new workdir, new session-dir decision.
+    expect(after).toBe(rpcs[1]);
+    expect(spawnOpts[1].cwd).toBe("/w/new");
+    expect(store.get().projects!["!a:s"].workdir).toBe("/w/new");
+  });
+
+  it("stopAll during an in-flight suspend: the wipe wins, no marker re-added", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);
+    const suspending = pm.suspendProjectIfIdle("!a:s");
+    await Promise.resolve();
+    // stopAll bumps the generation and joins the same stop that is hanging:
+    // it awaits the suspension's stop promise, so ordering is total.
+    const wipe = pm.stopAll();
+    await Promise.resolve();
+    release();
+    expect(await suspending).toBe("suspended"); // the owner still decided so
+    await wipe;
+    // The suspension's marker-add was voided by the generation bump — the
+    // bridge restart semantics ("not started") win over the late decision.
+    expect(pm.isSuspended("!a:s")).toBe(false);
+    expect(pm.isRunning("!a:s")).toBe(false);
+  });
+
+  // Busy gate semantics around the atomic check→stop window.
   it("suspendProjectIfIdle: idle room suspends under the gate; a concurrent message waits", async () => {
     const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
     await pm.getRpcForRoom("!a:s");
@@ -729,15 +883,11 @@ describe("ProjectManager.suspendProject", () => {
     expect(pm.isSuspended("!a:s")).toBe(true);
   });
 
-  it("suspendProjectIfIdle: overlapping calls ride the in-flight gate (single stop)", async () => {
+  it("suspendProjectIfIdle: overlapping calls ride the in-flight gate (single stop, owner's outcome)", async () => {
     const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
     await pm.getRpcForRoom("!a:s");
-    // The state read must report idle (the fake rpc's requireClient returns
-    // nothing by default — mock it explicitly for the busy check).
     const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
-    rpc0.requireClient.mockReturnValue({
-      getState: vi.fn().mockResolvedValue({ isStreaming: false, pendingMessageCount: 0 }),
-    });
+    rpc0.requireClient.mockReturnValue(idleFace());
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);

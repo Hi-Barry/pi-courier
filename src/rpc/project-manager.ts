@@ -132,9 +132,14 @@ export class ProjectManager {
   private projectRpcs = new Map<string, PiRpc>();
   /** Per-room in-flight suspension (issue #388): a message arriving while a
    *  room's process is being suspended must not spawn a second process on the
-   *  same session dir. `getProjectRpc` awaits this before creating a new
-   *  instance, so suspend and spawn are strictly serialized per room. */
-  private suspending = new Map<string, Promise<void>>();
+   *  same session dir. `getRpcForRoom` awaits this before creating a new
+   *  instance, so suspend and spawn are strictly serialized per room.
+   *  The promise resolves to the OWNER's outcome (review blocking item 1,
+   *  PR #392): overlapping callers ride the in-flight decision instead of
+   *  inventing their own — a waiter that returns "suspended" while the owner
+   *  decided "busy" would tell the operator a running process was stopped
+   *  when it never was. */
+  private suspending = new Map<string, Promise<"suspended" | "busy">>();
   /** Rooms currently suspended via /pmctl suspend (issue #388): binding and
    *  bot stay; the process is dropped and only restarted by the next message.
    *  In-memory only — after a bridge restart no project process exists anyway,
@@ -171,14 +176,22 @@ export class ProjectManager {
    * - Multi-project: mapped project room -> project process; else default.
    */
   async getRpcForRoom(roomId: string): Promise<PiRpc> {
+    // Gate + fresh re-read happen for EVERY caller (review blocking item 2,
+    // PR #392): the routing decision itself must also be made on the CURRENT
+    // binding — a room that was un-bound, moved or re-guarded while a message
+    // waited on a suspension gate must resolve against the post-gate truth,
+    // never the entry captured before the wait.
+    const suspending = this.suspending.get(roomId);
+    if (suspending) await suspending;
     const entry = this.projectMap()[roomId];
     // A guarded binding is authoritative in every mode. The path guard lives in
     // the child process, so a guarded room sharing an instance with anybody else
     // would run that room's tools under the wrong root — the one combination
     // that looks configured and is not confined (docs/specs/path-guard.md).
     if (entry && (this.multiProject || entry.guard)) {
-      return this.getProjectRpc(roomId, entry);
-    }    return this.defaultRpc;
+      return this.spawnProjectRpc(roomId, entry);
+    }
+    return this.defaultRpc;
   }
 
   /** The log label for a room's project (name ?? workdir basename), or
@@ -241,13 +254,7 @@ export class ProjectManager {
     });
   }
 
-  private async getProjectRpc(roomId: string, entry: ProjectEntry): Promise<PiRpc> {
-    // Suspend vs. spawn serialization (issue #388 detail 1): an inbound
-    // message arriving while a suspension is still stopping the process must
-    // wait for it — spawning past a dying instance would put two processes on
-    // the same session dir.
-    const suspending = this.suspending.get(roomId);
-    if (suspending) await suspending;
+  private async spawnProjectRpc(roomId: string, entry: ProjectEntry): Promise<PiRpc> {
     const existing = this.projectRpcs.get(roomId);
     if (existing) {
       // Wait for (or reuse) the in-flight connection so a fast second message
@@ -476,50 +483,83 @@ export class ProjectManager {
   }
 
   /** Suspend a project room's process (issue #388, `/pmctl suspend`): stop it
-   *  and drop it from projectRpcs — the binding and the bot in the room stay.
-   *  The next message spawns a fresh PiRpc that re-binds listeners and presets;
-   *  a stopped PiRpc must never be reused in the map (its listeners are
-   *  already cleared, so the room's event binding would be silently lost).
-   *  The suspension promise is also awaited by getProjectRpc so a concurrent
-   *  message can never race the stop and double-spawn on the session dir.
-   *  Idempotent: suspending a room whose process is not running still marks it
-   *  suspended (the operator asked; /pmctl list should say so).
+   *  if it is idle and drop it from projectRpcs — the binding and the bot in
+   *  the room stay. The next message spawns a fresh PiRpc that re-binds
+   *  listeners and presets; a stopped PiRpc must never be reused in the map
+   *  (its listeners are already cleared, so the room's event binding would be
+   *  silently lost).
    *
-   *  Overlapping calls (two /pmctl suspend commands, or the future PR2
-   *  idle-suspend timer racing a manual one) REUSE the in-flight suspension
-   *  instead of overwriting it, and every cleanup deletes only what it owns:
-   *  an overwritten entry would let the first call's finally remove the
-   *  second call's still-pending promise — the getProjectRpc gate would open
-   *  mid-stop and the second call's delete would drop the fresh instance it
-   *  just let spawn. Both ownership guards below close exactly that. */
-  async suspendProject(roomId: string): Promise<void> {
+   *  THE single stop path (review, PR #392): busy check and stop share one
+   *  per-room gate, stored in `suspending` BEFORE the first await, so a
+   *  message arriving during the check→stop window waits on the gate in
+   *  getRpcForRoom and no turn can start inside it. Busy → the gate is
+   *  released WITHOUT stopping and the room stays exactly as it was; an
+   *  unreadable state counts as busy (the safe refusal).
+   *
+   *  The gate promise RESOLVES TO the owner's outcome (blocking item 1):
+   *  overlapping calls (two /pmctl suspend commands, or the future PR2
+   *  idle-suspend timer racing a manual one) ride the in-flight decision and
+   *  return what the owner decided — never an invented "suspended" over a
+   *  "busy". Every cleanup deletes only the entry it owns: an overwritten
+   *  gate would let the first call's finally remove the second call's
+   *  still-pending promise — the getRpcForRoom gate would open mid-stop and
+   *  the second call's delete would drop the fresh instance it just let
+   *  spawn.
+   *
+   *  Idempotent on unstarted rooms: no process → "suspended" without
+   *  spawning anything (the operator asked; /pmctl list should say so).
+   *
+   *  rm/stopAll win over an in-flight suspension (blocking item 2): the
+   *  marker is only set while the binding still exists, and the decision is
+   *  taken inside the gate where a concurrent rm has to wait — see
+   *  removeProject/stopAll. A room removed mid-flight never gains a
+   *  marker for a binding that no longer exists. */
+  async suspendProjectIfIdle(roomId: string): Promise<"suspended" | "busy"> {
     const inFlight = this.suspending.get(roomId);
     if (inFlight) {
-      // Already suspending — ride along instead of double-stopping (the
-      // marker is set by the call that owns the suspension).
-      await inFlight;
-      return;
+      // Another suspension is already deciding; ride the owner's outcome —
+      // the busy check cannot be trusted across two stops anyway.
+      return inFlight;
     }
-    const done = (async () => {
-      const rpc = this.projectRpcs.get(roomId);
-      if (rpc) {
-        logger.withLabel(rpc.label).info(`🛑 project pi process suspended (/pmctl suspend; next message starts a fresh instance)`);
-        await this.stopWithWarn(rpc);
-        // Ownership guard (review): delete only the instance this stop
-        // captured — a respawn that sneaked in past a lost race must never
-        // be dropped by a stale delete.
-        if (this.projectRpcs.get(roomId) === rpc) this.projectRpcs.delete(roomId);
-      }
-    })();
-    this.suspending.set(roomId, done);
+    const run = this.decideAndSuspend(roomId);
+    this.suspending.set(roomId, run);
     try {
-      await done;
+      return await run;
     } finally {
-      // Ownership guard (review): a concurrent suspension that replaced this
-      // entry must keep its own gate — never delete a promise you do not own.
-      if (this.suspending.get(roomId) === done) this.suspending.delete(roomId);
+      // Ownership guard: a concurrent suspension that replaced this entry
+      // must keep its own gate — never delete a promise you do not own.
+      if (this.suspending.get(roomId) === run) this.suspending.delete(roomId);
     }
-    this.suspended.add(roomId);
+  }
+
+  /** The gated decision itself — only ever called through the gate. The
+   *  marker is set HERE, at decision time inside the gate (blocking item 2):
+   *  if /pmctl rm or /pmctl resume lands while the stop is still unwinding,
+   *  their marker writes are ordered AFTER this one by the same gate in
+   *  getRpcForRoom/removeProject, so "removed" and "resumed" always win
+   *  over an in-flight suspension. */
+  private async decideAndSuspend(roomId: string): Promise<"suspended" | "busy"> {
+    // Generation captured at GATE ENTRY (blocking item 2): a stopAll() that
+    // lands while this decision unwinds bumps the generation synchronously,
+    // so the marker-add below is voided — the wipe wins over the late marker.
+    const generation = this.suspendGeneration;
+    const busy = await this.isRoomBusy(roomId);
+    if (busy) return "busy";
+    const rpc = this.projectRpcs.get(roomId);
+    if (rpc) {
+      logger.withLabel(rpc.label).info(`🛑 project pi process suspended (/pmctl suspend; next message starts a fresh instance)`);
+      await this.stopWithWarn(rpc);
+      // Ownership guard (blocking item 1): delete only the instance this stop
+      // captured — never a respawn a lost race let slip in.
+      if (this.projectRpcs.get(roomId) === rpc) this.projectRpcs.delete(roomId);
+    }
+    // Only mark while the binding still exists and no stopAll wiped the
+    // in-memory state since gate entry (blocking item 2): a room that
+    // /pmctl rm removed while this decision was unwinding gains no
+    // suspended marker to resurface later on rebind, and a bridge restart
+    // (stopAll) collapses the state to "not started" over any late decision.
+    if (this.projectMap()[roomId] && generation === this.suspendGeneration) this.suspended.add(roomId);
+    return "suspended";
   }
 
   /** Clear a room's suspension marker (issue #388, `/pmctl resume`). Does
@@ -548,64 +588,11 @@ export class ProjectManager {
       return true;
     }
   }
-
-  /** Suspend-if-idle as ONE atomic step (review blocking item 2, issue #388):
-   *  the busy check and the stop must share the suspension lock, or a message
-   *  that slips between `await isRoomBusy()` and `suspendProject()` starts a
-   *  turn that the stop then kills — the exact "silently kill a running
-   *  answer" the spec forbids. The lock is taken FIRST, then the state read
-   *  happens inside it: a message arriving during the check waits on the gate
-   *  in getProjectRpc, so no turn can start inside the check→stop window.
-   *  Busy → the gate is released WITHOUT stopping and the room stays exactly
-   *  as it was ("not suspended"). Unreadable state counts as busy (safe side).
-   *  An in-flight suspension is awaited, never overwritten (blocking item 1). */
-  async suspendProjectIfIdle(roomId: string): Promise<"suspended" | "busy"> {
-    const inFlight = this.suspending.get(roomId);
-    if (inFlight) {
-      // Another suspension is already in flight; do not stack a second stop
-      // behind it — the busy check cannot be trusted across two stops anyway.
-      await inFlight;
-      return "suspended";
-    }
-    // The gate: stored in `suspending` BEFORE the first await so getProjectRpc
-    // serializes inbound messages behind the whole check+stop window. It
-    // settles exactly when the decision (busy release / stop done) is final.
-    let releaseGate!: () => void;
-    const gate = new Promise<void>((resolve) => (releaseGate = resolve));
-    this.suspending.set(roomId, gate);
-    let outcome!: "suspended" | "busy";
-    try {
-      const busy = await this.isRoomBusy(roomId);
-      if (busy) {
-        outcome = "busy";
-      } else {
-        const rpc = this.projectRpcs.get(roomId);
-        if (rpc) {
-          logger.withLabel(rpc.label).info(`🛑 project pi process suspended (/pmctl suspend; next message starts a fresh instance)`);
-          await this.stopWithWarn(rpc);
-          // Ownership guard (blocking item 1): delete only the instance this
-          // stop captured — never a respawn a lost race let slip in.
-          if (this.projectRpcs.get(roomId) === rpc) this.projectRpcs.delete(roomId);
-        }
-        outcome = "suspended";
-      }
-      if (outcome === "suspended") this.suspended.add(roomId);
-      return outcome;
-    } finally {
-      // Release the gate on BOTH exits (busy or stopped): a dangling gate
-      // would block every future message of the room. Ownership guard: only
-      // the call that stored its own entry may remove it (blocking item 1).
-      releaseGate();
-      if (this.suspending.get(roomId) === gate) this.suspending.delete(roomId);
-    }
-  }
-
   /** Whether this room is mid-suspension right now (issue #388): the queue
    *  snapshot sink and tests can observe the race window. */
   isSuspending(roomId: string): boolean {
     return this.suspending.has(roomId);
   }
-
   /** Update a project's workdir (used by /pmctl mv). */
   /** Turn the path guard on or off for a bound room (docs/specs/path-guard.md).
    *
@@ -674,8 +661,23 @@ export class ProjectManager {
     if (rpc) rpc.label = projectLabelOf({ name, workdir: entry.workdir });
   }
 
-  /** Remove a project (used by /pmctl rm): stop its process, drop the mapping. */
+  /** Remove a project (used by /pmctl rm): stop its process, drop the mapping.
+   *  rm wins over an in-flight suspension (review blocking item 2, PR #392):
+   *  the binding and marker deletes happen SYNCHRONOUSLY at entry — before
+   *  awaiting the gate — so they are visible to every message whose post-gate
+   *  continuation re-reads the binding, no matter which waiter resumes first.
+   *  The suspension finishing later then finds no binding to mark (its
+   *  marker-add is a no-op) and an entry it no longer owns (ownership guard).
+   *  A message that waited on the gate re-reads the (deleted) binding and
+   *  spawns nothing for the removed room (see getRpcForRoom). */
   async removeProject(roomId: string): Promise<void> {
+    this.updateProjects((projects) => {
+      delete projects[roomId];
+    });
+    this.suspended.delete(roomId);
+    this.onProjectRemoved?.(roomId);
+    const suspending = this.suspending.get(roomId);
+    if (suspending) await suspending;
     const rpc = this.projectRpcs.get(roomId);
     if (rpc) {
       logger.withLabel(rpc.label).info(`🛑 project pi process stopped (/pmctl rm)`);
@@ -685,14 +687,19 @@ export class ProjectManager {
       // unconditionally could drop an instance this stop does not own.
       if (this.projectRpcs.get(roomId) === rpc) this.projectRpcs.delete(roomId);
     }
-    this.updateProjects((projects) => {
-      delete projects[roomId];
-    });
-    this.onProjectRemoved?.(roomId);
-    this.suspended.delete(roomId);
   }
 
+  /** Monotonic generation of stopAll() invocations (review blocking item 2,
+   *  PR #392): a suspension that started before a stopAll must not re-add
+   *  its marker after the wipe — the generation is captured at gate-entry and
+   *  checked before the marker write, so a mid-stopAll suspension collapses
+   *  to "not suspended" exactly like every other in-memory state. */
+  private suspendGeneration = 0;
+
   async stopAll(): Promise<void> {
+    // stopAll wins over in-flight suspensions: bump the generation first so
+    // any suspension still unwinding sees the wipe and skips its marker-add.
+    this.suspendGeneration++;
     for (const rpc of this.projectRpcs.values()) {
       await this.stopWithWarn(rpc);
     }
