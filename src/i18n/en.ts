@@ -912,6 +912,7 @@ Usage:
   pi-courier disable   uninstall the service (stop + remove from autostart + delete the unit file)
   pi-courier update    update this project (git pull + install deps + rebuild)
   pi-courier verify    how this account's encryption looks from the outside (--json machine-readable)
+  pi-courier send      send local files to Matrix (current chat / project room / trusted user DM)
   pi-courier doctor    local health check & report (--fix safe fixes / --json machine-readable /
                        --offline skip network checks)
   pi-courier -v        show the installed version (--version / version also work)
@@ -1242,6 +1243,33 @@ Note: pi itself is installed and upgraded independently on the system
   "doctor.f.nodeDriftDetail": "unit: {unit} / current: {current}",
   "doctor.f.nodeNoUnit": "unit not installed; node path comparison skipped (see F1)",
   "doctor.f.nodeUnparsable": "cannot confirm: no parsable ExecStart in the unit",
+  "control.error.badRequest": "malformed request",
+  "control.error.notFound": "unknown control endpoint path",
+  "control.error.unauthorized": "invalid control token",
+  "control.error.notReady": "the bridge is not connected to Matrix yet; cannot send",
+  "control.error.notEnabled": "file sending is not enabled (Matrix is not configured)",
+  "control.error.unknownTarget": "cannot resolve the target room: {target}",
+  "control.error.currentTargetHint": "If the file belongs elsewhere, pass --to <project>.",
+  "control.error.availableProjects": "available projects: {projects}",
+  "control.error.roomIdNotAllowed": "v1 supports three target classes only: the current chat, a project name, or a trusted user's MXID; room IDs/aliases are not accepted",
+  "control.error.dmFailed": "could not find or create a DM with {user}: {message}",
+  "control.error.targetNotJoined": "the bot is not in the target room: {room}",
+  "control.error.untrustedUser": "not a trusted user: {user}",
+  "control.error.fileNotFound": "file not found: {path}",
+  "control.error.fileNotRegular": "only regular files can be sent: {path}",
+  "control.error.fileForbidden": "this file is not allowed to be sent: {path}",
+  "control.error.fileTooLarge": "file exceeds the limit ({max} MB): {path}",
+  "control.error.tooManyFiles": "at most {max} files per send",
+  "control.error.captionTooLong": "the caption is limited to {max} characters",
+  "control.error.e2eeUnavailable": "encryption is unavailable for this encrypted room; refusing to send",
+  "control.error.sendFailed": "send failed: {message}",
+  "control.cli.sent": "sent {name} ({size} bytes) → {eventId}",
+  "control.cli.failed": "send failed [{code}]: {message}",
+  "control.cli.noBridge": "the bridge is not running, or this environment has no control endpoint/token",
+  "control.cli.usage": `Usage: pi-courier send --file <path> [--file <path> ...] [--caption <text>] [--to current|<project>|@user:server] [--json]
+
+  Without --to, files go to the current chat; --to <project> targets that project room; --to @user:server targets a trusted user's DM.
+  Manual use (no bridge-injected environment) reads the control file from the state directory.`,
 };
 
 export default en;

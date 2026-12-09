@@ -34,6 +34,14 @@ import {
   runtimeLayout,
   THINKING_LEVELS,
 } from "./config.js";
+import { resolveSendableFile } from "./control/file-policy.js";
+import type { ControlSession } from "./control/protocol.js";
+import { SendFilesError } from "./control/protocol.js";
+import { type HandlerResult, handleSendFiles } from "./control/send-files.js";
+import { type ControlServerHandle, startControlServer } from "./control/server.js";
+import { ControlSessionRegistry } from "./control/session-registry.js";
+import { resolveSendTarget } from "./control/targets.js";
+import { TurnRoomTracker } from "./control/turn-room.js";
 import { errorMessage } from "./errors.js";
 import { truncateLine } from "./formatting.js";
 import { setLocale, t } from "./i18n/index.js";
@@ -70,12 +78,13 @@ import { JsonStateFile } from "./state/json-file.js";
 import { AttachmentStore } from "./transports/attachments.js";
 import { FileEventLedger } from "./transports/event-ledger.js";
 import type { RoomOps } from "./transports/interface.js";
-import { MatrixProvider } from "./transports/matrix.js";
+import { EncryptedRoomUnsupportedError, MatrixProvider } from "./transports/matrix.js";
 import { createMatrixClient } from "./transports/matrix-client.js";
 import type { ExternalMessage, SendOptions } from "./types.js";
 import { consumePendingUpdate, PendingUpdateStore, pendingUpdatePath } from "./update/pending-update.js";
 import { UpdateOrchestrator } from "./update/updater.js";
 import { runUpgrade } from "./update/upgrade.js";
+import { readBridgeVersion } from "./version.js";
 import { suppressKnownWarnings } from "./warnings.js";
 import { resolveWorkdir } from "./workdir.js";
 
@@ -344,6 +353,47 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     });
   }
 
+  // ---- outbound control channel (spec #393) --------------------------------
+  // Loopback only; every pi child gets a token pinned to its session (fixed
+  // room for a project process, the serving room for the shared default one).
+  // A failed bind is logged and the bridge keeps running: sending is an add-on,
+  // not a startup precondition.
+  let controlServer: ControlServerHandle | undefined;
+  let controlSendHandler: ((request: unknown, session: ControlSession) => Promise<HandlerResult>) | undefined;
+  let currentRoomResolver: () => string | undefined = () => undefined;
+  const controlNotReady = (): HandlerResult => ({
+    status: 503,
+    body: { ok: false, error: { code: "not_ready", message: t("control.error.notReady") } },
+  });
+  const controlRegistry = new ControlSessionRegistry();
+  try {
+    controlServer = await startControlServer({
+      registry: controlRegistry,
+      handler: async (request, session) => (controlSendHandler ? controlSendHandler(request, session) : controlNotReady()),
+      health: () => ({ ready: matrix?.isConnected === true, version: readBridgeVersion() ?? "unknown" }),
+      operator: { kind: "operator", workdir: os.homedir() },
+      stateFile: path.join(stateDir, "control.json"),
+      version: readBridgeVersion() ?? "unknown",
+      log: (line) => logger.warn(`[control] ${line}`),
+    });
+    logger.info(`🎛️ outbound control channel: ${controlServer.url}`);
+  } catch (err) {
+    logger.warn(`outbound control channel unavailable: ${errorMessage(err)}`);
+  }
+  const controlEnv = (token: string): Record<string, string> =>
+    controlServer
+      ? {
+          PI_COURIER_CONTROL_URL: controlServer.url,
+          PI_COURIER_CONTROL_TOKEN: token,
+          PI_COURIER_LOG_PATH: layout.runLogPath,
+        }
+      : {};
+  const defaultControlToken = controlRegistry.register({
+    kind: "default",
+    workdir,
+    currentRoom: () => currentRoomResolver(),
+  });
+
   // ---- scheduled tasks: paths (spec #401) ----------------------------------
   // Declared here because every spawn site needs them: the `-e` arg, the
   // per-instance child environment, and the ProjectManager a few lines below.
@@ -385,8 +435,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     args: rpcArgs,
     // 调度器子环境与 `-e` 同处必配:工具能加载但读不到收件箱,就只会回一句
     // 「未接线」,模型随即自己写 systemd 单元顶上去。共享 default 实例按
-    // `default` 身份上报房间(spec #401 §3)。
-    env: schedulerChildEnv(schedPaths, DEFAULT_INSTANCE_KEY),
+    // `default` 身份上报房间(spec #401 §3)。控制口令牌同批下发(spec #393):
+    // default 会话的「当前房间」由悬浮 marker 解析,不来自环境。
+    env: {
+      ...schedulerChildEnv(schedPaths, DEFAULT_INSTANCE_KEY),
+      ...controlEnv(defaultControlToken),
+    },
     // 组合根传参(票 #202-#206 评审收尾):生产主路径把已加载的 config 交给
     // RPC 层,spawn 点不再自读配置盘;loadConfig 兜底只留给其他入口自洽。
     proxyConfig: config,
@@ -403,6 +457,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // hot path in this codebase.
   const roomRequesters = new Map<string, { userId: string; username: string; transport: string; isGroupChat: boolean }>();
   let servingRoom: { chatId: string; transport: string; updatedAt: number } | undefined;
+  /** The shared default process's live turn (spec #393 `current`). Only the
+   *  default session reads it; project sessions have a fixed room. */
+  const turnRooms = new TurnRoomTracker();
   /** Who last spoke in this room — a fact, recorded for every inbound message: the
    *  scheduler asks it who set a task, whether or not the room ends up being served. */
   const noteSpeaker = (msg: ExternalMessage): void => {
@@ -422,10 +479,13 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
    *  speaker (review #387, round 6). */
   const markServingRoom = (msg: ExternalMessage): void => {
     // 只有真正由共享 default 进程服务的房间才能撑这位「我现在在服务谁」。
-    // 项目房有自己的 pi 进程(收件箱文件名就是房间号),它一说话就把 marker
-    // 抢走,会把共享房里的定时任务错误地登记到项目房里 —— 实测:DM 里的一分钟
-    // 烟雾测试被另一个房间的 10 秒外消息拐跑,触发就发去了那条房间。
-    if (projectManager.isProjectRoom(msg.chatId)) return;
+    // 自己拥有进程的房间(多项目工程房,或任意模式下的护栏房)一说话就把
+    // marker 抢走,会把共享房里的定时任务/`send --to current` 错误地登记到
+    // 项目房里 —— 实测:DM 里的一分钟烟雾测试被另一个房间的 10 秒外消息拐跑。
+    if (projectManager.usesDedicatedProcess(msg.chatId)) return;
+    // The control channel's `current` is live-turn state, not the last room we
+    // ever served: a settled conversation must not answer for the next one.
+    turnRooms.started(msg.chatId);
     if (servingRoom?.chatId === msg.chatId) return;
     if (servingRoom) {
       // 共享进程在多间房之间来回切换本身就制造歧义:不静默,留一行日志。
@@ -454,6 +514,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       return undefined;
     }
   };
+  // The default session's `current` is read at request time, never at spawn:
+  // this is what makes the shared process correct in single-project mode.
+  currentRoomResolver = () => turnRooms.current();
 
   // ---- multi-project routing -------------------------------------------------
   // Project rooms get their own pi process (isolated cwd/session); DM and
@@ -462,6 +525,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // Declared before sendReply below: outbound 📤 lines resolve their label
   // through labelForRoom (spec #34) — ordering kept explicit so the closure
   // does not rely on hoisting.
+  const projectControlTokens = new Map<string, string>();
   const projectManager = new ProjectManager({
     defaultRpc: rpc,
     baseOptions: {
@@ -473,7 +537,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
       // The shared default process answers as the `default` instance: its room
       // changes with every conversation, so it resolves the room from the
       // serving-room marker instead of from a name fixed at spawn.
-      env: schedulerChildEnv(schedPaths, DEFAULT_INSTANCE_KEY),
+      env: {
+        ...schedulerChildEnv(schedPaths, DEFAULT_INSTANCE_KEY),
+        ...controlEnv(defaultControlToken),
+      },
       proxyConfig: config,
       bashTimeoutMs: bashTimeoutMinutes(config) * 60_000,
       respawn: rpcRespawn,
@@ -486,13 +553,103 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     // A project room is its own scheduler instance, named by its room id: that is
     // what makes the inbox file name the authority on which room asked.
     scheduleEnvFor: (roomId) => schedulerChildEnv(schedPaths, roomId),
+    // The control token is pinned to this room and workdir by the bridge; a
+    // project child never gets to name either (spec #393).
+    controlEnvForRoom: (roomId, projectWorkdir) => {
+      // A guarded room's filesystem fence also fences this capability: its
+      // token may only send from the workdir, never from the bridge home.
+      const guarded = projectManager.projectMap()[roomId]?.guard === true;
+      const session: ControlSession = {
+        kind: "project",
+        workdir: projectWorkdir,
+        fixedRoomId: roomId,
+        allowHome: !guarded,
+      };
+      const existing = projectControlTokens.get(roomId);
+      if (existing) {
+        controlRegistry.registerWithToken(existing, session);
+        return controlEnv(existing);
+      }
+      const token = controlRegistry.register(session);
+      projectControlTokens.set(roomId, token);
+      return controlEnv(token);
+    },
     // 项目预设回执(issue #119):应用/失败各一行,发进项目房。sendReply
     // 声明在下方 —— 与 onRoomEvent → router 同款闭包次序,调用只发生在
     // 进程启动之后,构造期从不触及。
     notifyRoom: (roomId, text) => {
       void sendReply(roomId, "matrix", text);
     },
+    // 绑定消失(`/pmctl rm` 或 `/pmctl unbind`)就吊销该房间的控制令牌:
+    // unbind 不销毁房间,所以不能等 onRoomRemoved 那套房间级清账。
+    onProjectRemoved: (roomId) => {
+      projectControlTokens.delete(roomId);
+      controlRegistry.revokeRoom(roomId);
+    },
   });
+
+  // The control door's actual work, bound once the live client and the project
+  // map exist. Requests that arrive earlier (the port is already listening) get
+  // not_ready instead of a half-wired dependency.
+  if (controlServer) {
+    const maxSendBytes = attachmentsMaxBytes(config);
+    const bridgeHome = os.homedir();
+    const filePolicy = {
+      homeDir: bridgeHome,
+      deniedPaths: [
+        layout.configPath,
+        path.join(layout.piHome, "agent"),
+        layout.matrixStorePath,
+        layout.matrixCryptoDir,
+        path.join(bridgeHome, ".ssh"),
+        path.join(bridgeHome, ".gnupg"),
+        path.join(bridgeHome, ".aws"),
+        path.join(bridgeHome, ".kube"),
+      ],
+      deniedStateDir: layout.stateDir,
+      stateLogsDir: layout.stateLogsDir,
+    };
+    controlSendHandler = async (request, session) => {
+      if (!matrix?.isConnected) return controlNotReady();
+      return handleSendFiles(request, session, {
+        maxBytes: maxSendBytes,
+        resolveTarget: (to, active) =>
+          resolveSendTarget(to, active, {
+            isRoomJoined: (roomId) => matrix!.isRoomJoined(roomId),
+            listProjects: () => projectManager.listProjects(),
+            trustedUsers: () => store.get().auth?.trustedUsers ?? [],
+            resolveDm: (userId) => matrix!.getOrCreateDmRoom(userId),
+          }),
+        resolveFile: (input, active) =>
+          resolveSendableFile(input, {
+            workdir: active.workdir,
+            maxBytes: maxSendBytes,
+            allowHome: active.allowHome !== false,
+            ...filePolicy,
+          }),
+        audit: (entry) => {
+          auditLog.append(
+            AUDIT_EVENTS.fileSend,
+            "system",
+            entry.targetRoomId ?? "control",
+            `target=${entry.targetKind} room=${entry.targetRoomId ?? "unknown"} files=${entry.files} bytes=${entry.bytes} ok=${entry.ok}${entry.code ? ` code=${entry.code}` : ""}`
+          );
+        },
+        sendText: (roomId, text) => matrix!.sendMessage(roomId, text),
+        assertSendable: (roomId) => matrix!.assertSendable(roomId),
+        sendFile: async (roomId, file) => {
+          try {
+            return await matrix!.sendFile(roomId, file);
+          } catch (err) {
+            if (err instanceof EncryptedRoomUnsupportedError) {
+              throw new SendFilesError("e2ee_unavailable", t("control.error.e2eeUnavailable"));
+            }
+            throw err;
+          }
+        },
+      });
+    };
+  }
 
   // ---- message routing ------------------------------------------------------
   // 发送内核(票 #210 评审收尾):失败必须抛出 —— 上线欢迎卡靠它把失败
@@ -528,7 +685,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   const markRead = async (chatId: string, messageId: string): Promise<void> => {
     if (matrix?.isConnected) await matrix.markRead(chatId, messageId);
   };
-  const disconnectAll = (): Promise<unknown> => (matrix ? matrix.disconnect() : Promise.resolve());
+  const disconnectAll = async (): Promise<unknown> => {
+    // Close the control door first: no new file request may outlive the client
+    // it would send through.
+    await controlServer?.close().catch(() => {});
+    return matrix ? matrix.disconnect() : undefined;
+  };
 
   // 配对码去向接线(票7,spec #99 #106):落地目标此刻才存在 —— 交给启动
   // 状态模块持槽;此前到达的配对码已被缓冲,接线即按序补发。不等待:补发
@@ -856,8 +1018,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     // /schedule 指令族与工具落地的同一对 store/clock,按消息绑定房间
     // (spec #401)。
     schedules: { store: scheduleStore, clock: scheduleClock },
-    // run 收尾释放任务的在途标记 —— no-overlap 规则的释放点。
-    onRunSettled: (chatId) => scheduleClock.markRunFinished(chatId),
+    // run 收尾释放任务的在途标记 —— no-overlap 规则的释放点;同一收尾也关掉
+    // 控制通道的 `current`,避免回合结束后还拿上一个房间当答案(spec #393)。
+    onRunSettled: (chatId) => {
+      turnRooms.settled(chatId);
+      scheduleClock.markRunFinished(chatId);
+    },
     // 共享实例服务对象的 marker:只有真被送去 prompt 的消息才能搬它(评审 #387 第六轮)。
     onRoomServed: markServingRoom,
     queueSnapshots,

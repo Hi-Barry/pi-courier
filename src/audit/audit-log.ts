@@ -58,6 +58,9 @@ export const AUDIT_EVENTS = {
   update: "update",
   updateCancel: "update.cancel",
   updateDone: "update.done",
+  /** spec #393: one outbound file batch (target class, count, bytes, outcome;
+   *  never file contents or the control token). */
+  fileSend: "file.send",
 } as const;
 
 export interface AuditLogOptions {

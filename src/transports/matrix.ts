@@ -25,6 +25,24 @@ import {
 import { createEventTranslator, isMediaContent, type MediaEventContent } from "./matrix-events.js";
 import { MatrixRoomOps } from "./matrix-rooms.js";
 
+/** A file ready to leave the bridge (spec #393): bytes already read, metadata
+ *  already decided. The policy that chose it lives in the control module. */
+export interface OutboundFile {
+  name: string;
+  data: Buffer;
+  mimetype: string;
+}
+
+/** The room is encrypted but this process has no crypto stack (the Rust module
+ *  failed to load). Sending a plain `m.file` there would be undecryptable
+ *  noise, so the send path refuses instead of degrading. */
+export class EncryptedRoomUnsupportedError extends Error {
+  constructor(readonly roomId: string) {
+    super(`encrypted room ${roomId} has no crypto stack; refusing to send plaintext`);
+    this.name = "EncryptedRoomUnsupportedError";
+  }
+}
+
 /**
  * Matrix transport provider using matrix-bot-sdk
  * Works with any Matrix homeserver — Element X, Element Web, FluffyChat, etc.
@@ -104,6 +122,13 @@ export class MatrixProvider {
 
   get isConnected(): boolean {
     return this._isConnected;
+  }
+
+  /** Whether the bot is currently in this room (cached from connect and kept
+   *  current by join/leave events). Used by the outbound send guard — a target
+   *  room that the bot has left must fail before an upload is attempted. */
+  isRoomJoined(roomId: string): boolean {
+    return this.joinedRooms.has(roomId);
   }
 
   // Outbound formatting, event filtering and group predicates are pure
@@ -288,6 +313,87 @@ export class MatrixProvider {
         ...(mentionUserIds.length > 0 && { "m.mentions": { user_ids: mentionUserIds } }),
       });
     });
+  }
+
+  /** Preflight for any outbound content (spec #393): an encrypted room on a
+   *  bridge without crypto cannot receive *anything* safely — not even a
+   *  caption — so callers check before the first message. */
+  async assertSendable(roomId: string): Promise<void> {
+    if (!this.client) throw new Error("Matrix client not connected");
+    if (!(await this.roomIsEncrypted(roomId))) return;
+    if (!this.client.crypto) throw new EncryptedRoomUnsupportedError(roomId);
+  }
+
+  /** Find or create the bot↔user DM (trusted-user target, spec #393). The
+   *  freshly created room is added to the join cache immediately: creation
+   *  implies membership, and the next sync may land after the send already
+   *  asked "is it joined?". */
+  async getOrCreateDmRoom(userId: string): Promise<string> {
+    if (!this.client) throw new Error("Matrix client not connected");
+    if (!this.client.getOrCreateDm) throw new Error("DM resolution is unavailable in this client");
+    const roomId = await this.client.getOrCreateDm(userId);
+    this.joinedRooms.add(roomId);
+    return roomId;
+  }
+
+  /**
+   * 发一条文件消息(`m.file`;spec #393):先上传字节拿到 mxc,再发消息。
+   * 上传与发送同在这条 per-room FIFO 上——同一批文件的顺序与相邻回复的顺序
+   * 因此稳定。上传失败直接 reject,绝不留下半条消息。
+   */
+  async sendFile(chatId: string, file: OutboundFile): Promise<string> {
+    if (!this.client) {
+      throw new Error("Matrix client not connected");
+    }
+
+    return this.enqueueSend(chatId, async () => {
+      // 排队期间可能已 disconnect:与 sendMessage 同款可读错误。
+      if (!this.client) throw new Error("Matrix client not connected");
+      const client = this.client;
+      const encrypted = await this.roomIsEncrypted(chatId);
+      if (encrypted) {
+        if (!client.crypto) throw new EncryptedRoomUnsupportedError(chatId);
+        const sealed = await client.crypto.encryptMedia(file.data);
+        const url = await client.uploadContent(sealed.buffer, "application/octet-stream");
+        return client.sendMessage(chatId, {
+          msgtype: "m.file",
+          body: file.name,
+          filename: file.name,
+          info: { mimetype: file.mimetype, size: file.data.byteLength },
+          file: { ...sealed.file, url },
+        });
+      }
+      const url = await client.uploadContent(file.data, file.mimetype);
+      return client.sendMessage(chatId, {
+        msgtype: "m.file",
+        body: file.name,
+        filename: file.name,
+        info: { mimetype: file.mimetype, size: file.data.byteLength },
+        url,
+      });
+    });
+  }
+
+  /** Room encryption verdict for the send path. With crypto present the SDK is
+   *  authoritative; without it the room state decides. A state read that fails
+   *  for any reason other than "no encryption state" is treated as encrypted:
+   *  unknown must never mean "send plaintext". */
+  private async roomIsEncrypted(roomId: string): Promise<boolean> {
+    const client = this.client;
+    if (!client) return false;
+    if (client.crypto) return client.crypto.isRoomEncrypted(roomId);
+    try {
+      const state = await client.getRoomStateEvent(roomId, "m.room.encryption", "");
+      return typeof state?.algorithm === "string";
+    } catch (err) {
+      const code = (err as { errcode?: unknown; statusCode?: unknown } | null) ?? {};
+      const notFound =
+        code.errcode === "M_NOT_FOUND" ||
+        code.statusCode === 404 ||
+        /not found|404/i.test(err instanceof Error ? err.message : "");
+      if (notFound) return false;
+      throw new EncryptedRoomUnsupportedError(roomId);
+    }
   }
 
   /**

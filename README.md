@@ -527,6 +527,16 @@ Room modes decide what wakes the bridge in a group: `all` answers every member's
 
 Mention detection accepts the written form (`@bot`, `@bot:server`) **and** the client's structured `m.mentions` pill (MSC3089) — clicking the bot's name in Element/FluffyChat triggers even when the message body only carries the display name — and the mention itself is stripped from the text before pi sees it.
 
+### Sending files from the agent to you
+
+Ask in plain words: "send me dist/app.zip", "send a.log and report.md to the demo project room", "DM me the build output". The agent calls `pi-courier send`; the bridge uploads through its **live** Matrix client (the same E2EE session), so encrypted rooms get encrypted attachments.
+
+- Default target is the current chat; `--to <project>` addresses a project room by the same name `/pmctl status` shows; `--to @user:server` goes to a trusted user's DM (others are refused; a raw room ID is not a target).
+- Up to 20 files per batch, 10 MB each (`attachments.maxMb`); each file is its own message and an optional caption is sent first. To send a directory, the agent packs it first.
+- Paths may be inside the session workdir or under the bridge home (`~`, e.g. `$PI_COURIER_LOG_PATH` for bridge logs). **Guarded rooms are the exception**: their fence keeps the bridge home out of reach, so only the workdir can be sent. Credentials and secrets are refused everywhere: bridge config, pi's agent dir, the crypto store, state files except `logs/`, `.ssh`/`.gnupg`/`.aws`/`.kube`, `.env`/keys.
+- The control door is loopback-only with a per-session token; every batch leaves one `file.send` audit line (target, count, bytes, outcome).
+- Manual use from the host: `pi-courier send --file <path> [--to ...]` reads `<stateDir>/control.json` when no bridge-injected environment is present. `--json` prints the machine-readable result; the bundled `matrix-send-files` skill teaches the agent when and how to use it.
+
 ### Scheduled tasks: a room can ask for its own alarm clock
 
 Ask in plain words — "run the build check every 30 minutes", "every weekday at 09:00 summarise yesterday's errors", "in 20 minutes ask me whether that landed". The agent turns the request into one stored task (a prompt plus a time rule) through the `schedule_task` tool, and the bridge's clock fires it. A fire is injected into **the room that created it**, into that room's own pi session, so the task runs with the conversation behind it and its replies post in that room — that stream is the progress feed. Rules: `every <n>[mhd]` (1-minute floor), a cron expression, calendar fields, or a one-off date; `times: 0-999` caps the run count (`0` is unlimited). Missed fires while the bridge was down are **skipped, never run late** (one `⏰ skipped N run(s)` line says what was lost); a fire that arrives while its own previous run is still going is skipped too, so a slow task never overlaps itself. A fire the bridge answers itself (a `!` command, `/pmctl …`) is the exception: it has no agent turn, so it holds no mark and can overlap its next occurrence. `silent` hides the `⏰` notice, not the replies. State lives in `<stateDir>/schedule.json`; `/schedule list` is the source of truth, and the bridge is the only writer. `/remind` stays what it was: a one-shot notice with no agent turn behind it (spec #401).
