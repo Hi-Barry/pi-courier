@@ -32,11 +32,15 @@ export interface TargetDeps {
 const MXID = /^@[^:\s]+:.+$/;
 const ROOM_ID_OR_ALIAS = /^[!#][^:\s]*:.+$/;
 
+/** At most this many labels before the list is elided: the message is a hint,
+ *  not a directory dump. */
+const MAX_LISTED_PROJECTS = 20;
+
 function withProjects(target: string, deps: TargetDeps): string {
-  const labels = (deps.listProjects?.() ?? []).map(([, entry]) => projectLabelOf(entry)).sort();
-  return labels.length > 0
-    ? `${t("control.error.unknownTarget", { target })}(${t("control.error.availableProjects", { projects: labels.join(", ") })})`
-    : t("control.error.unknownTarget", { target });
+  const all = (deps.listProjects?.() ?? []).map(([, entry]) => projectLabelOf(entry)).sort();
+  if (all.length === 0) return t("control.error.unknownTarget", { target });
+  const labels = all.length > MAX_LISTED_PROJECTS ? [...all.slice(0, MAX_LISTED_PROJECTS), "…"] : all;
+  return `${t("control.error.unknownTarget", { target })}(${t("control.error.availableProjects", { projects: labels.join(", ") })})`;
 }
 
 export async function resolveSendTarget(

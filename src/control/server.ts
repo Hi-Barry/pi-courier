@@ -20,6 +20,9 @@ import {
 import type { HandlerResult } from "./send-files.js";
 import type { ControlSessionRegistry } from "./session-registry.js";
 
+/** Shutdown waits this long for an in-flight send, then cuts the connection. */
+const CLOSE_DRAIN_MS = 5_000;
+
 export interface ControlServerOptions {
   registry: ControlSessionRegistry;
   handler: (request: unknown, session: ControlSession) => Promise<HandlerResult>;
@@ -78,9 +81,12 @@ async function readBody(req: http.IncomingMessage): Promise<{ ok: true; text: st
 export async function startControlServer(opts: ControlServerOptions): Promise<ControlServerHandle> {
   const log = opts.log ?? (() => {});
   const operatorToken = opts.registry.register(opts.operator);
+  /** In-flight request handlers, so close() can drain them (bounded) instead of
+   *  cutting a send halfway. */
+  const inflight = new Set<Promise<unknown>>();
 
   const server = http.createServer((req, res) => {
-    void (async () => {
+    const task = (async () => {
       const url = new URL(req.url ?? "/", "http://127.0.0.1");
 
       if (req.method === "GET" && url.pathname === "/v1/health") {
@@ -90,7 +96,7 @@ export async function startControlServer(opts: ControlServerOptions): Promise<Co
       }
 
       if (req.method !== "POST" || url.pathname !== "/v1/send-files") {
-        json(res, 404, { ok: false, error: { code: "bad_request", message: "not found" } });
+        json(res, 404, { ok: false, error: { code: "bad_request", message: t("control.error.notFound") } });
         return;
       }
 
@@ -124,11 +130,15 @@ export async function startControlServer(opts: ControlServerOptions): Promise<Co
           error: { code: "send_failed", message: t("control.error.sendFailed", { message: errorMessage(err) }) },
         } satisfies SendFilesFailure);
       }
-    })().catch((err: unknown) => {
-      log(`control request failed: ${errorMessage(err)}`);
-      if (!res.headersSent) json(res, 500, { ok: false, error: { code: "send_failed", message: errorMessage(err) } });
-      else res.destroy();
-    });
+    })();
+    inflight.add(task);
+    void task
+      .catch((err: unknown) => {
+        log(`control request failed: ${errorMessage(err)}`);
+        if (!res.headersSent) json(res, 500, { ok: false, error: { code: "send_failed", message: errorMessage(err) } });
+        else res.destroy();
+      })
+      .finally(() => inflight.delete(task));
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -172,17 +182,30 @@ export async function startControlServer(opts: ControlServerOptions): Promise<Co
     port: address.port,
     close() {
       if (closing) return closing;
-      closing = new Promise<void>((resolve) => {
+      closing = (async () => {
+        // Stop accepting first, then give in-flight sends a bounded window to
+        // finish. A hung handler is cut at the deadline rather than holding
+        // shutdown forever.
+        server.closeIdleConnections?.();
+        const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+        await Promise.race([
+          Promise.allSettled([...inflight]),
+          new Promise<void>((resolve) => setTimeout(resolve, CLOSE_DRAIN_MS)),
+        ]);
         server.closeAllConnections?.();
-        server.close(() => resolve());
+        await closed;
         if (opts.stateFile) {
           try {
-            fs.rmSync(opts.stateFile, { force: true });
+            // Only remove OUR file: a restart can start the next bridge before
+            // this one finishes closing, and the new control.json is that
+            // instance's only way to be found.
+            const current = JSON.parse(fs.readFileSync(opts.stateFile, "utf8")) as { token?: unknown };
+            if (current.token === operatorToken) fs.rmSync(opts.stateFile, { force: true });
           } catch {
             // best effort: a stale file is harmless until the next start rewrites it
           }
         }
-      });
+      })();
       return closing;
     },
   };

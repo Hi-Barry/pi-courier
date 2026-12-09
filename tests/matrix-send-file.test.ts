@@ -97,4 +97,26 @@ describe("MatrixProvider.sendFile", () => {
     expect(client.uploadContent).not.toHaveBeenCalled();
     expect(client.sendMessage).not.toHaveBeenCalled();
   });
+
+  it("读不到房间加密状态时也保守拒绝，不猜成明文", async () => {
+    const { provider, client } = makeProvider();
+    client.getRoomStateEvent.mockRejectedValue(new Error("network down"));
+    await provider.connect();
+
+    await expect(
+      provider.sendFile(ROOM, { name: "secret.txt", data: Buffer.from("hello"), mimetype: "text/plain" })
+    ).rejects.toBeInstanceOf(EncryptedRoomUnsupportedError);
+    expect(client.uploadContent).not.toHaveBeenCalled();
+  });
+
+  it("M_NOT_FOUND 表示房间没有加密状态，按明文发送", async () => {
+    const { provider, client } = makeProvider();
+    client.getRoomStateEvent.mockRejectedValue(Object.assign(new Error("not found"), { errcode: "M_NOT_FOUND", statusCode: 404 }));
+    await provider.connect();
+
+    await expect(
+      provider.sendFile(ROOM, { name: "plain.txt", data: Buffer.from("hi"), mimetype: "text/plain" })
+    ).resolves.toBe("$sent");
+    expect(client.sendMessage).toHaveBeenCalled();
+  });
 });

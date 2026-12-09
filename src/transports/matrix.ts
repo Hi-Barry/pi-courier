@@ -366,16 +366,25 @@ export class MatrixProvider {
   }
 
   /** Room encryption verdict for the send path. With crypto present the SDK is
-   *  authoritative; without it the room state decides, so an encrypted room
-   *  cannot silently receive a plaintext file. */
+   *  authoritative; without it the room state decides. A state read that fails
+   *  for any reason other than "no encryption state" is treated as encrypted:
+   *  unknown must never mean "send plaintext". */
   private async roomIsEncrypted(roomId: string): Promise<boolean> {
     const client = this.client;
     if (!client) return false;
     if (client.crypto) return client.crypto.isRoomEncrypted(roomId);
-    const state = await client
-      .getRoomStateEvent(roomId, "m.room.encryption", "")
-      .catch(() => null as { algorithm?: unknown } | null);
-    return typeof state?.algorithm === "string";
+    try {
+      const state = await client.getRoomStateEvent(roomId, "m.room.encryption", "");
+      return typeof state?.algorithm === "string";
+    } catch (err) {
+      const code = (err as { errcode?: unknown; statusCode?: unknown } | null) ?? {};
+      const notFound =
+        code.errcode === "M_NOT_FOUND" ||
+        code.statusCode === 404 ||
+        /not found|404/i.test(err instanceof Error ? err.message : "");
+      if (notFound) return false;
+      throw new EncryptedRoomUnsupportedError(roomId);
+    }
   }
 
   /**

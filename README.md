@@ -533,7 +533,7 @@ Ask in plain words: "send me dist/app.zip", "send a.log and report.md to the dem
 
 - Default target is the current chat; `--to <project>` addresses a project room by the same name `/pmctl status` shows; `--to @user:server` goes to a trusted user's DM (others are refused; a raw room ID is not a target).
 - Up to 20 files per batch, 10 MB each (`attachments.maxMb`); each file is its own message and an optional caption is sent first. To send a directory, the agent packs it first.
-- Paths may be inside the session workdir or under the bridge home (`~`, e.g. `$PI_COURIER_LOG_PATH` for bridge logs). Credentials and secrets are refused: bridge config, pi's agent dir, the crypto store, state files except `logs/`, `.ssh`/`.gnupg`/`.aws`/`.kube`, `.env`/keys.
+- Paths may be inside the session workdir or under the bridge home (`~`, e.g. `$PI_COURIER_LOG_PATH` for bridge logs). **Guarded rooms are the exception**: their fence keeps the bridge home out of reach, so only the workdir can be sent. Credentials and secrets are refused everywhere: bridge config, pi's agent dir, the crypto store, state files except `logs/`, `.ssh`/`.gnupg`/`.aws`/`.kube`, `.env`/keys.
 - The control door is loopback-only with a per-session token; every batch leaves one `file.send` audit line (target, count, bytes, outcome).
 - Manual use from the host: `pi-courier send --file <path> [--to ...]` reads `<stateDir>/control.json` when no bridge-injected environment is present. `--json` prints the machine-readable result; the bundled `matrix-send-files` skill teaches the agent when and how to use it.
 

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { ControlSession } from "../src/control/protocol";
+import { SendFilesError, type ControlSession } from "../src/control/protocol";
 import { handleSendFiles } from "../src/control/send-files";
 
 const projectSession: ControlSession = {
@@ -55,7 +55,7 @@ describe("handleSendFiles", () => {
 
     const result = await handleSendFiles({ files: ["../secret.txt"] }, projectSession, deps);
 
-    expect(result.status).toBe(403);
+    expect(result.status).toBe(400);
     expect(result.body).toMatchObject({ ok: false, error: { code: "file_forbidden", file: "../secret.txt" } });
     expect(deps.sendFile).not.toHaveBeenCalled();
     expect(deps.sendText).not.toHaveBeenCalled();
@@ -127,7 +127,7 @@ describe("handleSendFiles", () => {
   it("加密组件不可用时返回 e2ee_unavailable，而不是普通发送失败", async () => {
     const deps = fakeDeps({
       sendFile: vi.fn(async () => {
-        throw Object.assign(new Error("no crypto"), { controlCode: "e2ee_unavailable" });
+        throw new SendFilesError("e2ee_unavailable", "no crypto");
       }),
     });
 
@@ -203,6 +203,7 @@ describe("handleSendFiles", () => {
     const okDeps = fakeDeps({ audit });
     await handleSendFiles({ files: ["report.txt"] }, projectSession, okDeps);
     expect(audit).toHaveBeenLastCalledWith({
+      targetKind: "current",
       targetRoomId: "!project:server",
       files: 1,
       bytes: 5,

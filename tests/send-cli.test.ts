@@ -41,6 +41,7 @@ function cli(overrides: Partial<Parameters<typeof runSendCommand>[1]> = {}) {
     env: { PI_COURIER_CONTROL_URL: "http://127.0.0.1:1234", PI_COURIER_CONTROL_TOKEN: "tok" },
     stateFile: tempStateFile(),
     fetch: fetchMock as unknown as typeof fetch,
+    matrixConfigured: () => true,
     stdout: (line: string) => out.push(line),
     stderr: (line: string) => err.push(line),
     ...overrides,
@@ -82,20 +83,40 @@ describe("pi-courier send CLI", () => {
     expect(JSON.parse(json.out[0]!)).toMatchObject({ ok: true, sent: [{ eventId: "$e0" }] });
   });
 
-  it("没有环境变量时回落到状态文件", async () => {
+  it("没有环境变量时回落到状态文件，并先探测健康检查", async () => {
     const stateFile = tempStateFile();
     fs.writeFileSync(stateFile, JSON.stringify({ url: "http://127.0.0.1:9999", token: "from-file" }));
-    const { deps, fetchMock } = cli({ env: {}, stateFile });
+    const probe = vi.fn(async () => true);
+    const { deps, fetchMock } = cli({ env: {}, stateFile, probe });
 
     const code = await runSendCommand(["--file", "a.txt"], deps);
 
     expect(code).toBe(0);
+    expect(probe).toHaveBeenCalledWith("http://127.0.0.1:9999");
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("http://127.0.0.1:9999/v1/send-files");
     expect((init.headers as Record<string, string>).authorization).toBe("Bearer from-file");
   });
 
-  it("桥不可达时给出明确提示并以 1 退出", async () => {
+  it("状态文件指向已死端口时不发送令牌，直接报桥未运行", async () => {
+    const stateFile = tempStateFile();
+    fs.writeFileSync(stateFile, JSON.stringify({ url: "http://127.0.0.1:9999", token: "stale" }));
+    const probe = vi.fn(async () => false);
+    const { deps, err, fetchMock } = cli({ env: {}, stateFile, probe });
+
+    expect(await runSendCommand(["--file", "a.txt"], deps)).toBe(1);
+    expect(err.join("\n")).toContain("桥未运行");
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("桥未配置 Matrix 时报未启用，而不是桥未运行", async () => {
+    const { deps, err } = cli({ env: {}, matrixConfigured: () => false });
+
+    expect(await runSendCommand(["--file", "a.txt"], deps)).toBe(1);
+    expect(err.join("\n")).toContain("未启用");
+  });
+
+  it("桥不可达时给出明确提示并以 1 退出；--json 也输出机器可读错误", async () => {
     const { deps, err } = cli({
       fetch: vi.fn(async () => {
         throw new Error("ECONNREFUSED");
@@ -106,24 +127,42 @@ describe("pi-courier send CLI", () => {
 
     expect(code).toBe(1);
     expect(err.join("\n")).toContain("桥未运行");
+
+    const json = cli({
+      fetch: vi.fn(async () => {
+        throw new Error("ECONNREFUSED");
+      }) as unknown as typeof fetch,
+    });
+    expect(await runSendCommand(["--file", "a.txt", "--json"], json.deps)).toBe(1);
+    expect(JSON.parse(json.out[0]!)).toMatchObject({
+      ok: false,
+      error: { code: "bridge_not_running" },
+    });
   });
 
-  it("服务端错误原样转述，并且不泄露令牌", async () => {
-    const { deps, err } = cli({
+  it("服务端错误带 code 原样转述，并列出已发送部分，不泄露令牌", async () => {
+    const { deps, err, out } = cli({
       fetch: vi.fn(
         async () =>
-          new Response(JSON.stringify({ ok: false, error: { code: "file_forbidden", message: "这个文件不允许发送" } }), {
-            status: 403,
-          })
+          new Response(
+            JSON.stringify({
+              ok: false,
+              sent: [{ file: "a.txt", path: "/w/a.txt", name: "a.txt", size: 5, eventId: "$a" }],
+              error: { code: "file_forbidden", message: "这个文件不允许发送" },
+            }),
+            { status: 403 }
+          )
       ) as unknown as typeof fetch,
     });
 
-    const code = await runSendCommand(["--file", "../secret"], deps);
+    const code = await runSendCommand(["--file", "a.txt", "--file", "../secret"], deps);
 
     expect(code).toBe(1);
     const text = err.join("\n");
+    expect(text).toContain("file_forbidden");
     expect(text).toContain("这个文件不允许发送");
     expect(text).not.toContain("tok");
+    expect(out.join("\n")).toContain("$a");
   });
 
   it("缺 --file 或未知参数时按用法错误退出 2", async () => {

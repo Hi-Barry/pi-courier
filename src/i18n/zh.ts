@@ -1192,10 +1192,10 @@ const zh = {
   "doctor.f.nodeNoUnit": "unit 未安装,node 路径对比跳过(见 F1)",
   "doctor.f.nodeUnparsable": "无法确认:unit 里没有可解析的 ExecStart",
   "control.error.badRequest": "请求格式不正确",
+  "control.error.notFound": "未知的控制口路径",
   "control.error.unauthorized": "控制令牌无效",
   "control.error.notReady": "桥尚未连接 Matrix,暂时不能发送",
   "control.error.notEnabled": "发文件能力未启用(未配置 Matrix)",
-  "control.error.bridgeNotRunning": "桥未运行(找不到控制口)",
   "control.error.unknownTarget": "无法确定目标房间: {target}",
   "control.error.availableProjects": "可用项目: {projects}",
   "control.error.roomIdNotAllowed": "v1 只支持三类目标：当前聊天、项目名、受信用户 MXID；不接受房间 ID 或别名",
@@ -1211,7 +1211,7 @@ const zh = {
   "control.error.e2eeUnavailable": "加密房间的加密组件不可用,已拒绝发送",
   "control.error.sendFailed": "发送失败: {message}",
   "control.cli.sent": "已发送 {name}({size} 字节)→ {eventId}",
-  "control.cli.summary": "共发送 {count} 个文件",
+  "control.cli.failed": "发送失败 [{code}]: {message}",
   "control.cli.noBridge": "桥未运行,或当前环境拿不到控制口地址与令牌",
   "control.cli.usage": `用法: pi-courier send --file <路径> [--file <路径> ...] [--caption <说明>] [--to current|<项目名>|@user:server] [--json]
 

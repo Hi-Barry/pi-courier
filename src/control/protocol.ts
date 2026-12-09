@@ -17,6 +17,7 @@ export type SendErrorCode =
   | "unauthorized"
   | "not_ready"
   | "not_enabled"
+  | "bridge_not_running"
   | "unknown_target"
   | "untrusted_user"
   | "target_not_joined"
@@ -39,6 +40,22 @@ export interface ControlSession {
   fixedRoomId?: string;
   /** The room the shared default process is serving right now, if any. */
   currentRoom?: () => string | undefined;
+  /** Guarded project sessions may only send files from their workdir; the
+   *  bridge home (`~`) stays out of reach. Default true. */
+  allowHome?: boolean;
+}
+
+/** A failure the send layer can name as a policy code (rather than a generic
+ *  transport error). The handler reads `code`; the composition root throws it
+ *  for the one capability-level refusal (encrypted room without crypto). */
+export class SendFilesError extends Error {
+  constructor(
+    readonly code: SendErrorCode,
+    message: string
+  ) {
+    super(message);
+    this.name = "SendFilesError";
+  }
 }
 
 /** A file already resolved by the file policy: bytes in memory, metadata for
@@ -87,8 +104,4 @@ export interface SendFilesFailure {
     message: string;
     file?: string;
   };
-}
-
-export function isSendFilesSuccess(body: unknown): body is SendFilesSuccess {
-  return typeof body === "object" && body !== null && (body as { ok?: unknown }).ok === true;
 }

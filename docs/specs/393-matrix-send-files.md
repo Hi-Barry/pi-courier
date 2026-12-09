@@ -70,8 +70,8 @@ pi(CLI 调用) → 运行中的 pi-courier(本机控制口 + 策略校验) → M
 - 鉴权:`Authorization: Bearer <token>`。token 每次桥启动用 32 字节随机数生成;比较用常量时间;缺失/错误一律 401,不回显期望值。
 - 发现:
   - 桥把 `{ url, token, pid, startedAt, version }` 写入 `stateDir/control.json`,权限 `0600`;优雅退出时删除(尽力而为)。
-  - 每个 pi 子进程通过环境变量 `PI_COURIER_CONTROL_URL` / `PI_COURIER_CONTROL_TOKEN` 拿到**本进程专属**的 token(见第 2 节);护栏房必须把这两个变量加入 `GUARD_ENV_KEYS` 白名单,否则会被清空。
-  - CLI 优先用环境变量;没有时读 `control.json`,并先探测 `/v1/health`;两者都没有 → 本地化错误「桥未运行」。
+  - 每个 pi 子进程通过环境变量 `PI_COURIER_CONTROL_URL` / `PI_COURIER_CONTROL_TOKEN` 拿到**本进程专属**的 token(见第 2 节)。护栏房走 `PiRpcOptions.env`,在 guard「清空继承项」之后合并 —— 不扩展 `GUARD_ENV_KEYS`;测试钉住合并顺序,而不是只测变量存在。
+  - CLI 优先用环境变量;没有时读 `control.json`,并先探测 `/v1/health`(残留文件可能指向本机另一个进程的端口,不能把 token 发给它);两者都没有 → 本地化错误「桥未运行」。
 - 控制口启动失败(端口不可用等)只告警,不阻断桥启动;此时 `send` 返回「发送能力未启用」。
 - 未配置 Matrix 时不起控制口;`send` 返回「未启用」。
 
@@ -133,7 +133,7 @@ pi(CLI 调用) → 运行中的 pi-courier(本机控制口 + 策略校验) → M
   - 以 `~` / `~/`(Windows 也认 `~\`)开头 → 展开为桥进程的家目录;
   - 相对路径 → 相对该会话的工作目录(多项目=项目 workdir;单项目=默认 workdir);
   - 绝对路径原样。
-- 先 `realpath`(跟随符号链接),再判允许根:解析后的真实路径必须位于「会话工作目录」或「桥的家目录」之下;逃逸 → `file_forbidden`。
+- 先 `realpath`(跟随符号链接),再判允许根:解析后的真实路径必须位于「会话工作目录」或「桥的家目录」之下;逃逸 → `file_forbidden`。护栏会话只有工作目录:`~` 与桥家目录对它一律拒绝(路径围栏不能只围一半)。
 - 拒绝名单(命中任一 → `file_forbidden`):
   - 桥配置 `pi-courier.json`(含 Matrix token);
   - pi agent 目录(`~/.pi/agent/` 整个目录:auth.json、sessions、extensions 等);

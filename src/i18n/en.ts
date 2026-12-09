@@ -1244,10 +1244,10 @@ Note: pi itself is installed and upgraded independently on the system
   "doctor.f.nodeNoUnit": "unit not installed; node path comparison skipped (see F1)",
   "doctor.f.nodeUnparsable": "cannot confirm: no parsable ExecStart in the unit",
   "control.error.badRequest": "malformed request",
+  "control.error.notFound": "unknown control endpoint path",
   "control.error.unauthorized": "invalid control token",
   "control.error.notReady": "the bridge is not connected to Matrix yet; cannot send",
   "control.error.notEnabled": "file sending is not enabled (Matrix is not configured)",
-  "control.error.bridgeNotRunning": "the bridge is not running (control endpoint not found)",
   "control.error.unknownTarget": "cannot resolve the target room: {target}",
   "control.error.availableProjects": "available projects: {projects}",
   "control.error.roomIdNotAllowed": "v1 supports three target classes only: the current chat, a project name, or a trusted user's MXID; room IDs/aliases are not accepted",
@@ -1263,7 +1263,7 @@ Note: pi itself is installed and upgraded independently on the system
   "control.error.e2eeUnavailable": "encryption is unavailable for this encrypted room; refusing to send",
   "control.error.sendFailed": "send failed: {message}",
   "control.cli.sent": "sent {name} ({size} bytes) → {eventId}",
-  "control.cli.summary": "sent {count} file(s)",
+  "control.cli.failed": "send failed [{code}]: {message}",
   "control.cli.noBridge": "the bridge is not running, or this environment has no control endpoint/token",
   "control.cli.usage": `Usage: pi-courier send --file <path> [--file <path> ...] [--caption <text>] [--to current|<project>|@user:server] [--json]
 

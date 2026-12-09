@@ -530,7 +530,7 @@ ssh -L <端口>:127.0.0.1:<端口> <用户>@<桥主机>
 
 - 默认发到当前聊天;`--to <项目名>` 用 `/pmctl status` 里显示的项目名寻址;`--to @user:server` 发到受信用户私聊(非受信用户拒绝,房间 ID 不作为目标)。
 - 一批最多 20 个文件,单个 10 MB(`attachments.maxMb`);每个文件一条消息,可选说明先发一条。目录请让 agent 先打包。
-- 路径允许在会话工作目录或桥的家目录(`~`,桥日志用 `$PI_COURIER_LOG_PATH`)内。凭据和敏感文件拒绝:桥配置、pi agent 目录、加密存储、`stateDir` 下除 `logs/` 外的状态文件、`.ssh`/`.gnupg`/`.aws`/`.kube`、`.env`/密钥。
+- 路径允许在会话工作目录或桥的家目录(`~`,桥日志用 `$PI_COURIER_LOG_PATH`)内。**护栏房是例外**:围栏之外的桥家目录对它不可达,只能发工作目录里的文件。凭据和敏感文件在所有模式下都拒绝:桥配置、pi agent 目录、加密存储、`stateDir` 下除 `logs/` 外的状态文件、`.ssh`/`.gnupg`/`.aws`/`.kube`、`.env`/密钥。
 - 控制口只监听本机,每个 pi 子进程一枚专属令牌;每批发送落一条 `file.send` 审计(目标、数量、字节、结果)。
 - 也可以在主机上手动用:`pi-courier send --file <路径> [--to ...]`;没有桥注入的环境变量时读 `<stateDir>/control.json`。`--json` 输出机器可读结果;随包附带的 `matrix-send-files` skill 教 agent 什么时候、怎么用。
 

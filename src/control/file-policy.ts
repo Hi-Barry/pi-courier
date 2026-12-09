@@ -23,12 +23,15 @@ export interface FilePolicyOptions {
   /** Whole state tree is denied except its logs subtree. */
   deniedStateDir?: string;
   stateLogsDir?: string;
+  /** Guarded sessions may only send from their workdir; the bridge home stays
+   *  out of reach. Default true (spec #393 §5). */
+  allowHome?: boolean;
 }
 
 const SENSITIVE_BASENAME = [
-  /^\.env(\.|$)/i,
+  /^\.env/i,
   /\.(pem|key|p12|pfx|kdbx)$/i,
-  /^id_(rsa|dsa|ecdsa|ed25519)(\.|$)/i,
+  /^id_/i,
   /^\.netrc$/i,
   /^\.git-credentials$/i,
   /^credentials$/i,
@@ -91,6 +94,14 @@ async function realpathOrNull(candidate: string): Promise<string | null> {
   }
 }
 
+/** Canonical form for deny roots: a symlinked deny path must deny the file it
+ *  actually reaches, or the deny list is a suggestion. Missing entries fall back
+ *  to their lexical absolute form (they may be created later). */
+async function canonicalPath(candidate: string): Promise<string> {
+  const absolute = path.resolve(candidate);
+  return (await realpathOrNull(absolute)) ?? absolute;
+}
+
 export async function resolveSendableFile(input: string, opts: FilePolicyOptions): Promise<FileResolution> {
   const homeDir = opts.homeDir ?? opts.workdir;
   const expanded = expandHome(input, homeDir);
@@ -102,53 +113,61 @@ export async function resolveSendableFile(input: string, opts: FilePolicyOptions
 
   const workdirRoot = (await realpathOrNull(opts.workdir)) ?? path.resolve(opts.workdir);
   const homeRoot = (await realpathOrNull(homeDir)) ?? path.resolve(homeDir);
-  if (!isInsidePath(resolved, workdirRoot) && !isInsidePath(resolved, homeRoot)) {
+  const inWorkdir = isInsideOrEqualPath(resolved, workdirRoot);
+  const inHome = opts.allowHome !== false && isInsideOrEqualPath(resolved, homeRoot);
+  if (!inWorkdir && !inHome) {
     return { ok: false, code: "file_forbidden", message: t("control.error.fileForbidden", { path: input }), file: input };
   }
 
-  const denied = (opts.deniedPaths ?? []).some((deny) => isInsideOrEqualPath(resolved, path.resolve(deny)));
+  const deniedRoots = await Promise.all((opts.deniedPaths ?? []).map(canonicalPath));
+  const stateRoot = opts.deniedStateDir === undefined ? undefined : await canonicalPath(opts.deniedStateDir);
+  const logsRoot = opts.stateLogsDir === undefined ? undefined : await canonicalPath(opts.stateLogsDir);
+  const denied = deniedRoots.some((deny) => isInsideOrEqualPath(resolved, deny));
   const stateDenied =
-    opts.deniedStateDir !== undefined &&
-    isInsideOrEqualPath(resolved, path.resolve(opts.deniedStateDir)) &&
-    !(opts.stateLogsDir !== undefined && isInsideOrEqualPath(resolved, path.resolve(opts.stateLogsDir)));
+    stateRoot !== undefined && isInsideOrEqualPath(resolved, stateRoot) &&
+    !(logsRoot !== undefined && isInsideOrEqualPath(resolved, logsRoot));
   const sensitiveName = SENSITIVE_BASENAME.some((pattern) => pattern.test(path.basename(resolved)));
   if (denied || stateDenied || sensitiveName) {
     return { ok: false, code: "file_forbidden", message: t("control.error.fileForbidden", { path: input }), file: input };
   }
 
-  let stat: Awaited<ReturnType<typeof fs.stat>>;
+  // Open once and work from the descriptor: checking a path and then reading
+  // the path again leaves a window where a same-user agent can swap the target
+  // for a symlink. O_NOFOLLOW pins the final component (POSIX); Windows has no
+  // equivalent flag, and its realpath+open window is the documented residual.
+  let handle: Awaited<ReturnType<typeof fs.open>>;
   try {
-    stat = await fs.stat(resolved);
+    const flags = process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW;
+    handle = await fs.open(resolved, flags);
   } catch {
     return { ok: false, code: "file_not_found", message: t("control.error.fileNotFound", { path: input }), file: input };
   }
-  if (!stat.isFile()) {
-    return { ok: false, code: "file_not_regular", message: t("control.error.fileNotRegular", { path: input }), file: input };
-  }
-  if (stat.size > opts.maxBytes) {
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) {
+      return { ok: false, code: "file_not_regular", message: t("control.error.fileNotRegular", { path: input }), file: input };
+    }
+    if (stat.size > opts.maxBytes) {
+      return {
+        ok: false,
+        code: "file_too_large",
+        message: t("control.error.fileTooLarge", { max: Math.max(1, Math.round(opts.maxBytes / (1024 * 1024))), path: input }),
+        file: input,
+      };
+    }
+
+    const data = await handle.readFile();
     return {
-      ok: false,
-      code: "file_too_large",
-      message: t("control.error.fileTooLarge", { max: Math.max(1, Math.round(opts.maxBytes / (1024 * 1024))), path: input }),
-      file: input,
+      ok: true,
+      file: {
+        path: resolved,
+        name: path.basename(resolved),
+        size: data.byteLength,
+        data,
+        mimetype: mimetypeOf(resolved),
+      },
     };
+  } finally {
+    await handle.close().catch(() => {});
   }
-
-  let data: Buffer;
-  try {
-    data = await fs.readFile(resolved);
-  } catch {
-    return { ok: false, code: "file_not_found", message: t("control.error.fileNotFound", { path: input }), file: input };
-  }
-
-  return {
-    ok: true,
-    file: {
-      path: resolved,
-      name: path.basename(resolved),
-      size: data.byteLength,
-      data,
-      mimetype: mimetypeOf(resolved),
-    },
-  };
 }

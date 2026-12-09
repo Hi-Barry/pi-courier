@@ -112,6 +112,8 @@ describe("resolveSendableFile", () => {
     fs.writeFileSync(path.join(home, ".pi", "agent", "auth.json"), "{}");
     fs.writeFileSync(path.join(home, ".ssh", "id_rsa"), "key");
     fs.writeFileSync(path.join(workdir, ".env"), "SECRET=1");
+    fs.writeFileSync(path.join(workdir, ".envrc"), "export X=1");
+    fs.writeFileSync(path.join(workdir, "id_custom"), "key");
     fs.writeFileSync(path.join(workdir, "server.key"), "key");
 
     const opts = {
@@ -130,10 +132,43 @@ describe("resolveSendableFile", () => {
       "~/.pi/agent/auth.json",
       "~/.ssh/id_rsa",
       ".env",
+      ".envrc",
+      "id_custom",
       "server.key",
     ]) {
       await expect(resolveSendableFile(input, opts)).resolves.toMatchObject({ ok: false, code: "file_forbidden" });
     }
+  });
+
+  it("裸 ~ 是目录，按非普通文件拒绝", async () => {
+    const root = tempWorkdir();
+    const home = path.join(root, "home");
+    const workdir = path.join(root, "work");
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(workdir);
+
+    await expect(resolveSendableFile("~", { workdir, homeDir: home, maxBytes: 1024 })).resolves.toMatchObject({
+      ok: false,
+      code: "file_not_regular",
+    });
+  });
+
+  it("护栏会话只能从 workdir 发，桥家目录不可达", async () => {
+    const root = tempWorkdir();
+    const home = path.join(root, "home");
+    const workdir = path.join(root, "work");
+    fs.mkdirSync(path.join(home, "docs"), { recursive: true });
+    fs.mkdirSync(workdir, { recursive: true });
+    fs.writeFileSync(path.join(home, "docs", "log.txt"), "log");
+    fs.writeFileSync(path.join(workdir, "ok.txt"), "ok");
+
+    const opts = { workdir, homeDir: home, maxBytes: 1024, allowHome: false };
+
+    await expect(resolveSendableFile("ok.txt", opts)).resolves.toMatchObject({ ok: true });
+    await expect(resolveSendableFile("~/docs/log.txt", opts)).resolves.toMatchObject({
+      ok: false,
+      code: "file_forbidden",
+    });
   });
 
   it("状态目录只放行 logs 子树", async () => {

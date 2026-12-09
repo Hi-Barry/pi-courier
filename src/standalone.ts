@@ -36,6 +36,7 @@ import {
 } from "./config.js";
 import { resolveSendableFile } from "./control/file-policy.js";
 import type { ControlSession } from "./control/protocol.js";
+import { SendFilesError } from "./control/protocol.js";
 import { type HandlerResult, handleSendFiles } from "./control/send-files.js";
 import { type ControlServerHandle, startControlServer } from "./control/server.js";
 import { ControlSessionRegistry } from "./control/session-registry.js";
@@ -555,9 +556,21 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     // The control token is pinned to this room and workdir by the bridge; a
     // project child never gets to name either (spec #393).
     controlEnvForRoom: (roomId, projectWorkdir) => {
-      const token =
-        projectControlTokens.get(roomId) ??
-        controlRegistry.register({ kind: "project", workdir: projectWorkdir, fixedRoomId: roomId });
+      // A guarded room's filesystem fence also fences this capability: its
+      // token may only send from the workdir, never from the bridge home.
+      const guarded = projectManager.projectMap()[roomId]?.guard === true;
+      const session: ControlSession = {
+        kind: "project",
+        workdir: projectWorkdir,
+        fixedRoomId: roomId,
+        allowHome: !guarded,
+      };
+      const existing = projectControlTokens.get(roomId);
+      if (existing) {
+        controlRegistry.registerWithToken(existing, session);
+        return controlEnv(existing);
+      }
+      const token = controlRegistry.register(session);
       projectControlTokens.set(roomId, token);
       return controlEnv(token);
     },
@@ -602,13 +615,18 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
             resolveDm: (userId) => matrix!.getOrCreateDmRoom(userId),
           }),
         resolveFile: (input, active) =>
-          resolveSendableFile(input, { workdir: active.workdir, maxBytes: maxSendBytes, ...filePolicy }),
+          resolveSendableFile(input, {
+            workdir: active.workdir,
+            maxBytes: maxSendBytes,
+            allowHome: active.allowHome !== false,
+            ...filePolicy,
+          }),
         audit: (entry) => {
           auditLog.append(
             AUDIT_EVENTS.fileSend,
             "system",
             entry.targetRoomId ?? "control",
-            `files=${entry.files} bytes=${entry.bytes} ok=${entry.ok}${entry.code ? ` code=${entry.code}` : ""}`
+            `target=${entry.targetKind} room=${entry.targetRoomId ?? "unknown"} files=${entry.files} bytes=${entry.bytes} ok=${entry.ok}${entry.code ? ` code=${entry.code}` : ""}`
           );
         },
         sendText: (roomId, text) => matrix!.sendMessage(roomId, text),
@@ -617,7 +635,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
             return await matrix!.sendFile(roomId, file);
           } catch (err) {
             if (err instanceof EncryptedRoomUnsupportedError) {
-              throw Object.assign(new Error(t("control.error.e2eeUnavailable")), { controlCode: "e2ee_unavailable" });
+              throw new SendFilesError("e2ee_unavailable", t("control.error.e2eeUnavailable"));
             }
             throw err;
           }
@@ -1025,6 +1043,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     const tasks = scheduleStore.purgeRoom(roomId);
     // 队列快照同批销账(issue #115 阶段2):项目没了,「未执行」报告无人可投。
     queueSnapshots.remove(roomId);
+    // 控制令牌同批销账(spec #393):房间都没了,那个进程的发送能力不该活着。
+    projectControlTokens.delete(roomId);
+    controlRegistry.revokeRoom(roomId);
     if (attachments + reminders + tasks > 0) {
       logger.info(
         `purged room state after project removal: ${attachments} attachment(s), ${reminders} reminder(s), ${tasks} scheduled task(s)`

@@ -18,6 +18,12 @@ export interface SendCliDeps {
   stdout?: (line: string) => void;
   stderr?: (line: string) => void;
   readFile?: (path: string) => string;
+  /** Whether the bridge is configured with Matrix at all; false turns the
+   *  failure into "not enabled" instead of "not running". */
+  matrixConfigured?: () => boolean;
+  /** Health probe used before trusting a state-file endpoint (a stale
+   *  control.json can point at a port another local process now owns). */
+  probe?: (url: string) => Promise<boolean>;
 }
 
 interface ParsedArgs {
@@ -70,24 +76,34 @@ function parseArgs(args: string[]): { ok: true; value: ParsedArgs } | { ok: fals
 interface Endpoint {
   url: string;
   token: string;
+  source: "env" | "state";
 }
 
 function readEndpoint(deps: SendCliDeps): Endpoint | undefined {
   const env = deps.env ?? process.env;
   const envUrl = env.PI_COURIER_CONTROL_URL;
   const envToken = env.PI_COURIER_CONTROL_TOKEN;
-  if (envUrl && envToken) return { url: envUrl.replace(/\/+$/, ""), token: envToken };
+  if (envUrl && envToken) return { url: envUrl.replace(/\/+$/, ""), token: envToken, source: "env" };
 
   try {
     const raw = (deps.readFile ?? ((file: string) => fs.readFileSync(file, "utf8")))(deps.stateFile);
     const parsed = JSON.parse(raw) as { url?: unknown; token?: unknown };
     if (typeof parsed.url === "string" && typeof parsed.token === "string" && parsed.url && parsed.token) {
-      return { url: parsed.url.replace(/\/+$/, ""), token: parsed.token };
+      return { url: parsed.url.replace(/\/+$/, ""), token: parsed.token, source: "state" };
     }
   } catch {
     // no state file / unreadable / stale JSON → the caller gets the no-bridge message
   }
   return undefined;
+}
+
+async function probeHealth(url: string): Promise<boolean> {
+  try {
+    const response = await fetch(`${url}/v1/health`, { signal: AbortSignal.timeout(1_500) });
+    return response.ok;
+  } catch {
+    return false;
+  }
 }
 
 function isSuccessBody(body: unknown): body is SendFilesSuccess {
@@ -120,10 +136,27 @@ export async function runSendCommand(args: string[], deps: SendCliDeps): Promise
     return 2;
   }
 
+  const emitJson = (body: unknown) => {
+    if (parsed.value.json) stdout(JSON.stringify(body));
+  };
+  const unavailable = (code: "not_enabled" | "bridge_not_running", message: string): number => {
+    stderr(message);
+    emitJson({ ok: false, error: { code, message } });
+    return 1;
+  };
+
+  if (deps.matrixConfigured && !deps.matrixConfigured()) {
+    return unavailable("not_enabled", t("control.error.notEnabled"));
+  }
+
   const endpoint = readEndpoint(deps);
   if (!endpoint) {
-    stderr(t("control.cli.noBridge"));
-    return 1;
+    return unavailable("bridge_not_running", t("control.cli.noBridge"));
+  }
+  // A state-file endpoint is only a hint: a killed bridge leaves the file
+  // behind, and the port can be reused. Probe before sending a bearer token.
+  if (endpoint.source === "state" && !(await (deps.probe ?? probeHealth)(endpoint.url))) {
+    return unavailable("bridge_not_running", t("control.cli.noBridge"));
   }
 
   const fetchImpl = deps.fetch ?? fetch;
@@ -144,12 +177,11 @@ export async function runSendCommand(args: string[], deps: SendCliDeps): Promise
     body = await response.json().catch(() => undefined);
   } catch (err) {
     stderr(`${t("control.cli.noBridge")} (${errorMessage(err)})`);
+    emitJson({ ok: false, error: { code: "bridge_not_running", message: t("control.cli.noBridge") } });
     return 1;
   }
 
-  if (parsed.value.json) {
-    stdout(JSON.stringify(body ?? { ok: false, error: { code: "send_failed", message: `HTTP ${response.status}` } }));
-  }
+  emitJson(body ?? { ok: false, error: { code: "send_failed", message: `HTTP ${response.status}` } });
 
   if (response.ok && isSuccessBody(body)) {
     if (!parsed.value.json) {
@@ -161,8 +193,12 @@ export async function runSendCommand(args: string[], deps: SendCliDeps): Promise
   }
 
   if (!parsed.value.json) {
+    const code = isFailureBody(body) ? body.error.code : "send_failed";
     const message = isFailureBody(body) ? body.error.message : `HTTP ${response.status}`;
-    stderr(message);
+    stderr(t("control.cli.failed", { code, message }));
+    for (const sent of isFailureBody(body) ? (body.sent ?? []) : []) {
+      stdout(t("control.cli.sent", { name: sent.name, size: sent.size, eventId: sent.eventId }));
+    }
   }
   return 1;
 }

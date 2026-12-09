@@ -130,4 +130,34 @@ describe("control server", () => {
     await server.close();
     expect(fs.existsSync(stateFile)).toBe(false);
   });
+
+  it("关闭时先等在途请求结束，不会把发送掐在半路", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { server, token } = await start(async (): Promise<HandlerResult> => {
+      await gate;
+      return { status: 200, body: { ok: true, captionEventId: null, sent: [] } };
+    });
+
+    const request = fetch(`${server.url}/v1/send-files`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ files: ["a.txt"] }),
+    }).catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    let closed = false;
+    const closing = server.close().then(() => {
+      closed = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(closed).toBe(false);
+
+    release();
+    await closing;
+    expect(closed).toBe(true);
+    await request;
+  });
 });

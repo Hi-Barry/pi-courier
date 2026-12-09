@@ -14,6 +14,7 @@ import {
   MAX_SEND_FILES,
   type ResolvedFile,
   type SendErrorCode,
+  SendFilesError,
   type SendFilesFailure,
   type SendFilesRequest,
   type SendFilesSuccess,
@@ -22,6 +23,8 @@ import {
 
 export interface SendFilesAudit {
   targetRoomId?: string;
+  /** The class of target the request named (never the raw user input). */
+  targetKind: "current" | "project" | "user";
   files: number;
   bytes: number;
   ok: boolean;
@@ -50,12 +53,13 @@ const STATUS_FOR: Record<SendErrorCode, number> = {
   unauthorized: 401,
   not_ready: 503,
   not_enabled: 503,
+  bridge_not_running: 503,
   unknown_target: 400,
-  untrusted_user: 403,
+  untrusted_user: 400,
   target_not_joined: 400,
   file_not_found: 400,
   file_not_regular: 400,
-  file_forbidden: 403,
+  file_forbidden: 400,
   file_too_large: 413,
   too_many_files: 400,
   caption_too_long: 400,
@@ -122,9 +126,14 @@ function failure(
  *  as a value: an encrypted room with no crypto stack. Everything else is a
  *  generic transport failure. */
 function sendFailureCode(err: unknown): SendErrorCode {
-  return (err as { controlCode?: unknown } | null)?.controlCode === "e2ee_unavailable"
-    ? "e2ee_unavailable"
-    : "send_failed";
+  return err instanceof SendFilesError ? err.code : "send_failed";
+}
+
+/** Audit only the class of target the request named: the raw input can carry an
+ *  MXID, and the room id is already in its own field. */
+function targetKind(to: string | undefined): SendFilesAudit["targetKind"] {
+  if (to === undefined || to === "current") return "current";
+  return to.startsWith("@") ? "user" : "project";
 }
 
 export async function handleSendFiles(
@@ -132,11 +141,11 @@ export async function handleSendFiles(
   session: ControlSession,
   deps: SendFilesDeps
 ): Promise<HandlerResult> {
-  const audit: SendFilesAudit = { files: 0, bytes: 0, ok: false };
+  const audit: SendFilesAudit = { targetKind: "current", files: 0, bytes: 0, ok: false };
   try {
     const result = await runSendFiles(input, session, deps, audit);
     audit.ok = result.body.ok;
-    audit.code = result.body.ok ? undefined : result.body.error.code;
+    if (!result.body.ok) audit.code = result.body.error.code;
     return result;
   } catch (err) {
     // An unexpected throw still leaves one audit line: "we were asked, and it
@@ -157,6 +166,7 @@ async function runSendFiles(
   const parsed = parseRequest(input);
   if (!parsed.ok) return failure(STATUS_FOR[parsed.code], parsed.code, parsed.message);
   audit.files = parsed.value.files.length;
+  audit.targetKind = targetKind(parsed.value.to);
 
   const target = await deps.resolveTarget(parsed.value.to, session);
   if (!target.ok) return failure(STATUS_FOR[target.code], target.code, target.message);
@@ -200,7 +210,11 @@ async function runSendFiles(
       sent.push({ file: parsed.value.files[index]!, path: file.path, name: file.name, size: file.size, eventId });
     } catch (err) {
       const code = sendFailureCode(err);
-      return failure(STATUS_FOR[code], code, t("control.error.sendFailed", { message: errorMessage(err) }), {
+      const message =
+        code === "e2ee_unavailable"
+          ? t("control.error.e2eeUnavailable")
+          : t("control.error.sendFailed", { message: errorMessage(err) });
+      return failure(STATUS_FOR[code], code, message, {
         file: parsed.value.files[index],
         sent,
         captionEventId,
