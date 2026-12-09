@@ -121,7 +121,8 @@ describe("control server", () => {
     const { server, stateFile } = await start();
 
     const stat = fs.statSync(stateFile);
-    expect(stat.mode & 0o777).toBe(0o600);
+    // Windows has no POSIX permission bits; the 0600 claim is a POSIX one.
+    if (process.platform !== "win32") expect(stat.mode & 0o777).toBe(0o600);
     const payload = JSON.parse(fs.readFileSync(stateFile, "utf8")) as { url: string; token: string; pid: number };
     expect(payload.url).toBe(server.url);
     expect(payload.token).toMatch(/^[0-9a-f]{64}$/);

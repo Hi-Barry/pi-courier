@@ -28,7 +28,9 @@ describe("resolveSendableFile", () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.file.name).toBe("report.txt");
-      expect(result.file.path).toBe(path.join(workdir, "report.txt"));
+      // The policy resolves the final real path; on Windows that can expand an
+      // 8.3 temp segment (RUNNER~1), so compare against the same resolution.
+      expect(result.file.path).toBe(fs.realpathSync(path.join(workdir, "report.txt")));
       expect(result.file.size).toBe(5);
       expect(result.file.mimetype).toBe("text/plain");
       expect(result.file.data.toString()).toBe("hello");
