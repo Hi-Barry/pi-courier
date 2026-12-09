@@ -28,9 +28,9 @@ describe("resolveSendableFile", () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.file.name).toBe("report.txt");
-      // The policy resolves the final real path; on Windows that can expand an
-      // 8.3 temp segment (RUNNER~1), so compare against the same resolution.
-      expect(result.file.path).toBe(fs.realpathSync(path.join(workdir, "report.txt")));
+      // Compare against the same async realpath the policy uses: on Windows the
+      // sync and async resolvers can disagree about 8.3 temp segments.
+      expect(result.file.path).toBe(await fs.promises.realpath(path.join(workdir, "report.txt")));
       expect(result.file.size).toBe(5);
       expect(result.file.mimetype).toBe("text/plain");
       expect(result.file.data.toString()).toBe("hello");
