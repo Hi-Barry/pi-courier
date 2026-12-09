@@ -1,0 +1,100 @@
+import { describe, expect, it, vi } from "vitest";
+import { EncryptedRoomUnsupportedError, MatrixProvider } from "../src/transports/matrix.js";
+import type { MatrixClientPort } from "../src/transports/matrix-client.js";
+import { fakeMatrixClient } from "./matrix-fakes.js";
+
+const ROOM = "!room:server";
+
+function makeProvider() {
+  const client = fakeMatrixClient();
+  const provider = new MatrixProvider(
+    { homeserverUrl: "https://matrix.example.org", accessToken: "tok" },
+    () => false,
+    () => client as unknown as MatrixClientPort
+  );
+  return { provider, client };
+}
+
+function fakeCrypto(encrypted: boolean) {
+  return {
+    isRoomEncrypted: vi.fn(async () => encrypted),
+    encryptMedia: vi.fn(async (data: Buffer) => ({
+      buffer: Buffer.concat([Buffer.from("ENC:"), data]),
+      file: { key: { kty: "oct", k: "key" }, iv: "iv", hashes: { sha256: "hash" }, v: "v2" },
+    })),
+  };
+}
+
+describe("MatrixProvider.sendFile", () => {
+  it("先上传字节再发 m.file，文件名与大小进入内容", async () => {
+    const { provider, client } = makeProvider();
+    await provider.connect();
+
+    const eventId = await provider.sendFile(ROOM, {
+      name: "report.txt",
+      data: Buffer.from("hello"),
+      mimetype: "text/plain",
+    });
+
+    expect(eventId).toBe("$sent");
+    expect(client.uploadContent).toHaveBeenCalledWith(Buffer.from("hello"), "text/plain");
+    expect(client.sendMessage).toHaveBeenCalledWith(ROOM, {
+      msgtype: "m.file",
+      body: "report.txt",
+      filename: "report.txt",
+      info: { mimetype: "text/plain", size: 5 },
+      url: "mxc://server/uploaded",
+    });
+  });
+
+  it("未连接时报与文本发送相同的可读错误", async () => {
+    const { provider } = makeProvider();
+
+    await expect(
+      provider.sendFile(ROOM, { name: "a.txt", data: Buffer.from("a"), mimetype: "text/plain" })
+    ).rejects.toThrow("Matrix client not connected");
+  });
+
+  it("上传失败会拒绝，不发送消息", async () => {
+    const { provider, client } = makeProvider();
+    await provider.connect();
+    client.uploadContent.mockRejectedValueOnce(new Error("upload exploded"));
+
+    await expect(
+      provider.sendFile(ROOM, { name: "a.txt", data: Buffer.from("a"), mimetype: "text/plain" })
+    ).rejects.toThrow("upload exploded");
+    expect(client.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it("加密房间先加密再上传，内容带 file 而不是明文 url", async () => {
+    const { provider, client } = makeProvider();
+    const crypto = fakeCrypto(true);
+    client.crypto = crypto as unknown as Record<string, unknown>;
+    await provider.connect();
+
+    await provider.sendFile(ROOM, { name: "secret.txt", data: Buffer.from("hello"), mimetype: "text/plain" });
+
+    expect(crypto.isRoomEncrypted).toHaveBeenCalledWith(ROOM);
+    expect(crypto.encryptMedia).toHaveBeenCalledWith(Buffer.from("hello"));
+    expect(client.uploadContent).toHaveBeenCalledWith(Buffer.from("ENC:hello"), "application/octet-stream");
+    const content = client.sendMessage.mock.calls[0]![1] as Record<string, unknown>;
+    expect(content).toMatchObject({
+      msgtype: "m.file",
+      body: "secret.txt",
+      file: { url: "mxc://server/uploaded", v: "v2" },
+    });
+    expect(content.url).toBeUndefined();
+  });
+
+  it("加密房间但没有 crypto 时拒绝发送，绝不降级成明文", async () => {
+    const { provider, client } = makeProvider();
+    client.getRoomStateEvent.mockResolvedValue({ algorithm: "m.megolm.v1.aes-sha2" });
+    await provider.connect();
+
+    await expect(
+      provider.sendFile(ROOM, { name: "secret.txt", data: Buffer.from("hello"), mimetype: "text/plain" })
+    ).rejects.toBeInstanceOf(EncryptedRoomUnsupportedError);
+    expect(client.uploadContent).not.toHaveBeenCalled();
+    expect(client.sendMessage).not.toHaveBeenCalled();
+  });
+});

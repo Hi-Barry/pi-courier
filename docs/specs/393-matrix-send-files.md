@@ -172,7 +172,7 @@ pi-courier send --file <path> [--file <path> ...] [--caption <text>]
 ### 8. skill
 
 - 包内新增 `skills/matrix-send-files/SKILL.md`,`package.json` 的 `files` 加入 `skills/`。
-- 桥启动每个 pi 子进程时追加 `--skill <包根>/skills/matrix-send-files`(默认 RPC 与项目 RPC 都加);护栏房的只读允许列表追加这个 skill 目录(与现有 `skills/`/`prompts/`/`AGENTS.md` 同级处理)。
+- 复用既有发现链:调度器扩展已经在每个 pi 子进程上通过 `resources_discover` 贡献包内 `skills/` 目录,护栏房的只读允许列表也已经包含它。因此只新增 `skills/matrix-send-files/SKILL.md`,不额外加 `--skill` —— 同一个目录被两条发现链重复加载没有收益。
 - skill 内容固定五块:
   1. 何时用:用户要求发文件到当前聊天/项目房/受信用户私聊;
   2. 唯一命令:`pi-courier send --file ...`,默认当前聊天,`--to` 用项目名或 MXID;
@@ -231,6 +231,6 @@ pi-courier send --file <path> [--file <path> ...] [--caption <text>]
 
 - **为什么不让 pi 自己登录 Matrix**:加密房间发送需要活的 megolm 会话;另起进程要么拿不到会话,要么多出一个设备,破坏现有 verify/设备签名链路。桥是唯一持有活客户端的进程,所以发送必须在桥内完成。
 - **为什么 token 是每进程的**:单项目模式下默认 RPC 被多个房间共享,`current` 无法靠环境变量表达;每进程 token + 桥侧回合上下文是唯一能正确判定「当前房间」的方式。
-- **为什么用 `pi --skill` 而不是往用户目录装 skill**:`pi --skill <path>` 可重复传入,随 npm 包分发、随包升级,护栏房只需把同一个目录加入只读允许列表;不污染用户的 `~/.pi/agent/skills`。
+- **为什么沿用 `resources_discover` 而不是 `pi --skill`**:调度器扩展已经在每个实例上贡献包内 `skills/` 目录,护栏房的只读允许列表也已包含它;再加 `--skill` 只会让同一目录被两条发现链重复加载,没有收益。
 - **旧行为的处置**:截图里「读凭据 + grep 安装目录 + 自建客户端」在新 skill 中被明确禁止;若 agent 仍这样做,属于 skill 未被加载或模型未遵守,按缺陷修,而不是把旧路径文档化。
 - **Issue**:#393(https://github.com/Hi-Barry/pi-courier/issues/393);PR 里引用同一个编号。

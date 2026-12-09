@@ -11,6 +11,7 @@
  */
 import type { CryptoClient, ILogger, RoomCreateOptions } from "matrix-bot-sdk";
 import {
+  DMs,
   LogService,
   MatrixClient,
   RustSdkCryptoStorageProvider,
@@ -50,6 +51,12 @@ export interface MatrixMessageContent {
    *  人,正文里的 `@user:server` 不算。只在显式点名时携带(spec #364),
    *  入站方向本桥已读(matrix-events.ts)。 */
   "m.mentions"?: { user_ids: string[] };
+  /** File message fields (`m.file`; spec #393). Plain rooms carry `url`; an
+   *  encrypted room carries `file` (the SDK's EncryptedFile shape) instead. */
+  filename?: string;
+  info?: { mimetype?: string; size?: number; w?: number; h?: number };
+  url?: string;
+  file?: Record<string, unknown>;
 }
 
 /** Events the adapters subscribe to. room.join / room.leave deliver only
@@ -118,6 +125,9 @@ export interface MatrixClientPort {
   setAvatarUrl(avatarUrl: string): Promise<unknown>;
   getUserProfile(userId: string): Promise<any>;
   uploadContent(data: Buffer, contentType?: string): Promise<string>;
+  /** Find or create a direct room with a user (spec #393 trusted-user target).
+   *  Optional: only the production client attaches it; fakes may omit it. */
+  getOrCreateDm?(userId: string): Promise<string>;
   leaveRoom(roomId: string, reason?: string): Promise<unknown>;
 }
 
@@ -235,11 +245,17 @@ export function createMatrixClient(config: MatrixClientConfig, paths?: MatrixSto
   // annotation triple. E2EE rooms are handled by sendEvent itself (it
   // encrypts the payload when the room is encrypted), so reactions work in
   // encrypted rooms too.
+  const dms = new DMs(client);
   return Object.assign(client, {
     sendReaction(roomId: string, eventId: string, key: string): Promise<string> {
       return client.sendEvent(roomId, "m.reaction", {
         "m.relates_to": { rel_type: "m.annotation", event_id: eventId, key },
       });
+    },
+    /** Trusted-user DM target (spec #393): the SDK's DM map finds an existing
+     *  direct room or creates an encrypted one. */
+    getOrCreateDm(userId: string): Promise<string> {
+      return dms.getOrCreateDm(userId);
     },
   });
 }

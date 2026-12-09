@@ -51,6 +51,10 @@ export interface ProjectManagerOptions {
    *  bridge computes it; the child never chooses it). Absent = the scheduler
    *  extension loads and finds no inbox, which it reports instead of guessing. */
   scheduleEnvFor?: (roomId: string) => Record<string, string>;
+  /** spec #393: the control-channel environment for a project room. The bridge
+   *  mints/owns the token; a project process gets exactly one session identity
+   *  (`roomId` + `workdir`), so the outbound file policy can pin the root. */
+  controlEnvForRoom?: (roomId: string, workdir: string) => Record<string, string>;
 }
 
 /** 项目会话目录的固定缺省名(单一持有:派生名与回退路径都从它拼 —— 审计工程批 票19)。 */
@@ -118,6 +122,7 @@ export class ProjectManager {
   private notifyRoom: (roomId: string, text: string) => void;
   private platform: NodeJS.Platform;
   private scheduleEnvFor: ((roomId: string) => Record<string, string>) | undefined;
+  private controlEnvForRoom: ((roomId: string, workdir: string) => Record<string, string>) | undefined;
   /** roomId -> PiRpc for project rooms (lazily started). */
   private projectRpcs = new Map<string, PiRpc>();
 
@@ -131,6 +136,7 @@ export class ProjectManager {
     this.notifyRoom = opts.notifyRoom ?? (() => {});
     this.platform = opts.platform ?? process.platform;
     this.scheduleEnvFor = opts.scheduleEnvFor;
+    this.controlEnvForRoom = opts.controlEnvForRoom;
   }
 
   /** Current projects mapping (roomId -> entry) — in-memory, no disk read. */
@@ -275,7 +281,13 @@ export class ProjectManager {
       cwd: entry.workdir,
       // Per-room scheduler identity: the inbox file name is what tells the bridge
       // which room a request came from, so it is set here and nowhere else.
-      env: { ...(this.baseOptions.env ?? {}), ...(this.scheduleEnvFor?.(roomId) ?? {}) },
+      // The control-channel env rides beside it (spec #393): the project process
+      // gets a token pinned to this room and workdir, never a choice of either.
+      env: {
+        ...(this.baseOptions.env ?? {}),
+        ...(this.scheduleEnvFor?.(roomId) ?? {}),
+        ...(this.controlEnvForRoom?.(roomId, entry.workdir) ?? {}),
+      },
       args: entry.guard ? [...args, "-e", guardExtensionPath(), "--no-approve"] : args,
       label,
       ...(guardOptions ? { guard: guardOptions } : {})

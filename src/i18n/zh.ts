@@ -870,6 +870,7 @@ const zh = {
   pi-courier disable   卸载服务(停止 + 取消自启 + 删除 unit 文件)
   pi-courier update    更新本项目(git pull + 安装依赖 + 重新构建)
   pi-courier verify    从外部视角看这个账号的加密状态(--json 机器可读)
+  pi-courier send      把本地文件发到 Matrix(当前聊天 / 项目房 / 受信用户私聊)
   pi-courier doctor    本地体检与健康报告(--fix 修安全项 / --json 机器可读 /
                        --offline 跳过网络检查)
   pi-courier -v        显示版本号(--version / version 亦可)
@@ -1190,6 +1191,32 @@ const zh = {
   "doctor.f.nodeDriftDetail": "unit: {unit} / 当前: {current}",
   "doctor.f.nodeNoUnit": "unit 未安装,node 路径对比跳过(见 F1)",
   "doctor.f.nodeUnparsable": "无法确认:unit 里没有可解析的 ExecStart",
+  "control.error.badRequest": "请求格式不正确",
+  "control.error.unauthorized": "控制令牌无效",
+  "control.error.notReady": "桥尚未连接 Matrix,暂时不能发送",
+  "control.error.notEnabled": "发文件能力未启用(未配置 Matrix)",
+  "control.error.bridgeNotRunning": "桥未运行(找不到控制口)",
+  "control.error.unknownTarget": "无法确定目标房间: {target}",
+  "control.error.availableProjects": "可用项目: {projects}",
+  "control.error.roomIdNotAllowed": "v1 只支持三类目标：当前聊天、项目名、受信用户 MXID；不接受房间 ID 或别名",
+  "control.error.dmFailed": "无法找到或创建与 {user} 的私聊: {message}",
+  "control.error.targetNotJoined": "bot 不在目标房间: {room}",
+  "control.error.untrustedUser": "不是受信用户: {user}",
+  "control.error.fileNotFound": "文件不存在: {path}",
+  "control.error.fileNotRegular": "只能发送普通文件: {path}",
+  "control.error.fileForbidden": "这个文件不允许发送: {path}",
+  "control.error.fileTooLarge": "文件超过上限({max} MB): {path}",
+  "control.error.tooManyFiles": "一次最多发送 {max} 个文件",
+  "control.error.captionTooLong": "说明文字最多 {max} 个字符",
+  "control.error.e2eeUnavailable": "加密房间的加密组件不可用,已拒绝发送",
+  "control.error.sendFailed": "发送失败: {message}",
+  "control.cli.sent": "已发送 {name}({size} 字节)→ {eventId}",
+  "control.cli.summary": "共发送 {count} 个文件",
+  "control.cli.noBridge": "桥未运行,或当前环境拿不到控制口地址与令牌",
+  "control.cli.usage": `用法: pi-courier send --file <路径> [--file <路径> ...] [--caption <说明>] [--to current|<项目名>|@user:server] [--json]
+
+  不给 --to 时发到当前聊天;--to <项目名> 发到该项目房;--to @user:server 发到受信用户私聊。
+  手动使用时(没有桥注入的环境变量)会读取状态目录里的控制口文件。`,
 } as const;
 
 export type MessageKey = keyof typeof zh;
