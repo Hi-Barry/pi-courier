@@ -52,7 +52,11 @@ export async function resolveSendTarget(
   if (requested === "current") {
     const roomId = session.fixedRoomId ?? session.currentRoom?.();
     if (!roomId) {
-      return { ok: false, code: "unknown_target", message: t("control.error.unknownTarget", { target: "current" }) };
+      return {
+        ok: false,
+        code: "unknown_target",
+        message: `${t("control.error.unknownTarget", { target: "current" })} ${t("control.error.currentTargetHint")}`,
+      };
     }
     if (!deps.isRoomJoined(roomId)) {
       return { ok: false, code: "target_not_joined", message: t("control.error.targetNotJoined", { room: roomId }) };

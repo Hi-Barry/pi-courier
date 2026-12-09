@@ -177,9 +177,11 @@ function insidePath(child: string, root: string): boolean {
 }
 
 /** Everything the spawn needs to confine one room, given its bound directory.
- *  `extraAllow` is read-only: the bridge's own attachment directory belongs
+ *  `extraAllow` is read-only: the room's own attachment directory belongs
  *  there, since a picture the room sent has to stay readable by the session
- *  that is being asked about it. */
+ *  that is being asked about it. Paths are NOT required to exist: a room's
+ *  attachment subdirectory is created lazily when the first file lands, and a
+ *  spawn-time existence filter would permanently hide it from that session. */
 export function guardSpawnOptions(workdir: string, roomId: string, extraAllow: string[] = []): GuardSpawnOptions {
   const agentDir = piAgentDir();
   const home = guardHomeDir(roomId);
@@ -191,6 +193,6 @@ export function guardSpawnOptions(workdir: string, roomId: string, extraAllow: s
   if (insidePath(home, path.resolve(workdir))) {
     throw new Error(`guard home ${home} would live inside the guarded directory ${path.resolve(workdir)}`);
   }
-  const allow = [...guardReadOnlyPaths(agentDir), ...extraAllow.filter((entry) => entry !== "" && fs.existsSync(entry))];
+  const allow = [...guardReadOnlyPaths(agentDir), ...extraAllow.filter((entry) => entry !== "")];
   return { home, allow: [...new Set(allow)], agentDir };
 }

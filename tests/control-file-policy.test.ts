@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -113,6 +114,7 @@ describe("resolveSendableFile", () => {
     fs.writeFileSync(path.join(home, ".pi", "pi-courier.json"), "{}");
     fs.writeFileSync(path.join(home, ".pi", "agent", "auth.json"), "{}");
     fs.writeFileSync(path.join(home, ".ssh", "id_rsa"), "key");
+    fs.writeFileSync(path.join(home, ".ssh", "config"), "Host *");
     fs.writeFileSync(path.join(workdir, ".env"), "SECRET=1");
     fs.writeFileSync(path.join(workdir, ".envrc"), "export X=1");
     fs.writeFileSync(path.join(workdir, "id_custom"), "key");
@@ -133,6 +135,8 @@ describe("resolveSendableFile", () => {
       "~/.pi/pi-courier.json",
       "~/.pi/agent/auth.json",
       "~/.ssh/id_rsa",
+      // Not a sensitive basename: only the denied tree can stop this one.
+      "~/.ssh/config",
       ".env",
       ".envrc",
       "id_custom",
@@ -155,8 +159,19 @@ describe("resolveSendableFile", () => {
     });
   });
 
-  it("护栏会话只能从 workdir 发，桥家目录不可达", async () => {
-    const root = tempWorkdir();
+  it.skipIf(process.platform === "win32")("FIFO 不会被当成文件打开而挂死", async () => {
+    const workdir = tempWorkdir();
+    execFileSync("mkfifo", [path.join(workdir, "pipe")]);
+
+    const result = await Promise.race([
+      resolveSendableFile("pipe", { workdir, maxBytes: 1024 }),
+      new Promise((resolve) => setTimeout(() => resolve("timeout"), 1_000)),
+    ]);
+
+    expect(result).toMatchObject({ ok: false, code: "file_not_regular" });
+  });
+
+  it("护栏会话只能从 workdir 发，桥家目录不可达", async () => {    const root = tempWorkdir();
     const home = path.join(root, "home");
     const workdir = path.join(root, "work");
     fs.mkdirSync(path.join(home, "docs"), { recursive: true });

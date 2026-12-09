@@ -39,6 +39,10 @@ export interface SendFilesDeps {
   resolveFile: (input: string, session: ControlSession) => Promise<FileResolution>;
   sendText: (roomId: string, text: string) => Promise<string>;
   sendFile: (roomId: string, file: ResolvedFile) => Promise<string>;
+  /** Preflight: can this bridge safely send *anything* into the room? Checked
+   *  before the caption so a crypto-less bridge never posts plaintext into an
+   *  encrypted room and then refuses the file. */
+  assertSendable?: (roomId: string) => Promise<void>;
   /** One line per request, success or failure; never file contents or tokens. */
   audit?: (entry: SendFilesAudit) => void;
 }
@@ -88,7 +92,9 @@ function parseRequest(input: unknown): ParsedRequest {
   }
   if (raw.caption !== undefined) {
     if (typeof raw.caption !== "string") return { ok: false, code: "bad_request", message: t("control.error.badRequest") };
-    if (raw.caption.length > MAX_CAPTION_LENGTH) {
+    // Spec says "characters"; count code points so an emoji caption is not
+    // rejected at half its visible length.
+    if ([...(raw.caption as string)].length > MAX_CAPTION_LENGTH) {
       return { ok: false, code: "caption_too_long", message: t("control.error.captionTooLong", { max: MAX_CAPTION_LENGTH }) };
     }
   }
@@ -172,6 +178,21 @@ async function runSendFiles(
   if (!target.ok) return failure(STATUS_FOR[target.code], target.code, target.message);
   audit.targetRoomId = target.roomId;
 
+  // Preflight before anything is sent: an encrypted room on a crypto-less
+  // bridge must fail as one unit, not after the caption already leaked.
+  if (deps.assertSendable) {
+    try {
+      await deps.assertSendable(target.roomId);
+    } catch (err) {
+      const code = sendFailureCode(err);
+      const message =
+        code === "e2ee_unavailable"
+          ? t("control.error.e2eeUnavailable")
+          : t("control.error.sendFailed", { message: errorMessage(err) });
+      return failure(STATUS_FOR[code], code, message);
+    }
+  }
+
   // Resolve every file before sending anything: a bad path must never leave a
   // half-sent batch behind.
   const resolved: ResolvedFile[] = [];
@@ -192,9 +213,10 @@ async function runSendFiles(
 
   const sent: SendFilesSuccess["sent"] = [];
   let captionEventId: string | null = null;
-  if (parsed.value.caption !== undefined) {
+  const caption = parsed.value.caption;
+  if (caption !== undefined && caption.trim() !== "") {
     try {
-      captionEventId = await deps.sendText(target.roomId, parsed.value.caption);
+      captionEventId = await deps.sendText(target.roomId, caption);
     } catch (err) {
       return failure(STATUS_FOR.send_failed, "send_failed", t("control.error.sendFailed", { message: errorMessage(err) }), {
         sent,

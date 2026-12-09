@@ -1197,6 +1197,7 @@ const zh = {
   "control.error.notReady": "桥尚未连接 Matrix,暂时不能发送",
   "control.error.notEnabled": "发文件能力未启用(未配置 Matrix)",
   "control.error.unknownTarget": "无法确定目标房间: {target}",
+  "control.error.currentTargetHint": "如果用户要发到别处,请用 --to <项目名>。",
   "control.error.availableProjects": "可用项目: {projects}",
   "control.error.roomIdNotAllowed": "v1 只支持三类目标：当前聊天、项目名、受信用户 MXID；不接受房间 ID 或别名",
   "control.error.dmFailed": "无法找到或创建与 {user} 的私聊: {message}",

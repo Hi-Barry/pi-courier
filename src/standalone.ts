@@ -479,10 +479,10 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
    *  speaker (review #387, round 6). */
   const markServingRoom = (msg: ExternalMessage): void => {
     // 只有真正由共享 default 进程服务的房间才能撑这位「我现在在服务谁」。
-    // 项目房有自己的 pi 进程(收件箱文件名就是房间号),它一说话就把 marker
-    // 抢走,会把共享房里的定时任务错误地登记到项目房里 —— 实测:DM 里的一分钟
-    // 烟雾测试被另一个房间的 10 秒外消息拐跑,触发就发去了那条房间。
-    if (projectManager.isProjectRoom(msg.chatId)) return;
+    // 自己拥有进程的房间(多项目工程房,或任意模式下的护栏房)一说话就把
+    // marker 抢走,会把共享房里的定时任务/`send --to current` 错误地登记到
+    // 项目房里 —— 实测:DM 里的一分钟烟雾测试被另一个房间的 10 秒外消息拐跑。
+    if (projectManager.usesDedicatedProcess(msg.chatId)) return;
     // The control channel's `current` is live-turn state, not the last room we
     // ever served: a settled conversation must not answer for the next one.
     turnRooms.started(msg.chatId);
@@ -580,6 +580,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     notifyRoom: (roomId, text) => {
       void sendReply(roomId, "matrix", text);
     },
+    // 绑定消失(`/pmctl rm` 或 `/pmctl unbind`)就吊销该房间的控制令牌:
+    // unbind 不销毁房间,所以不能等 onRoomRemoved 那套房间级清账。
+    onProjectRemoved: (roomId) => {
+      projectControlTokens.delete(roomId);
+      controlRegistry.revokeRoom(roomId);
+    },
   });
 
   // The control door's actual work, bound once the live client and the project
@@ -630,6 +636,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
           );
         },
         sendText: (roomId, text) => matrix!.sendMessage(roomId, text),
+        assertSendable: (roomId) => matrix!.assertSendable(roomId),
         sendFile: async (roomId, file) => {
           try {
             return await matrix!.sendFile(roomId, file);
@@ -1043,9 +1050,6 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     const tasks = scheduleStore.purgeRoom(roomId);
     // 队列快照同批销账(issue #115 阶段2):项目没了,「未执行」报告无人可投。
     queueSnapshots.remove(roomId);
-    // 控制令牌同批销账(spec #393):房间都没了,那个进程的发送能力不该活着。
-    projectControlTokens.delete(roomId);
-    controlRegistry.revokeRoom(roomId);
     if (attachments + reminders + tasks > 0) {
       logger.info(
         `purged room state after project removal: ${attachments} attachment(s), ${reminders} reminder(s), ${tasks} scheduled task(s)`

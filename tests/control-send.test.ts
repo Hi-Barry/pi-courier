@@ -24,6 +24,7 @@ function fakeDeps(overrides: Partial<Parameters<typeof handleSendFiles>[2]> = {}
     resolveTarget: vi.fn(async () => ({ ok: true as const, roomId: "!project:server" })),
     sendText: vi.fn(async () => "$caption"),
     sendFile: vi.fn(async () => "$event"),
+    assertSendable: vi.fn(async () => undefined),
     ...overrides,
   };
 }
@@ -137,6 +138,32 @@ describe("handleSendFiles", () => {
     expect(result.body).toMatchObject({ ok: false, error: { code: "e2ee_unavailable" } });
   });
 
+  it("发送前预检失败时连 caption 与文件都不发", async () => {
+    const deps = fakeDeps({
+      assertSendable: vi.fn(async () => {
+        throw new SendFilesError("e2ee_unavailable", "no crypto");
+      }),
+    });
+
+    const result = await handleSendFiles({ files: ["a.txt"], caption: "说明" }, projectSession, deps);
+
+    expect(result.status).toBe(502);
+    expect(result.body).toMatchObject({ ok: false, error: { code: "e2ee_unavailable" } });
+    expect(deps.sendText).not.toHaveBeenCalled();
+    expect(deps.sendFile).not.toHaveBeenCalled();
+    expect(deps.resolveFile).not.toHaveBeenCalled();
+  });
+
+  it("空白 caption 视为没有 caption，不产生空事件 ID", async () => {
+    const deps = fakeDeps();
+
+    const result = await handleSendFiles({ files: ["a.txt"], caption: "   " }, projectSession, deps);
+
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ ok: true, captionEventId: null });
+    expect(deps.sendText).not.toHaveBeenCalled();
+  });
+
   it("多文件按输入顺序发送，caption 先于文件", async () => {
     const order: string[] = [];
     const deps = fakeDeps({
@@ -187,6 +214,40 @@ describe("handleSendFiles", () => {
     });
   });
 
+  it("第二个文件解析失败时一条都不发（整批预解析）", async () => {
+    let seen = 0;
+    const deps = fakeDeps({
+      resolveFile: vi.fn(async (input: string) => {
+        seen += 1;
+        if (seen === 2) {
+          return { ok: false as const, code: "file_not_found" as const, message: "missing", file: input };
+        }
+        return {
+          ok: true as const,
+          file: { path: `/projects/demo/${input}`, name: input, size: 1, data: Buffer.from("x"), mimetype: "text/plain" },
+        };
+      }),
+    });
+
+    const result = await handleSendFiles({ files: ["a", "b"] }, projectSession, deps);
+
+    expect(result.status).toBe(400);
+    expect(deps.sendText).not.toHaveBeenCalled();
+    expect(deps.sendFile).not.toHaveBeenCalled();
+  });
+
+  it("caption 超过 4000 个字符被拒，恰好 20 个文件可以通过", async () => {
+    const tooLong = await handleSendFiles({ files: ["a"], caption: "a".repeat(4001) }, projectSession, fakeDeps());
+    expect(tooLong.status).toBe(400);
+    expect(tooLong.body).toMatchObject({ ok: false, error: { code: "caption_too_long" } });
+
+    const deps = fakeDeps();
+    const twenty = Array.from({ length: 20 }, (_, index) => `f${index}.txt`);
+    const result = await handleSendFiles({ files: twenty }, projectSession, deps);
+    expect(result.status).toBe(200);
+    expect(deps.sendFile).toHaveBeenCalledTimes(20);
+  });
+
   it("一批超过 20 个文件时拒绝", async () => {
     const deps = fakeDeps();
     const files = Array.from({ length: 21 }, (_, index) => `f${index}.txt`);
@@ -198,10 +259,17 @@ describe("handleSendFiles", () => {
     expect(deps.sendFile).not.toHaveBeenCalled();
   });
 
+  it("把 --to 原样交给目标解析（白名单入口不被丢掉）", async () => {
+    const deps = fakeDeps();
+    await handleSendFiles({ files: ["a.txt"], to: "demo" }, projectSession, deps);
+    expect(deps.resolveTarget).toHaveBeenCalledWith("demo", projectSession);
+  });
+
   it("每次请求落一条审计，成功与失败都记，且不带文件内容", async () => {
     const audit = vi.fn();
     const okDeps = fakeDeps({ audit });
     await handleSendFiles({ files: ["report.txt"] }, projectSession, okDeps);
+    expect(audit).toHaveBeenCalledTimes(1);
     expect(audit).toHaveBeenLastCalledWith({
       targetKind: "current",
       targetRoomId: "!project:server",
@@ -221,6 +289,7 @@ describe("handleSendFiles", () => {
       })),
     });
     await handleSendFiles({ files: ["secret"] }, projectSession, failDeps);
+    expect(audit).toHaveBeenCalledTimes(2);
     expect(audit).toHaveBeenLastCalledWith(
       expect.objectContaining({ files: 1, bytes: 0, ok: false, code: "file_forbidden" })
     );

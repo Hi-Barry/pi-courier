@@ -34,10 +34,6 @@ export class ControlSessionRegistry {
     return undefined;
   }
 
-  clear(): void {
-    this.sessions.clear();
-  }
-
   /** Drop every token whose session was pinned to this room (`/pmctl rm`):
    *  a removed project must not keep an outbound capability alive. */
   revokeRoom(roomId: string): number {

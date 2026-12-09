@@ -1249,6 +1249,7 @@ Note: pi itself is installed and upgraded independently on the system
   "control.error.notReady": "the bridge is not connected to Matrix yet; cannot send",
   "control.error.notEnabled": "file sending is not enabled (Matrix is not configured)",
   "control.error.unknownTarget": "cannot resolve the target room: {target}",
+  "control.error.currentTargetHint": "If the file belongs elsewhere, pass --to <project>.",
   "control.error.availableProjects": "available projects: {projects}",
   "control.error.roomIdNotAllowed": "v1 supports three target classes only: the current chat, a project name, or a trusted user's MXID; room IDs/aliases are not accepted",
   "control.error.dmFailed": "could not find or create a DM with {user}: {message}",

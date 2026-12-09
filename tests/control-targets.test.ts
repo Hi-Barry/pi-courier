@@ -28,10 +28,9 @@ describe("resolveSendTarget", () => {
   it("没有当前房间或只有操作员令牌时拒绝 current", async () => {
     const noTurn: ControlSession = { kind: "default", workdir: "/w" };
     const operator: ControlSession = { kind: "operator", workdir: "/w" };
-    await expect(resolveSendTarget(undefined, noTurn, { isRoomJoined: joined })).resolves.toMatchObject({
-      ok: false,
-      code: "unknown_target",
-    });
+    const noTurnResult = await resolveSendTarget(undefined, noTurn, { isRoomJoined: joined });
+    expect(noTurnResult).toMatchObject({ ok: false, code: "unknown_target" });
+    if (!noTurnResult.ok) expect(noTurnResult.message).toContain("--to");
     await expect(resolveSendTarget("current", operator, { isRoomJoined: joined })).resolves.toMatchObject({
       ok: false,
       code: "unknown_target",
@@ -102,6 +101,16 @@ describe("resolveSendTarget", () => {
       code: "untrusted_user",
     });
     expect(resolveDm).toHaveBeenCalledTimes(1);
+
+    const unjoined = {
+      isRoomJoined: () => false,
+      trustedUsers: () => ["matrix:@alice:server"],
+      resolveDm: async () => "!dm:server",
+    };
+    await expect(resolveSendTarget("@alice:server", session, unjoined)).resolves.toMatchObject({
+      ok: false,
+      code: "target_not_joined",
+    });
   });
 
   it("DM 解析失败与房间 ID 直指各有明确拒绝", async () => {

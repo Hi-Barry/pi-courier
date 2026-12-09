@@ -19,6 +19,7 @@ import { t } from "../i18n/index.js";
 import { logger } from "../logger.js";
 import { projectLabelOf } from "../project-labels.js";
 import { schedulerSkillsDir } from "../schedule/schedule-paths.js";
+import { sanitizeRoomKey } from "../transports/attachments.js";
 import type { ProjectConfig } from "../types.js";
 import { setModelByRef } from "./model-switch.js";
 import { PiRpc, type PiRpcOptions } from "./pi-rpc.js";
@@ -55,6 +56,9 @@ export interface ProjectManagerOptions {
    *  mints/owns the token; a project process gets exactly one session identity
    *  (`roomId` + `workdir`), so the outbound file policy can pin the root. */
   controlEnvForRoom?: (roomId: string, workdir: string) => Record<string, string>;
+  /** A binding is gone (`/pmctl rm` or `/pmctl unbind`): narrow cleanup that
+   *  must not purge room-level state (the room may still exist). */
+  onProjectRemoved?: (roomId: string) => void;
 }
 
 /** 项目会话目录的固定缺省名(单一持有:派生名与回退路径都从它拼 —— 审计工程批 票19)。 */
@@ -123,6 +127,7 @@ export class ProjectManager {
   private platform: NodeJS.Platform;
   private scheduleEnvFor: ((roomId: string) => Record<string, string>) | undefined;
   private controlEnvForRoom: ((roomId: string, workdir: string) => Record<string, string>) | undefined;
+  private onProjectRemoved: ((roomId: string) => void) | undefined;
   /** roomId -> PiRpc for project rooms (lazily started). */
   private projectRpcs = new Map<string, PiRpc>();
 
@@ -137,6 +142,7 @@ export class ProjectManager {
     this.platform = opts.platform ?? process.platform;
     this.scheduleEnvFor = opts.scheduleEnvFor;
     this.controlEnvForRoom = opts.controlEnvForRoom;
+    this.onProjectRemoved = opts.onProjectRemoved;
   }
 
   /** Current projects mapping (roomId -> entry) — in-memory, no disk read. */
@@ -162,8 +168,7 @@ export class ProjectManager {
     // that looks configured and is not confined (docs/specs/path-guard.md).
     if (entry && (this.multiProject || entry.guard)) {
       return this.getProjectRpc(roomId, entry);
-    }
-    return this.defaultRpc;
+    }    return this.defaultRpc;
   }
 
   /** The log label for a room's project (name ?? workdir basename), or
@@ -273,7 +278,11 @@ export class ProjectManager {
           // The bundled scheduler skill has to stay readable inside a guarded
           // room: the tool is announced to the model, and an instruction file it
           // cannot open is a tool nobody can use correctly.
-          [this.attachmentReadRoot(), schedulerSkillsDir()].filter((x): x is string => x !== undefined)
+          // Only this room's attachment subdirectory: the whole attachments
+          // root would hand a guarded session every other room's files
+          // (including DMs). The path may not exist yet; the guard's allow list
+          // is a path, and it starts matching when the first file lands.
+          [this.attachmentReadRoot(roomId), schedulerSkillsDir()].filter((x): x is string => x !== undefined)
         )
       : undefined;
     const rpc = this.newRpc({
@@ -313,16 +322,27 @@ export class ProjectManager {
     return rpc;
   }
 
-  /** The bridge's attachment directory, which a guarded session must still be
-   *  able to read: an image sent to the room is the thing the session is being
-   *  asked about, and refusing it would make attachments silently unusable in
-   *  guarded rooms. Read-only, added through the guard's allow list. */
-  private attachmentReadRoot(): string | undefined {
+  /** This room's attachment subdirectory, which a guarded session must still
+   *  be able to read: an image sent to the room is the thing the session is
+   *  being asked about, and refusing it would make attachments silently
+   *  unusable in guarded rooms. Read-only, added through the guard's allow
+   *  list. Scoped per room on purpose — the whole root would expose every
+   *  other room's (and DM's) attachments to the confined session. */
+  private attachmentReadRoot(roomId: string): string | undefined {
     try {
-      return attachmentsDirectory(this.store.get());
+      return path.join(attachmentsDirectory(this.store.get()), sanitizeRoomKey(roomId));
     } catch {
       return undefined;
     }
+  }
+
+  /** Whether this room is served by its own pi process: a multi-project
+   *  project room, or a guarded binding in any mode. The shared default process
+   *  must not treat these rooms as "the room I am serving" — its serving marker
+   *  and turn-scoped `current` belong to the rooms it actually answers. */
+  usesDedicatedProcess(roomId: string): boolean {
+    const entry = this.projectMap()[roomId];
+    return Boolean(entry) && (this.multiProject || entry!.guard === true);
   }
 
   /** 项目房覆盖的降级链(issue #121,已归一):undefined = 未配置,用全局链。 */
@@ -506,6 +526,7 @@ export class ProjectManager {
     this.updateProjects((projects) => {
       delete projects[roomId];
     });
+    this.onProjectRemoved?.(roomId);
   }
 
   async stopAll(): Promise<void> {

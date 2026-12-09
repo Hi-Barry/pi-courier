@@ -131,13 +131,29 @@ export async function resolveSendableFile(input: string, opts: FilePolicyOptions
     return { ok: false, code: "file_forbidden", message: t("control.error.fileForbidden", { path: input }), file: input };
   }
 
+  // Stat before opening: opening a FIFO O_RDONLY blocks until a writer appears,
+  // and a few of those exhaust libuv's fs thread pool. The pre-stat also gives
+  // the right error for sockets/directories; the post-open fstat re-checks the
+  // same inode so a stat→open race still ends in file_not_regular.
+  let pre: Awaited<ReturnType<typeof fs.stat>>;
+  try {
+    pre = await fs.stat(resolved);
+  } catch {
+    return { ok: false, code: "file_not_found", message: t("control.error.fileNotFound", { path: input }), file: input };
+  }
+  if (!pre.isFile()) {
+    return { ok: false, code: "file_not_regular", message: t("control.error.fileNotRegular", { path: input }), file: input };
+  }
+
   // Open once and work from the descriptor: checking a path and then reading
   // the path again leaves a window where a same-user agent can swap the target
-  // for a symlink. O_NOFOLLOW pins the final component (POSIX); Windows has no
-  // equivalent flag, and its realpath+open window is the documented residual.
+  // for a symlink. O_NOFOLLOW pins the final component (POSIX); O_NONBLOCK
+  // keeps a raced-in FIFO from blocking the open. Windows has no equivalent
+  // flags, and its realpath+open window is the documented residual.
   let handle: Awaited<ReturnType<typeof fs.open>>;
   try {
-    const flags = process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW;
+    const flags =
+      process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK;
     handle = await fs.open(resolved, flags);
   } catch {
     return { ok: false, code: "file_not_found", message: t("control.error.fileNotFound", { path: input }), file: input };

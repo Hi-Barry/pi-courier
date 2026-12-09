@@ -97,10 +97,14 @@ function readEndpoint(deps: SendCliDeps): Endpoint | undefined {
   return undefined;
 }
 
-async function probeHealth(url: string): Promise<boolean> {
+export async function probeHealth(url: string): Promise<boolean> {
   try {
     const response = await fetch(`${url}/v1/health`, { signal: AbortSignal.timeout(1_500) });
-    return response.ok;
+    if (!response.ok) return false;
+    // A 200 alone is not enough: any local dev server can answer on a reused
+    // port. Only our own JSON shape earns the bearer token.
+    const body = (await response.json().catch(() => undefined)) as { ok?: unknown } | undefined;
+    return typeof body === "object" && body !== null && body.ok === true;
   } catch {
     return false;
   }

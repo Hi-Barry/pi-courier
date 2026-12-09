@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { runSendCommand } from "../src/control/send-cli";
+import { probeHealth, runSendCommand } from "../src/control/send-cli";
 
 const temps: string[] = [];
 
@@ -13,7 +13,21 @@ function tempStateFile(): string {
 }
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   for (const dir of temps.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe("probeHealth", () => {
+  it("只有控制口自己的 JSON 形状才算桥（200 的陌生服务不算）", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"ok":true}', { status: 200 })));
+    expect(await probeHealth("http://127.0.0.1:1")).toBe(true);
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("<html>dev server</html>", { status: 200 })));
+    expect(await probeHealth("http://127.0.0.1:1")).toBe(false);
+
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"ok":true}', { status: 401 })));
+    expect(await probeHealth("http://127.0.0.1:1")).toBe(false);
+  });
 });
 
 function okBody(files = ["a.txt"]) {
@@ -96,6 +110,21 @@ describe("pi-courier send CLI", () => {
     const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe("http://127.0.0.1:9999/v1/send-files");
     expect((init.headers as Record<string, string>).authorization).toBe("Bearer from-file");
+  });
+
+  it("环境变量与状态文件同时存在时环境优先", async () => {
+    const stateFile = tempStateFile();
+    fs.writeFileSync(stateFile, JSON.stringify({ url: "http://127.0.0.1:9999", token: "from-file" }));
+    const probe = vi.fn(async () => true);
+    const { deps, fetchMock } = cli({ stateFile, probe });
+
+    const code = await runSendCommand(["--file", "a.txt"], deps);
+
+    expect(code).toBe(0);
+    expect(probe).not.toHaveBeenCalled();
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("http://127.0.0.1:1234/v1/send-files");
+    expect((init.headers as Record<string, string>).authorization).toBe("Bearer tok");
   });
 
   it("状态文件指向已死端口时不发送令牌，直接报桥未运行", async () => {

@@ -315,6 +315,15 @@ export class MatrixProvider {
     });
   }
 
+  /** Preflight for any outbound content (spec #393): an encrypted room on a
+   *  bridge without crypto cannot receive *anything* safely — not even a
+   *  caption — so callers check before the first message. */
+  async assertSendable(roomId: string): Promise<void> {
+    if (!this.client) throw new Error("Matrix client not connected");
+    if (!(await this.roomIsEncrypted(roomId))) return;
+    if (!this.client.crypto) throw new EncryptedRoomUnsupportedError(roomId);
+  }
+
   /** Find or create the bot↔user DM (trusted-user target, spec #393). The
    *  freshly created room is added to the join cache immediately: creation
    *  implies membership, and the next sync may land after the send already

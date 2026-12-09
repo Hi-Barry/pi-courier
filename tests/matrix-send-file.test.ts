@@ -81,9 +81,22 @@ describe("MatrixProvider.sendFile", () => {
     expect(content).toMatchObject({
       msgtype: "m.file",
       body: "secret.txt",
-      file: { url: "mxc://server/uploaded", v: "v2" },
+      info: { mimetype: "text/plain", size: 5 },
+      file: { url: "mxc://server/uploaded", v: "v2", iv: "iv", hashes: { sha256: "hash" }, key: { kty: "oct" } },
     });
     expect(content.url).toBeUndefined();
+  });
+
+  it("crypto 在场但房间未加密时仍走明文 url", async () => {
+    const { provider, client } = makeProvider();
+    client.crypto = fakeCrypto(false) as unknown as Record<string, unknown>;
+    await provider.connect();
+
+    await provider.sendFile(ROOM, { name: "plain.txt", data: Buffer.from("hi"), mimetype: "text/plain" });
+
+    const content = client.sendMessage.mock.calls[0]![1] as Record<string, unknown>;
+    expect(content.url).toBe("mxc://server/uploaded");
+    expect(content.file).toBeUndefined();
   });
 
   it("加密房间但没有 crypto 时拒绝发送，绝不降级成明文", async () => {
@@ -118,5 +131,24 @@ describe("MatrixProvider.sendFile", () => {
       provider.sendFile(ROOM, { name: "plain.txt", data: Buffer.from("hi"), mimetype: "text/plain" })
     ).resolves.toBe("$sent");
     expect(client.sendMessage).toHaveBeenCalled();
+  });
+
+  it("assertSendable：加密房无 crypto 拒绝，明文房与有 crypto 的加密房放行", async () => {
+    const plain = makeProvider();
+    plain.client.getRoomStateEvent.mockRejectedValue(
+      Object.assign(new Error("not found"), { errcode: "M_NOT_FOUND", statusCode: 404 })
+    );
+    await plain.provider.connect();
+    await expect(plain.provider.assertSendable(ROOM)).resolves.toBeUndefined();
+
+    const noCrypto = makeProvider();
+    noCrypto.client.getRoomStateEvent.mockResolvedValue({ algorithm: "m.megolm.v1.aes-sha2" });
+    await noCrypto.provider.connect();
+    await expect(noCrypto.provider.assertSendable(ROOM)).rejects.toBeInstanceOf(EncryptedRoomUnsupportedError);
+
+    const withCrypto = makeProvider();
+    withCrypto.client.crypto = fakeCrypto(true) as unknown as Record<string, unknown>;
+    await withCrypto.provider.connect();
+    await expect(withCrypto.provider.assertSendable(ROOM)).resolves.toBeUndefined();
   });
 });

@@ -31,7 +31,7 @@ async function start(
   const stateFile = path.join(tempDir(), "control.json");
   const server = await startControlServer({
     registry,
-    handler: vi.fn(handler),
+    handler,
     health: () => ({ ready: true, version: "1.2.3" }),
     operator: { kind: "operator", workdir: os.homedir() },
     stateFile,
@@ -84,11 +84,14 @@ describe("control server", () => {
     expect(handler).not.toHaveBeenCalled();
   });
 
-  it("有效令牌把请求交给处理器，并原样返回结果", async () => {
-    const { server, token } = await start(async (request) => ({
-      status: 200,
-      body: { ok: true, captionEventId: null, sent: [{ file: "a", path: "/a", name: "a", size: 1, eventId: "$e" }] },
-    }));
+  it("有效令牌把请求交给处理器，会话身份按令牌解析", async () => {
+    const handler = vi.fn(
+      async (_request: unknown, _session: ControlSession): Promise<HandlerResult> => ({
+        status: 200,
+        body: { ok: true, captionEventId: null, sent: [{ file: "a", path: "/a", name: "a", size: 1, eventId: "$e" }] },
+      })
+    );
+    const { server, token } = await start(handler);
 
     const response = await fetch(`${server.url}/v1/send-files`, {
       method: "POST",
@@ -98,6 +101,10 @@ describe("control server", () => {
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({ ok: true, sent: [{ eventId: "$e" }] });
+    expect(handler).toHaveBeenCalledWith(
+      { files: ["a.txt"] },
+      expect.objectContaining({ kind: "project", fixedRoomId: "!room:server" })
+    );
   });
 
   it("坏 JSON、未知路由与超长请求体各有明确应答", async () => {
@@ -137,7 +144,12 @@ describe("control server", () => {
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
     const { server, token } = await start(async (): Promise<HandlerResult> => {
+      entered();
       await gate;
       return { status: 200, body: { ok: true, captionEventId: null, sent: [] } };
     });
@@ -147,7 +159,9 @@ describe("control server", () => {
       headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
       body: JSON.stringify({ files: ["a.txt"] }),
     }).catch(() => undefined);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // Wait until the handler is actually inside the request, so close() cannot
+    // race an empty in-flight set.
+    await started;
 
     let closed = false;
     const closing = server.close().then(() => {
