@@ -45,6 +45,9 @@ describe("guest policy blocklist (issue #120)", () => {
         "/remind",
         "/reload",
         "/revoke",
+        // spec #401:一次触发就是以创建者身份往房间会话里注入提示词 ——
+        // 访客不得代房间定节奏。
+        "/schedule",
         "/stop",
         "/switch",
         "/thinking",

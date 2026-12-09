@@ -2,10 +2,11 @@ import * as path from "node:path";
 import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ConfigStore } from "../src/config";
+import { ConfigStore, attachmentsDirectory } from "../src/config";
 import { logger } from "../src/logger";
 import { PiRpc } from "../src/rpc/pi-rpc";
 import { ProjectManager, PROJECT_SESSION_DIR, projectSessionDirFor } from "../src/rpc/project-manager";
+import { sanitizeRoomKey } from "../src/transports/attachments";
 import type { ProjectConfig } from "../src/types";
 import { captureConsole } from "./helpers";
 
@@ -38,7 +39,8 @@ function makePM(
   projects: Record<string, ProjectConfig>,
   multiProject = true,
   presetFace?: { setModel: ReturnType<typeof vi.fn>; setThinkingLevel: ReturnType<typeof vi.fn>; models: Array<{ provider: string; id: string }> },
-  platform: NodeJS.Platform = "linux"
+  platform: NodeJS.Platform = "linux",
+  onProjectRemoved?: (roomId: string) => void
 ) {
   const rpcs: ReturnType<typeof fakeRpc>[] = [];
   const spawnOpts: Array<{ cwd?: string; args?: string[]; label?: string }> = [];
@@ -63,6 +65,7 @@ function makePM(
     // they describe: inheriting the host would make the same file assert two
     // different things on the two CI legs.
     platform,
+    onProjectRemoved,
   });
   return { pm, rpcs, defaultRpc, store, notices, spawnOpts };
 }
@@ -113,8 +116,42 @@ describe("ProjectManager.getRpcForRoom and the path guard", () => {
     expect(rpc).not.toBe(defaultRpc);
     expect(rpcs).toHaveLength(1);
     expect(spawnOpts[0]?.cwd).toBe(root);
+    // Read-only allowance is this room's attachment subdirectory, never the
+    // whole attachments root (other rooms' and DMs' files must stay invisible).
+    const guard = (spawnOpts[0] as unknown as { guard?: { allow: string[] } }).guard;
+    const attachmentsRoot = attachmentsDirectory(store.get());
+    expect(guard?.allow).toContain(path.join(attachmentsRoot, sanitizeRoomKey("!a:s")));
+    expect(guard?.allow).not.toContain(attachmentsRoot);
     // Other rooms keep the shared instance.
     expect(await pm.getRpcForRoom("!other:s")).toBe(defaultRpc);
+  });
+
+  it("usesDedicatedProcess: dedicated rooms are the project rooms and any guarded binding", () => {
+    const single = makePM(
+      {
+        "!guarded:s": { name: "guarded", workdir: "/w/g", guard: true },
+        "!shared:s": { name: "shared", workdir: "/w/s" },
+      },
+      false
+    ).pm;
+    expect(single.usesDedicatedProcess("!guarded:s")).toBe(true);
+    expect(single.usesDedicatedProcess("!shared:s")).toBe(false);
+    expect(single.usesDedicatedProcess("!unmapped:s")).toBe(false);
+
+    const multi = makePM({ "!project:s": { name: "project", workdir: "/w/p" } }, true).pm;
+    expect(multi.usesDedicatedProcess("!project:s")).toBe(true);
+    expect(multi.usesDedicatedProcess("!dm:s")).toBe(false);
+  });
+
+  it("removeProject 通知绑定消失（rm 与 unbind 共用这条清理缝）", async () => {
+    const removed: string[] = [];
+    const { pm } = makePM({ "!a:s": { name: "a", workdir: "/w/a" } }, true, undefined, "linux", (roomId) =>
+      removed.push(roomId)
+    );
+
+    await pm.removeProject("!a:s");
+
+    expect(removed).toEqual(["!a:s"]);
   });
 
   it("refuses to start a guarded room whose directory stopped being usable", async () => {

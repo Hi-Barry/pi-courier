@@ -15,7 +15,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { ConfigStore } from "../src/config";
 import type { MessageRouterDeps } from "../src/rpc/message-router";
 import type { PiRpc } from "../src/rpc/pi-rpc";
-import { makeFakeRpc, makeMsg, makeRouterFixture } from "./helpers";
+import { makeFakeRpc, makeMemoryStore, makeMsg, makeRouterFixture } from "./helpers";
 
 const TOOL_LINE = "🔧 `bash` (cmd=ls)";
 const WRITE_LINE = "🔧 `write` (content=/** * doc, path=/src/x.ts)";
@@ -111,7 +111,7 @@ async function makeFixture(
     // 会写真实用户配置。本文件第 204 行 store.update() 是 v1.9.0 引入的
     // (spec #366 票3),漏传第二参时一次 vitest run 就会覆盖
     // ~/.config/pi-courier/pi-courier.json(issue #383)。
-    store: new ConfigStore({ workflowProgressCardThrottleMs: 1, ...storeOpts }, () => {}),
+    store: makeMemoryStore(ConfigStore, { workflowProgressCardThrottleMs: 1, ...storeOpts }),
     sendReply: async (_chatId: string, _transport: string, text: string) => {
       replies.push(text);
       order.push(`reply:${text.slice(0, 8)}`);
@@ -427,7 +427,7 @@ describe("可见性与逃生口", () => {  it("hide 只过滤工具行：旁白�
     const replies: string[] = [];
     const { router, rpc } = makeRouterFixture({
       rpc: makeFakeRpc(),
-      store: new ConfigStore({ workflowProgressCardThrottleMs: 1 }, () => {}),
+      store: makeMemoryStore(ConfigStore, { workflowProgressCardThrottleMs: 1 }),
       sendReply: async (_chatId: string, _transport: string, text: string) => {
         replies.push(text);
       },

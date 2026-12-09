@@ -65,6 +65,15 @@ export interface ExternalMessage {
   replayed?: boolean;
   /** 载荷(spec #72 票1/C3):文本、附件、附件失败或不支持类型,四选一 */
   payload: MessagePayload;
+  /**
+   * 机器发起标记(spec #401):"schedule" = 定时任务到点注入。
+   *
+   * 它走的是与人类消息**完全相同**的授权段 —— 消息带的是创建者的
+   * userId/username,所以一个任务永远超不过提出它的人(没有授权旁路)。
+   * 存在的理由:让需要被 @ 才触发的房间模式能认出「这房间自己要的
+   * 这次运行」,也让审计能把它记成机器发起而不是有人打了字。
+   */
+  origin?: "schedule";
 }
 
 /**

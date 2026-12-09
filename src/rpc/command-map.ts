@@ -43,12 +43,16 @@ import {
 import { McpLoginFlow } from "../mcp/mcp-login-flow.js";
 import { formatReminderTime, parseReminderTime } from "../reminders/reminder-parse.js";
 import { MAX_REMINDERS_PER_ROOM, type ReminderEntry } from "../reminders/reminder-store.js";
+import type { BoundScheduleCommands } from "../schedule/schedule-commands.js";
+import { describeSchedule, formatWhen } from "../schedule/schedule-rule.js";
+import type { ScheduledTask } from "../schedule/task-store.js";
 import type { UpdateCommandIO } from "../update/updater.js";
 import { unquotedWin32DrivePath } from "../win32-path.js";
 import { findModelMatch, sameModel } from "./model-switch.js";
 import type { BashResultView, PiRpc, UpstreamQueues } from "./pi-rpc.js";
 import { BashTimeoutError, UPSTREAM_ALREADY_COMPACTED, upstreamClearQueueSend } from "./pi-rpc.js";
 import { RecapBusyError, RecapEmptyError } from "./recap.js";
+import { type CommandVerdict, REFUSED } from "./stage-verdict.js";
 
 /** Mirror of the upstream steering/followUp queues (router's queue_update view). */
 export interface QueueSnapshot {
@@ -161,6 +165,12 @@ export interface SlashCommandContext {
   rpc: PiRpc;
   /** Send a reply back to the originating chat */
   reply: (text: string) => Promise<void>;
+  /** Called right before a prompt is handed to pi — the point the shared
+   *  default instance starts serving this room. The router binds it to the
+   *  serving-room marker; absent in tests that do not care. (Review #387,
+   *  round 7: `delivers` missed `/queue`, `/interrupt` and the unhandled-slash
+   *  fallthrough, which all start turns from the command plane.) */
+  onTurnStarted?: () => void;
   /** Live queue snapshot maintained by the router (queue_update mirror).
    *  Absent/undefined entries mean "no queue seen yet" = empty. */
   queueView?: () => QueueSnapshot | undefined;
@@ -224,6 +234,10 @@ export interface SlashCommandContext {
     /** 取消本房间列表的第 index(1 基)条;序号不存在返回 undefined。 */
     removeByIndex(index: number): ReminderEntry | undefined;
   };
+  /** 定时任务(`/schedule` + `schedule_task` 工具,spec #401):router 按本
+   *  消息的房间预绑定的视图 —— 命令层不接触 store 也不接触 chatId。
+   *  Absence = 未装配(回复不可用文案)。 */
+  schedules?: BoundScheduleCommands;
   /** /mcp 指令族(spec #246):MCP 服务器管理的编排槽(含 router 按消息
    *  预绑定的 adminRoom 守卫判定,见 McpCommandContext)。Absence = 未装配
    *  (回复「未启用」文案,绝不落回 pi)。 */
@@ -1055,11 +1069,19 @@ async function handleMcpCommand(
 }
 
 
-/** Returns true if the command was handled (something was done / replied). */
+/** Verdict of one slash command: `false` = nobody owns it (fall through to the
+ *  prompt, pi expands its own skills/templates); `true` = the bridge ran it and
+ *  the room got the effect; `REFUSED` = the bridge owned it and replied a "no"
+ *  (usage, unknown target, permission, feature not wired) without running
+ *  anything (spec #401 / review #387). The third answer exists because a
+ *  scheduled fire is charged off this value: charging a refusal would retire a
+ *  `times: 1` task after a permission message nobody asked for.
+ *  不涵盖「跑了但失败」(❌ 执行失败 / 压缩被打断 / 扩展取消):那是执行后的
+ *  失败,房间看到的是结果回执,仍计一轮。 */
 export async function handleSlashCommand(
   text: string,
   ctx: SlashCommandContext
-): Promise<boolean> {
+): Promise<CommandVerdict> {
   const { rpc, reply, queueView, setQueueMirror } = ctx;
   const trimmed = text.trim();
   if (!trimmed.startsWith("/")) return false;
@@ -1083,9 +1105,15 @@ export async function handleSlashCommand(
         try {
           await ctx.recap.run();
         } catch (err) {
-          if (err instanceof RecapBusyError) await reply(t("cmd.recap.busy"));
-          else if (err instanceof RecapEmptyError) await reply(t("cmd.recap.empty"));
-          else await reply(t("cmd.generic.error", { message: errorMessage(err) }));
+          if (err instanceof RecapBusyError) {
+            await reply(t("cmd.recap.busy"));
+            return REFUSED;
+          }
+          if (err instanceof RecapEmptyError) {
+            await reply(t("cmd.recap.empty"));
+            return REFUSED;
+          }
+          await reply(t("cmd.generic.error", { message: errorMessage(err) }));
         }
         return true;
       }
@@ -1183,11 +1211,11 @@ export async function handleSlashCommand(
       case "/remind": {
         if (!ctx.reminders) {
           await reply(t("cmd.remind.unavailable"));
-          return true;
+          return REFUSED;
         }
         if (!args) {
           await reply(t("cmd.remind.usage"));
-          return true;
+          return REFUSED;
         }
         if (args === "list") {
           const roomList = ctx.reminders.list();
@@ -1206,10 +1234,14 @@ export async function handleSlashCommand(
           const index = Number(numText);
           if (!numText || !Number.isInteger(index) || index < 1) {
             await reply(t("cmd.remind.rm.usage"));
-            return true;
+            return REFUSED;
           }
           const removed = ctx.reminders.removeByIndex(index);
-          await reply(removed ? t("cmd.remind.rm.ok", { text: removed.text }) : t("cmd.remind.rm.notFound"));
+          if (!removed) {
+            await reply(t("cmd.remind.rm.notFound"));
+            return REFUSED;
+          }
+          await reply(t("cmd.remind.rm.ok", { text: removed.text }));
           return true;
         }
         const spaceIndex = args.indexOf(" ");
@@ -1217,19 +1249,132 @@ export async function handleSlashCommand(
         const text = spaceIndex === -1 ? "" : args.slice(spaceIndex + 1).trim();
         if (!text) {
           await reply(t("cmd.remind.usage"));
-          return true;
+          return REFUSED;
         }
         const dueAt = parseReminderTime(whenText, Date.now());
         if (dueAt === null) {
           await reply(t("cmd.remind.invalidTime", { input: whenText }));
-          return true;
+          return REFUSED;
         }
         if (!ctx.reminders.add(text, dueAt)) {
           await reply(t("cmd.remind.limit", { max: MAX_REMINDERS_PER_ROOM }));
-          return true;
+          return REFUSED;
         }
         await reply(t("cmd.remind.ok", { when: formatReminderTime(dueAt), text }));
         return true;
+      }
+
+      // --- Scheduled tasks (spec #401):到点往本房间会话里注入一段提示词 ----
+      // 创建走工具(自 2026-12 起就没有手打规则这条路),本命令族只查看与
+      // 管理 —— 与 /remind 同理:能描述规则的界面只有一个。
+      case "/schedule": {
+        if (!ctx.schedules) {
+          await reply(t("cmd.schedule.unavailable"));
+          return REFUSED;
+        }
+        const [verb = "list", ...rest] = args ? args.split(/\s+/) : ["list"];
+        const target = rest.join(" ").trim();
+        const line = (task: ScheduledTask, index: number) =>
+          t("cmd.schedule.list.item", {
+            n: index + 1,
+            id: task.id,
+            name: task.name,
+            rule: describeSchedule(task.schedule),
+            state: task.done
+              ? t("schedule.tool.done")
+              : task.enabled
+                ? t("schedule.tool.active")
+                : t("schedule.tool.paused"),
+            runs: task.runs,
+            of: task.times === 0 ? "" : `/${task.times}`,
+            next: task.nextDueAt === undefined ? "" : ` · ${t("schedule.tool.next")} ${formatWhen(task.nextDueAt)}`,
+            quiet: task.silent ? ` · ${t("schedule.tool.silentTag")}` : ""
+          });
+
+        if (verb === "list") {
+          const rows = ctx.schedules.list();
+          if (rows.length === 0) {
+            await reply(t("cmd.schedule.list.empty"));
+            return true;
+          }
+          await reply(t("cmd.schedule.list.header", { lines: rows.map(line).join("\n") }));
+          return true;
+        }
+        if (verb === "show") {
+          const task = target ? ctx.schedules.find(target) : undefined;
+          if (!task) {
+            await reply(target ? t("cmd.schedule.notFound") : t("cmd.schedule.usage"));
+            return REFUSED;
+          }
+          const detail = [
+            line(task, ctx.schedules.list().indexOf(task)),
+            `${t("schedule.tool.command")}: ${task.command}`,
+            task.lastFiredAt === undefined ? "" : `${t("schedule.tool.last")}: ${formatWhen(task.lastFiredAt)}`,
+            task.lastError ? `${t("schedule.tool.lastError")}: ${task.lastError}` : ""
+          ].filter(Boolean);
+          await reply(detail.join("\n"));
+          return true;
+        }
+        if (verb === "rm" || verb === "remove") {
+          const removed = target ? ctx.schedules.remove(target) : undefined;
+          if (!removed) {
+            await reply(t("cmd.schedule.notFound"));
+            return REFUSED;
+          }
+          await reply(t("schedule.tool.removed", { id: removed.id, name: removed.name }));
+          return true;
+        }
+        if (verb === "on" || verb === "off" || verb === "enable" || verb === "disable") {
+          const enabled = verb === "on" || verb === "enable";
+          const task = target ? ctx.schedules.setEnabled(target, enabled) : undefined;
+          if (!task) {
+            await reply(t("cmd.schedule.notFound"));
+            return REFUSED;
+          }
+          await reply(t(enabled ? "cmd.schedule.enabledOk" : "cmd.schedule.disabledOk", { id: task.id, name: task.name }));
+          return true;
+        }
+        if (verb === "silent") {
+          const task = target ? ctx.schedules.find(target) : undefined;
+          if (!task) {
+            await reply(t("cmd.schedule.notFound"));
+            return REFUSED;
+          }
+          const next = !task.silent;
+          const updated = ctx.schedules.setSilent(target, next);
+          if (!updated) {
+            await reply(t("cmd.schedule.notFound"));
+            return REFUSED;
+          }
+          await reply(
+            t("cmd.schedule.silentOk", { id: updated.id, name: updated.name, value: t(next ? "cmd.schedule.silentOn" : "cmd.schedule.silentOff") })
+          );
+          return true;
+        }
+        if (verb === "run") {
+          const task = target ? ctx.schedules.find(target) : undefined;
+          if (!task) {
+            await reply(t("cmd.schedule.notFound"));
+            return REFUSED;
+          }
+          // 跑不跑要听 `runNow` 的:它可能被不重叠规则或本轮还在注入的触发挡掉,
+          // 那时回一句「已立即运行」就是谎话(评审 #387)。没跑起来也不能记账:
+          // 那一轮什么都没发生,回 REFUSED。
+          const verdict = await ctx.schedules.run(target);
+          if (verdict === "started") {
+            await reply(t("cmd.schedule.runOk", { id: task.id, name: task.name }));
+            return true;
+          }
+          await reply(
+            t(
+              verdict === "overlap" ? "cmd.schedule.runOverlap" : verdict === "firing" ? "cmd.schedule.runFiring" : "cmd.schedule.runDeclined",
+              { id: task.id, name: task.name }
+            )
+          );
+          return REFUSED;
+        }
+        await reply(t("cmd.schedule.usage"));
+        return REFUSED;
       }
 
       // --- Send semantics (pi TUI parity) -------------------------------------
@@ -1240,6 +1385,7 @@ export async function handleSlashCommand(
         }
         // Alt+Enter semantics: followUp queue while streaming; an idle session
         // degenerates to a plain prompt upstream (deliberately no state check).
+        ctx.onTurnStarted?.();
         await rpc.promptQueued(args);
         await reply(t("cmd.queue.enqueued"));
         return true;
@@ -1248,10 +1394,11 @@ export async function handleSlashCommand(
       case "/interrupt": {
         if (!args) {
           await reply(t("cmd.interrupt.usage"));
-          return true;
+          return REFUSED;
         }
         const state = await rpc.requireClient().getState();
         if (!state.isStreaming) {
+          ctx.onTurnStarted?.();
           await rpc.prompt(args);
           await reply(t("cmd.interrupt.idle"));
           return true;
@@ -1262,6 +1409,7 @@ export async function handleSlashCommand(
         const { snapshot, cleared, clearFailed } = await clearQueuesBeforeAbort(rpc, queueView);
         await rpc.requireClient().abort();
         await waitForAgentIdle(rpc.requireClient());
+        ctx.onTurnStarted?.();
         await rpc.prompt(args);
         // 与 /stop 同款钉零(issue #115):清队成功后不等 queue_update 推送。
         if (cleared) setQueueMirror?.({ steering: [], followUp: [] });
@@ -1293,7 +1441,7 @@ export async function handleSlashCommand(
         const result = await rpc.requireClient().cycleModel();
         if (!result) {
           await reply(t("cmd.cyclemodel.none"));
-          return true;
+          return REFUSED;
         }
         await reply(t("cmd.cyclemodel.ok", { model: `${result.model.provider}/${result.model.id}`, thinking: result.thinkingLevel }));
         return true;
@@ -1303,7 +1451,7 @@ export async function handleSlashCommand(
         const result = await rpc.requireClient().cycleThinkingLevel();
         if (!result) {
           await reply(t("cmd.cyclethinking.none"));
-          return true;
+          return REFUSED;
         }
         await reply(t("cmd.cyclethinking.ok", { level: result.level }));
         return true;
@@ -1316,7 +1464,7 @@ export async function handleSlashCommand(
           await reply(
             t("cmd.autocompact.usage", { state: state.autoCompactionEnabled ? t("common.on") : t("common.off") })
           );
-          return true;
+          return REFUSED;
         }
         await rpc.requireClient().setAutoCompaction(arg === "on");
         await reply(t("cmd.autocompact.ok", { state: arg === "on" ? t("common.enabled") : t("common.disabled") }));
@@ -1328,7 +1476,7 @@ export async function handleSlashCommand(
         if (arg !== "on" && arg !== "off") {
           // RpcSessionState exposes no autoRetry query field — usage only.
           await reply(t("cmd.autoretry.usage"));
-          return true;
+          return REFUSED;
         }
         await rpc.requireClient().setAutoRetry(arg === "on");
         await reply(t("cmd.autoretry.ok", { state: arg === "on" ? t("common.enabled") : t("common.disabled") }));
@@ -1344,18 +1492,18 @@ export async function handleSlashCommand(
         const state = await rpc.requireClient().getState();
         if (state.isStreaming) {
           await reply(t("cmd.switch.streaming"));
-          return true;
+          return REFUSED;
         }
         const index = Number.parseInt(args, 10);
         if (!args || Number.isNaN(index) || index < 1) {
           await reply(t("cmd.switch.usage"));
-          return true;
+          return REFUSED;
         }
         const sessions = listSessions(resolveSessionDir(rpc)).slice(0, 10);
         const target = sessions[index - 1];
         if (!target) {
           await reply(t("cmd.switch.outOfRange", { index }));
-          return true;
+          return REFUSED;
         }
         const result = await rpc.requireClient().switchSession(target.path);
         await reply(result.cancelled ? t("cmd.switch.cancelled") : t("cmd.switch.ok", { file: target.file }));
@@ -1369,7 +1517,7 @@ export async function handleSlashCommand(
       case "/attach": {
         if (!ctx.sessionMirror) {
           await reply(t("cmd.attach.unavailable"));
-          return true;
+          return REFUSED;
         }
         await reply(await ctx.sessionMirror.attach());
         return true;
@@ -1378,7 +1526,7 @@ export async function handleSlashCommand(
       case "/detach": {
         if (!ctx.sessionMirror) {
           await reply(t("cmd.attach.unavailable"));
-          return true;
+          return REFUSED;
         }
         await reply(await ctx.sessionMirror.detach());
         return true;
@@ -1389,7 +1537,7 @@ export async function handleSlashCommand(
         if (args === "all") {
           if (!ctx.allRpcs) {
             await reply(t("cmd.reload.allUnavailable"));
-            return true;
+            return REFUSED;
           }
           await reply(t("cmd.reload.allInProgress"));
           const result = await restartIdleRpcs(ctx.allRpcs());
@@ -1417,7 +1565,7 @@ export async function handleSlashCommand(
         // (落回会把命令文本喂给模型),回 unavailable 文案(recap 先例的反例)。
         if (!ctx.updater) {
           await reply(t("cmd.update.unavailable"));
-          return true;
+          return REFUSED;
         }
         return await ctx.updater.handle(args, {
           reply,
@@ -1453,7 +1601,7 @@ export async function handleSlashCommand(
           const match = findModelMatch(models, args.trim());
           if (!match) {
             await reply(t("cmd.model.notFound", { id: args.trim() }));
-            return true;
+            return REFUSED;
           }
           applied = match;
         }
@@ -1488,7 +1636,7 @@ export async function handleSlashCommand(
         if (!args) {
           const state = await rpc.requireClient().getState();
           await reply(t("cmd.thinking.usage", { level: state.thinkingLevel }));
-          return true;
+          return REFUSED;
         }
         await rpc.requireClient().setThinkingLevel(args as Parameters<RpcClient['setThinkingLevel']>[0]);
         await reply(t("cmd.thinking.ok", { level: args }));
@@ -1522,7 +1670,7 @@ export async function handleSlashCommand(
       case "/name": {
         if (!args) {
           await reply(t("cmd.name.usage"));
-          return true;
+          return REFUSED;
         }
         await rpc.requireClient().setSessionName(args);
         await reply(t("cmd.name.ok", { name: args }));
@@ -1539,7 +1687,7 @@ export async function handleSlashCommand(
       case "/bash": {
         if (!args) {
           await reply(t("cmd.bash.usage"));
-          return true;
+          return REFUSED;
         }
         const release = ctx.bashTracker?.track(rpc, args);
         try {
@@ -1588,13 +1736,13 @@ export async function handleSlashCommand(
         // 透传只会换来模型对不存在的命令一本正经的幻觉回复。
         if (!ctx.mcp) {
           await reply(t("cmd.mcp.unwired"));
-          return true;
+          return REFUSED;
         }
         // adminRoom 守卫(判定由 router 按本消息预绑定,含多工程管理房间
         // 口径):非管理员礼貌拒绝,不给拓扑信息。
         if (!ctx.mcp.adminAllowed) {
           await reply(t("cmd.mcp.forbidden"));
-          return true;
+          return REFUSED;
         }
         await handleMcpCommand(args, ctx.mcp, reply, ctx.audit);
         return true;
@@ -1617,6 +1765,7 @@ export async function handleSlashCommand(
         // itself. Always forward: pi's prompt treats unknown commands as plain
         // text and expands skills/templates, so a whitelist here would break
         // /skill: (skills are never in get_commands).
+        ctx.onTurnStarted?.();
         await rpc.prompt(trimmed);
         return true;
       }

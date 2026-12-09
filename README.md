@@ -255,6 +255,7 @@ You are now a trusted user (the first trusted user also becomes admin). In multi
 | `/queue [text]` | Show the queue / queue a message for after the running task (Alt+Enter semantics) |
 | `/interrupt <text>` | Interrupt the running task and send a new instruction — one message does both |
 | `/last` | Repeat the agent's last reply |
+| `/schedule [list\|show <n\|id>\|silent <n\|id>\|run <n\|id>\|off <n\|id>\|on <n\|id>\|rm <n\|id>]` | This room's scheduled tasks — what is armed, next run, how often it will fire. Create them by asking the agent ("check the build every 30 min", "every weekday at 09:00 review the errors"), which fills in the rule; a fire is injected into **this room's own session**, so it runs with the conversation behind it and its replies land here (spec #401) |
 | `/cyclemodel` / `/cyclethinking` | Cycle to the next model / thinking level |
 | `/sessions` / `/switch <n>` | List recent sessions / switch to one (rejected while streaming) |
 | `/autocompact on\|off` / `/autoretry on\|off` | Toggle pi's auto-compaction / auto-retry (writes pi's global settings — affects every pi process on this machine, survives restarts) |
@@ -525,6 +526,20 @@ Supported: `m.image` / `m.file` / `m.audio` / `m.video` / stickers. Images are h
 Room modes decide what wakes the bridge in a group: `all` answers every member's message and only the admin may enable it; `mentions` answers only messages that mention the bot; `mentions-trusted` answers only messages that **both** mention the bot **and** come from a trusted user — the intersection of `mentions` and `trusted-only`, which is what you want in a shared channel where strangers can ping the bot: their @ costs no model call, your own people still have to ask explicitly; `trusted-only` answers every message from trusted users with no mention needed. A trusted user may enable the last three.
 
 Mention detection accepts the written form (`@bot`, `@bot:server`) **and** the client's structured `m.mentions` pill (MSC3089) — clicking the bot's name in Element/FluffyChat triggers even when the message body only carries the display name — and the mention itself is stripped from the text before pi sees it.
+
+### Sending files from the agent to you
+
+Ask in plain words: "send me dist/app.zip", "send a.log and report.md to the demo project room", "DM me the build output". The agent calls `pi-courier send`; the bridge uploads through its **live** Matrix client (the same E2EE session), so encrypted rooms get encrypted attachments.
+
+- Default target is the current chat; `--to <project>` addresses a project room by the same name `/pmctl status` shows; `--to @user:server` goes to a trusted user's DM (others are refused; a raw room ID is not a target).
+- Up to 20 files per batch, 10 MB each (`attachments.maxMb`); each file is its own message and an optional caption is sent first. To send a directory, the agent packs it first.
+- Paths may be inside the session workdir or under the bridge home (`~`, e.g. `$PI_COURIER_LOG_PATH` for bridge logs). **Guarded rooms are the exception**: their fence keeps the bridge home out of reach, so only the workdir can be sent. Credentials and secrets are refused everywhere: bridge config, pi's agent dir, the crypto store, state files except `logs/`, `.ssh`/`.gnupg`/`.aws`/`.kube`, `.env`/keys.
+- The control door is loopback-only with a per-session token; every batch leaves one `file.send` audit line (target, count, bytes, outcome).
+- Manual use from the host: `pi-courier send --file <path> [--to ...]` reads `<stateDir>/control.json` when no bridge-injected environment is present. `--json` prints the machine-readable result; the bundled `matrix-send-files` skill teaches the agent when and how to use it.
+
+### Scheduled tasks: a room can ask for its own alarm clock
+
+Ask in plain words — "run the build check every 30 minutes", "every weekday at 09:00 summarise yesterday's errors", "in 20 minutes ask me whether that landed". The agent turns the request into one stored task (a prompt plus a time rule) through the `schedule_task` tool, and the bridge's clock fires it. A fire is injected into **the room that created it**, into that room's own pi session, so the task runs with the conversation behind it and its replies post in that room — that stream is the progress feed. Rules: `every <n>[mhd]` (1-minute floor), a cron expression, calendar fields, or a one-off date; `times: 0-999` caps the run count (`0` is unlimited). Missed fires while the bridge was down are **skipped, never run late** (one `⏰ skipped N run(s)` line says what was lost); a fire that arrives while its own previous run is still going is skipped too, so a slow task never overlaps itself. A fire the bridge answers itself (a `!` command, `/pmctl …`) is the exception: it has no agent turn, so it holds no mark and can overlap its next occurrence. `silent` hides the `⏰` notice, not the replies. State lives in `<stateDir>/schedule.json`; `/schedule list` is the source of truth, and the bridge is the only writer. `/remind` stays what it was: a one-shot notice with no agent turn behind it (spec #401).
 
 ### Guest access: chat without the keys
 

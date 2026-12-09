@@ -17,6 +17,7 @@ import type { ChallengeAuth } from "../auth/challenge-auth.js";
 import type { LoginManager } from "../auth/headless-login.js";
 import { t } from "../i18n/index.js";
 import type { PmctlController } from "./pmctl-controller.js";
+import { type CommandVerdict, REFUSED } from "./stage-verdict.js";
 
 /** 审计落账缝(router 的 auditTrail 同形):谁(消息)干了什么(event)、
  *  一行以内的 detail。 */
@@ -105,8 +106,11 @@ export async function handlePmctlFamily(
 }
 
 /** /login 族阶段处理器(#358 自 router 迁入):审计(放行与否都记)+ 门禁
- *  (admin + 房间语义)+ 三命令分派。命中 /login /logout /auth 才返回 true,
- *  否则 false(交还管线)。 */
+ *  (admin + 房间语义)+ 三命令分派。命中 /login /logout /auth 才接走,否则
+ *  false(交还管线)。
+ *  判决区分到分支(#387 第五轮):门禁拦下的那三条(`forbidden` /
+ *  `roomRestricted` / `/logout` 用法行)回 `REFUSED` —— 房间只收到一句「不行」,
+ *  什么都没执行;给它们记一轮,`times: 1` 的 /login 任务就在一次拒绝后退役。 */
 export async function handleLoginFamily(
   deps: { auth: ChallengeAuth; login: LoginManager; audit: CommandAudit; reply: CommandReply },
   ctx: {
@@ -115,7 +119,7 @@ export async function handleLoginFamily(
     multiProject: boolean;
     isManagementRoom: boolean;
   },
-): Promise<boolean> {
+): Promise<CommandVerdict> {
   if (!/^\/(login|logout|auth)(\s|$)/.test(ctx.text)) return false;
   const { msg } = ctx;
   // 审计(issue #124):认证面 —— 放行与否都记(被拒的尝试更要留痕)。
@@ -123,11 +127,11 @@ export async function handleLoginFamily(
   const loginRoomAllowed = ctx.multiProject ? ctx.isManagementRoom : !msg.isGroupChat;
   if (!deps.auth.isAdminUser(msg.userId, msg.transport)) {
     await deps.reply(msg.chatId, msg.transport, t("router.login.forbidden"));
-    return true;
+    return REFUSED;
   }
   if (!loginRoomAllowed) {
     await deps.reply(msg.chatId, msg.transport, t("router.login.roomRestricted"));
-    return true;
+    return REFUSED;
   }
   const loginCmd = ctx.text.split(/\s+/)[0]!.toLowerCase();
   const loginArgs = ctx.text.slice(loginCmd.length).trim();
@@ -145,7 +149,7 @@ export async function handleLoginFamily(
   if (loginCmd === "/logout") {
     if (!loginArgs) {
       await deps.reply(msg.chatId, msg.transport, t("router.login.logoutUsage"));
-      return true;
+      return REFUSED;
     }
     await deps.login.logout(msg.chatId, msg.transport, loginArgs.split(/\s+/)[0]!);
     return true;

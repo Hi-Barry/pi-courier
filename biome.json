@@ -22,7 +22,8 @@
 	},
 	"files": {
 		"includes": [
-			"src/**/*.ts"
+			"src/**/*.ts",
+			"extensions/**/*.ts"
 		]
 	}
 }

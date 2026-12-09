@@ -117,6 +117,66 @@ const en: Record<MessageKey, string> = {
   "remind.due": "⏰ Reminder for @{user}: {text}",
   "remind.late": "(late by {minutes} min)",
   "remind.dropped": "⚠️ {count} more overdue reminder(s) were silently dropped.",
+  // ── scheduled tasks (spec #401: cron scheduler) ───────────────────────
+  "schedule.fired": "⏰ schedule {id} · {name} · {rule} · run {run}{of}",
+  "schedule.overlap": "⏰ {id} · {name}: the previous run is still going — this fire was skipped (no overlap)",
+  "schedule.skippedOffline": "⚠️ {name}: skipped {count} fire(s) while the bridge was down (no back-fill) · next {next}",
+  "schedule.finished": "✅ schedule {id} · {name}: finished after {runs} run(s), it will not fire again",
+  "schedule.failed": "⚠️ schedule {id} · {name} could not start: {error}",
+  "schedule.lastError.notInjected": "this room's pipeline refused the fire — its creator is not authorized here",
+  "schedule.lastError.wedged": "the send to pi never came back — this fire was written off (no run charged), the next occurrence stands",
+  "schedule.lastError.sendFailed": "the send to pi failed (stage {stage}) — the room got the failure notice, the agent never received the command",
+  "schedule.lastError.stageRefused": "pipeline stage {stage} took the fire before the agent saw it — nothing ran",
+  "schedule.lastError.commandRefused": "the command was refused before it ran (stage {stage}) — the room got a refusal or a usage line, nothing happened",
+  "schedule.tool.added": "✅ scheduled {id} · {name} · {rule} · runs {times} · next {next}",
+  "schedule.tool.unlimited": "unlimited",
+  "schedule.tool.limit": "❌ this room already has {max} scheduled tasks — remove one first.",
+  "schedule.tool.rejected": "❌ {error}",
+  "schedule.tool.needCommand": "❌ adding a task needs a command (the prompt injected into this room's session).",
+  "schedule.tool.needTarget": "❌ give the task id, or its number in this room's list.",
+  "schedule.tool.notFound": "❌ no such scheduled task in this room.",
+  "schedule.tool.listEmpty": "🤷 no scheduled tasks in this room.",
+  "schedule.tool.removed": "🗑 removed scheduled task {id} · {name}",
+  "schedule.tool.enabled": "▶️ enabled scheduled task {id} · {name}",
+  "schedule.tool.disabled": "⏸ disabled scheduled task {id} · {name}",
+  "schedule.tool.silent": "🔕 silent mode updated for {id} · {name}",
+    "schedule.tool.running": "▶️ running {id} · {name} now (the schedule is untouched)",
+    "schedule.tool.runDeclined": "{id} · {name} did not start: its previous run is still going, or this room refused it",
+  "schedule.tool.noRoom": "❌ this session is not bound to a room the scheduler knows (instance {instance}) — ask from a chat room.",
+  "schedule.tool.noRequester": "❌ the scheduler cannot tell whose name to file this task under — ask in the room that should run it.",
+  "schedule.tool.guestBlocked": "❌ Scheduled tasks need trusted-user permission — a recurring run is a scheduled send into this room.",
+  "schedule.tool.channelDenied": "❌ only the admin room may schedule for another room.",
+  "schedule.tool.done": "done",
+  "schedule.tool.active": "active",
+  "schedule.tool.paused": "disabled",
+  "schedule.tool.silentTag": "silent",
+  "schedule.tool.next": "next",
+  "schedule.tool.last": "last",
+  "schedule.tool.lastError": "last error",
+  "schedule.tool.rule": "rule",
+  "schedule.tool.command": "command",
+  "schedule.tool.runs": "runs",
+  "schedule.tool.state": "state",
+  "cmd.schedule.unavailable": "❌ Scheduled tasks are not wired up (state directory unavailable).",
+  "cmd.schedule.usage":
+    "Usage: /schedule list | show <n|id> | rm <n> | on|off <n> | silent <n> | run <n>\n" +
+    "To create one, just ask pi (e.g. \"summarise the CI failures every weekday at 09:00\").",
+  "cmd.schedule.list.header": "⏰ This room's scheduled tasks:\n{lines}",
+  "cmd.schedule.list.empty": "💤 No scheduled tasks in this room. Just tell me what rhythm you want.",
+  "cmd.schedule.list.item":
+    "{n}. {id} {name} — {rule} · {state} · runs {runs}{of}{next}{quiet}",
+  "cmd.schedule.notFound": "❌ No such number or id — run /schedule list first.",
+  "cmd.schedule.purged": "🗑 removed {count} scheduled task(s).",
+  "cmd.schedule.silentOk": "🔕 {id} · {name}: {value}",
+  "cmd.schedule.silentOn": "silent (no notice on fire, replies still post)",
+  "cmd.schedule.silentOff": "not silent anymore",
+  "cmd.schedule.enabledOk": "▶️ enabled {id} · {name}",
+  "cmd.schedule.disabledOk": "⏸ disabled {id} · {name}",
+  "cmd.schedule.runOk": "▶️ running {id} · {name} now (the schedule is untouched)",
+  "cmd.schedule.runDeclined": "⚠️ {id} · {name} did not start: the clock refused this fire (no run was charged)",
+  "cmd.schedule.runOverlap": "⏳ {id} · {name} is already running — the previous run has not finished (no run was charged)",
+  "cmd.schedule.runFiring": "⏳ {id} · {name} did not start — its own fire is still being injected (the recursion guard, no run was charged)",
+  "cmd.schedule.stateChanged": "✅ {id} · {name}: state updated",
   "cmd.stop.cleared": "🛑 Stopped, and cleared {count} queued message(s):\n{lines}",
   "cmd.interrupt.cleared": "🧹 Cleared {count} queued message(s) (they won't run):\n{lines}",
   "cmd.queue.clearUnsupported": "⚠️ The upstream pi is too old (<0.84.4) to clear queues; they are kept:",
@@ -352,6 +412,7 @@ const en: Record<MessageKey, string> = {
     "【Timed reminders】\n" +
     "• `/remind <time> <text>` — a timed reminder (persisted before it runs, survives restarts; e.g. /remind 30m brew tea)\n" +
     "• `/remind list` / `/remind rm <n>` — view / cancel this room's reminders\n" +
+    "• `/schedule list` — this room's scheduled tasks (each fire injects a prompt into this room's session); ask pi to create one\n" +
     "\n" +
     "【MCP servers】\n" +
     "• `/mcp` — show MCP server status (connection/tools/scope)\n" +
@@ -851,6 +912,7 @@ Usage:
   pi-courier disable   uninstall the service (stop + remove from autostart + delete the unit file)
   pi-courier update    update this project (git pull + install deps + rebuild)
   pi-courier verify    how this account's encryption looks from the outside (--json machine-readable)
+  pi-courier send      send local files to Matrix (current chat / project room / trusted user DM)
   pi-courier doctor    local health check & report (--fix safe fixes / --json machine-readable /
                        --offline skip network checks)
   pi-courier -v        show the installed version (--version / version also work)
@@ -1181,6 +1243,33 @@ Note: pi itself is installed and upgraded independently on the system
   "doctor.f.nodeDriftDetail": "unit: {unit} / current: {current}",
   "doctor.f.nodeNoUnit": "unit not installed; node path comparison skipped (see F1)",
   "doctor.f.nodeUnparsable": "cannot confirm: no parsable ExecStart in the unit",
+  "control.error.badRequest": "malformed request",
+  "control.error.notFound": "unknown control endpoint path",
+  "control.error.unauthorized": "invalid control token",
+  "control.error.notReady": "the bridge is not connected to Matrix yet; cannot send",
+  "control.error.notEnabled": "file sending is not enabled (Matrix is not configured)",
+  "control.error.unknownTarget": "cannot resolve the target room: {target}",
+  "control.error.currentTargetHint": "If the file belongs elsewhere, pass --to <project>.",
+  "control.error.availableProjects": "available projects: {projects}",
+  "control.error.roomIdNotAllowed": "v1 supports three target classes only: the current chat, a project name, or a trusted user's MXID; room IDs/aliases are not accepted",
+  "control.error.dmFailed": "could not find or create a DM with {user}: {message}",
+  "control.error.targetNotJoined": "the bot is not in the target room: {room}",
+  "control.error.untrustedUser": "not a trusted user: {user}",
+  "control.error.fileNotFound": "file not found: {path}",
+  "control.error.fileNotRegular": "only regular files can be sent: {path}",
+  "control.error.fileForbidden": "this file is not allowed to be sent: {path}",
+  "control.error.fileTooLarge": "file exceeds the limit ({max} MB): {path}",
+  "control.error.tooManyFiles": "at most {max} files per send",
+  "control.error.captionTooLong": "the caption is limited to {max} characters",
+  "control.error.e2eeUnavailable": "encryption is unavailable for this encrypted room; refusing to send",
+  "control.error.sendFailed": "send failed: {message}",
+  "control.cli.sent": "sent {name} ({size} bytes) → {eventId}",
+  "control.cli.failed": "send failed [{code}]: {message}",
+  "control.cli.noBridge": "the bridge is not running, or this environment has no control endpoint/token",
+  "control.cli.usage": `Usage: pi-courier send --file <path> [--file <path> ...] [--caption <text>] [--to current|<project>|@user:server] [--json]
+
+  Without --to, files go to the current chat; --to <project> targets that project room; --to @user:server targets a trusted user's DM.
+  Manual use (no bridge-injected environment) reads the control file from the state directory.`,
 };
 
 export default en;

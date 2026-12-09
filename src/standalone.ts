@@ -34,6 +34,14 @@ import {
   runtimeLayout,
   THINKING_LEVELS,
 } from "./config.js";
+import { resolveSendableFile } from "./control/file-policy.js";
+import type { ControlSession } from "./control/protocol.js";
+import { SendFilesError } from "./control/protocol.js";
+import { type HandlerResult, handleSendFiles } from "./control/send-files.js";
+import { type ControlServerHandle, startControlServer } from "./control/server.js";
+import { ControlSessionRegistry } from "./control/session-registry.js";
+import { resolveSendTarget } from "./control/targets.js";
+import { TurnRoomTracker } from "./control/turn-room.js";
 import { errorMessage } from "./errors.js";
 import { truncateLine } from "./formatting.js";
 import { setLocale, t } from "./i18n/index.js";
@@ -57,6 +65,12 @@ import { PiRpc } from "./rpc/pi-rpc.js";
 import { PmctlController } from "./rpc/pmctl-controller.js";
 import { ProjectManager } from "./rpc/project-manager.js";
 import { consumeQueueSnapshots, type QueueSnapshotEntry, QueueSnapshotStore } from "./rpc/queue-snapshots.js";
+import { ScheduleClock } from "./schedule/schedule-clock.js";
+import { fireScheduledTask } from "./schedule/schedule-fire.js";
+import { ScheduleInbox } from "./schedule/schedule-inbox.js";
+import { DEFAULT_INSTANCE_KEY, schedulePaths, schedulerChildEnv, schedulerSpawnArgs } from "./schedule/schedule-paths.js";
+import type { ScheduledTask } from "./schedule/task-store.js";
+import { TaskStore } from "./schedule/task-store.js";
 import { createShutdownChain } from "./shutdown-chain.js";
 import { ensureSpaceAndManagementRoom } from "./space-topology.js";
 import { createStartupState, runStartupHeals } from "./startup-state.js";
@@ -64,12 +78,13 @@ import { JsonStateFile } from "./state/json-file.js";
 import { AttachmentStore } from "./transports/attachments.js";
 import { FileEventLedger } from "./transports/event-ledger.js";
 import type { RoomOps } from "./transports/interface.js";
-import { MatrixProvider } from "./transports/matrix.js";
+import { EncryptedRoomUnsupportedError, MatrixProvider } from "./transports/matrix.js";
 import { createMatrixClient } from "./transports/matrix-client.js";
-import type { SendOptions } from "./types.js";
+import type { ExternalMessage, SendOptions } from "./types.js";
 import { consumePendingUpdate, PendingUpdateStore, pendingUpdatePath } from "./update/pending-update.js";
 import { UpdateOrchestrator } from "./update/updater.js";
 import { runUpgrade } from "./update/upgrade.js";
+import { readBridgeVersion } from "./version.js";
 import { suppressKnownWarnings } from "./warnings.js";
 import { resolveWorkdir } from "./workdir.js";
 
@@ -338,10 +353,61 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     });
   }
 
+  // ---- outbound control channel (spec #393) --------------------------------
+  // Loopback only; every pi child gets a token pinned to its session (fixed
+  // room for a project process, the serving room for the shared default one).
+  // A failed bind is logged and the bridge keeps running: sending is an add-on,
+  // not a startup precondition.
+  let controlServer: ControlServerHandle | undefined;
+  let controlSendHandler: ((request: unknown, session: ControlSession) => Promise<HandlerResult>) | undefined;
+  let currentRoomResolver: () => string | undefined = () => undefined;
+  const controlNotReady = (): HandlerResult => ({
+    status: 503,
+    body: { ok: false, error: { code: "not_ready", message: t("control.error.notReady") } },
+  });
+  const controlRegistry = new ControlSessionRegistry();
+  try {
+    controlServer = await startControlServer({
+      registry: controlRegistry,
+      handler: async (request, session) => (controlSendHandler ? controlSendHandler(request, session) : controlNotReady()),
+      health: () => ({ ready: matrix?.isConnected === true, version: readBridgeVersion() ?? "unknown" }),
+      operator: { kind: "operator", workdir: os.homedir() },
+      stateFile: path.join(stateDir, "control.json"),
+      version: readBridgeVersion() ?? "unknown",
+      log: (line) => logger.warn(`[control] ${line}`),
+    });
+    logger.info(`🎛️ outbound control channel: ${controlServer.url}`);
+  } catch (err) {
+    logger.warn(`outbound control channel unavailable: ${errorMessage(err)}`);
+  }
+  const controlEnv = (token: string): Record<string, string> =>
+    controlServer
+      ? {
+          PI_COURIER_CONTROL_URL: controlServer.url,
+          PI_COURIER_CONTROL_TOKEN: token,
+          PI_COURIER_LOG_PATH: layout.runLogPath,
+        }
+      : {};
+  const defaultControlToken = controlRegistry.register({
+    kind: "default",
+    workdir,
+    currentRoom: () => currentRoomResolver(),
+  });
+
+  // ---- scheduled tasks: paths (spec #401) ----------------------------------
+  // Declared here because every spawn site needs them: the `-e` arg, the
+  // per-instance child environment, and the ProjectManager a few lines below.
+  const schedPaths = schedulePaths(stateDir);
+
   // ---- pi RPC -------------------------------------------------------------
   // --continue: resume the most recent session on restart (same as `pi -c`),
   // so bridge/service restarts and /reload keep the conversation context.
-  const rpcArgs: string[] = ["--continue"];
+  // -e <scheduler>: the default process needs the extension exactly like a
+  // project process does — single-project mode is the common deployment, and an
+  // instance without it cannot offer a scheduled task at all (the model then
+  // improvises with a systemd timer). Project instances get the same list from
+  // `baseOptions.args` below.
+  const rpcArgs: string[] = ["--continue", ...schedulerSpawnArgs()];
   if (sessionDir) {
     rpcArgs.push("--session-dir", sessionDir);
   }
@@ -367,6 +433,14 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     cliPath,
     cwd: workdir,
     args: rpcArgs,
+    // 调度器子环境与 `-e` 同处必配:工具能加载但读不到收件箱,就只会回一句
+    // 「未接线」,模型随即自己写 systemd 单元顶上去。共享 default 实例按
+    // `default` 身份上报房间(spec #401 §3)。控制口令牌同批下发(spec #393):
+    // default 会话的「当前房间」由悬浮 marker 解析,不来自环境。
+    env: {
+      ...schedulerChildEnv(schedPaths, DEFAULT_INSTANCE_KEY),
+      ...controlEnv(defaultControlToken),
+    },
     // 组合根传参(票 #202-#206 评审收尾):生产主路径把已加载的 config 交给
     // RPC 层,spawn 点不再自读配置盘;loadConfig 兜底只留给其他入口自洽。
     proxyConfig: config,
@@ -375,6 +449,75 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     respawn: rpcRespawn,
   });
 
+  // ---- scheduled tasks: per-room trackers (spec #401) -----------------------
+  // Who last spoke in a room (a created task is filed under that identity, so a
+  // fire can never outrank the person who asked) and which room the *shared*
+  // default process is serving right now. Both are memory-first: the serving-room
+  // file is rewritten on a switch, never per message, because disk stays off the
+  // hot path in this codebase.
+  const roomRequesters = new Map<string, { userId: string; username: string; transport: string; isGroupChat: boolean }>();
+  let servingRoom: { chatId: string; transport: string; updatedAt: number } | undefined;
+  /** The shared default process's live turn (spec #393 `current`). Only the
+   *  default session reads it; project sessions have a fixed room. */
+  const turnRooms = new TurnRoomTracker();
+  /** Who last spoke in this room — a fact, recorded for every inbound message: the
+   *  scheduler asks it who set a task, whether or not the room ends up being served. */
+  const noteSpeaker = (msg: ExternalMessage): void => {
+    roomRequesters.set(msg.chatId, {
+      userId: msg.userId,
+      username: msg.username,
+      transport: msg.transport,
+      // 定时触发要重放这个形状 —— 房间是私聊还是群聊决定授权路径,猜不得
+      // (猜错就是触发静默消失在闸门里,spec #401 实测踩过)。
+      isGroupChat: msg.isGroupChat
+    });
+  };
+  /** Which room the shared default process is serving. Only a message the bridge takes
+   *  to a prompt may move it (`onRoomServed`): a message stopped by a gate, answered by
+   *  the bridge itself, or replayed out of the backlog used to retitle the instance, and
+   *  a `schedule_task` issued during room A's turn was filed in room B under B's last
+   *  speaker (review #387, round 6). */
+  const markServingRoom = (msg: ExternalMessage): void => {
+    // 只有真正由共享 default 进程服务的房间才能撑这位「我现在在服务谁」。
+    // 自己拥有进程的房间(多项目工程房,或任意模式下的护栏房)一说话就把
+    // marker 抢走,会把共享房里的定时任务/`send --to current` 错误地登记到
+    // 项目房里 —— 实测:DM 里的一分钟烟雾测试被另一个房间的 10 秒外消息拐跑。
+    if (projectManager.usesDedicatedProcess(msg.chatId)) return;
+    // The control channel's `current` is live-turn state, not the last room we
+    // ever served: a settled conversation must not answer for the next one.
+    turnRooms.started(msg.chatId);
+    if (servingRoom?.chatId === msg.chatId) return;
+    if (servingRoom) {
+      // 共享进程在多间房之间来回切换本身就制造歧义:不静默,留一行日志。
+      logger.warn(`schedule: shared instance switched rooms ${servingRoom.chatId} → ${msg.chatId}; a task created around this moment belongs to the room that spoke last`);
+    }
+    servingRoom = { chatId: msg.chatId, transport: msg.transport, updatedAt: Date.now() };
+    try {
+      fs.writeFileSync(schedPaths.servingFile, JSON.stringify(servingRoom), { mode: 0o600 });
+    } catch (err) {
+      logger.warn(`serving-room marker write failed: ${errorMessage(err)}`);
+    }
+  };
+  const transportOf = (chatId: string): string => roomRequesters.get(chatId)?.transport ?? "matrix";
+
+  // After a service restart memory starts empty. A scheduler request can only
+  // arrive while a message from that very room is being handled — which fills the
+  // memory map first — so the fallback never widens what a request may claim; it
+  // just keeps the marker readable by hand (and by tests) when nothing has been
+  // said yet. The file is bridge-written at 0600; a payload never becomes truth.
+  const servingRoomNow = (): { chatId: string; transport: string } | undefined => {
+    if (servingRoom) return servingRoom;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(schedPaths.servingFile, "utf8")) as { chatId?: unknown; transport?: unknown };
+      return typeof parsed.chatId === "string" ? { chatId: parsed.chatId, transport: typeof parsed.transport === "string" ? parsed.transport : "matrix" } : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  // The default session's `current` is read at request time, never at spawn:
+  // this is what makes the shared process correct in single-project mode.
+  currentRoomResolver = () => turnRooms.current();
+
   // ---- multi-project routing -------------------------------------------------
   // Project rooms get their own pi process (isolated cwd/session); DM and
   // unmapped rooms use the shared default Rpc. Agent events from a project
@@ -382,11 +525,22 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // Declared before sendReply below: outbound 📤 lines resolve their label
   // through labelForRoom (spec #34) — ordering kept explicit so the closure
   // does not rely on hoisting.
+  const projectControlTokens = new Map<string, string>();
   const projectManager = new ProjectManager({
     defaultRpc: rpc,
     baseOptions: {
       cliPath,
-      args: ["--continue"],
+      // Every instance the bridge starts carries the scheduler extension, so a
+      // session reached from a room can offer "do this every weekday at 09:00".
+      // Guarded rooms append their own `-e <guard>` and `--no-approve` to these.
+      args: ["--continue", ...schedulerSpawnArgs()],
+      // The shared default process answers as the `default` instance: its room
+      // changes with every conversation, so it resolves the room from the
+      // serving-room marker instead of from a name fixed at spawn.
+      env: {
+        ...schedulerChildEnv(schedPaths, DEFAULT_INSTANCE_KEY),
+        ...controlEnv(defaultControlToken),
+      },
       proxyConfig: config,
       bashTimeoutMs: bashTimeoutMinutes(config) * 60_000,
       respawn: rpcRespawn,
@@ -396,13 +550,106 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     },
     store,
     multiProject: store.get().multiProject === true,
+    // A project room is its own scheduler instance, named by its room id: that is
+    // what makes the inbox file name the authority on which room asked.
+    scheduleEnvFor: (roomId) => schedulerChildEnv(schedPaths, roomId),
+    // The control token is pinned to this room and workdir by the bridge; a
+    // project child never gets to name either (spec #393).
+    controlEnvForRoom: (roomId, projectWorkdir) => {
+      // A guarded room's filesystem fence also fences this capability: its
+      // token may only send from the workdir, never from the bridge home.
+      const guarded = projectManager.projectMap()[roomId]?.guard === true;
+      const session: ControlSession = {
+        kind: "project",
+        workdir: projectWorkdir,
+        fixedRoomId: roomId,
+        allowHome: !guarded,
+      };
+      const existing = projectControlTokens.get(roomId);
+      if (existing) {
+        controlRegistry.registerWithToken(existing, session);
+        return controlEnv(existing);
+      }
+      const token = controlRegistry.register(session);
+      projectControlTokens.set(roomId, token);
+      return controlEnv(token);
+    },
     // 项目预设回执(issue #119):应用/失败各一行,发进项目房。sendReply
     // 声明在下方 —— 与 onRoomEvent → router 同款闭包次序,调用只发生在
     // 进程启动之后,构造期从不触及。
     notifyRoom: (roomId, text) => {
       void sendReply(roomId, "matrix", text);
     },
+    // 绑定消失(`/pmctl rm` 或 `/pmctl unbind`)就吊销该房间的控制令牌:
+    // unbind 不销毁房间,所以不能等 onRoomRemoved 那套房间级清账。
+    onProjectRemoved: (roomId) => {
+      projectControlTokens.delete(roomId);
+      controlRegistry.revokeRoom(roomId);
+    },
   });
+
+  // The control door's actual work, bound once the live client and the project
+  // map exist. Requests that arrive earlier (the port is already listening) get
+  // not_ready instead of a half-wired dependency.
+  if (controlServer) {
+    const maxSendBytes = attachmentsMaxBytes(config);
+    const bridgeHome = os.homedir();
+    const filePolicy = {
+      homeDir: bridgeHome,
+      deniedPaths: [
+        layout.configPath,
+        path.join(layout.piHome, "agent"),
+        layout.matrixStorePath,
+        layout.matrixCryptoDir,
+        path.join(bridgeHome, ".ssh"),
+        path.join(bridgeHome, ".gnupg"),
+        path.join(bridgeHome, ".aws"),
+        path.join(bridgeHome, ".kube"),
+      ],
+      deniedStateDir: layout.stateDir,
+      stateLogsDir: layout.stateLogsDir,
+    };
+    controlSendHandler = async (request, session) => {
+      if (!matrix?.isConnected) return controlNotReady();
+      return handleSendFiles(request, session, {
+        maxBytes: maxSendBytes,
+        resolveTarget: (to, active) =>
+          resolveSendTarget(to, active, {
+            isRoomJoined: (roomId) => matrix!.isRoomJoined(roomId),
+            listProjects: () => projectManager.listProjects(),
+            trustedUsers: () => store.get().auth?.trustedUsers ?? [],
+            resolveDm: (userId) => matrix!.getOrCreateDmRoom(userId),
+          }),
+        resolveFile: (input, active) =>
+          resolveSendableFile(input, {
+            workdir: active.workdir,
+            maxBytes: maxSendBytes,
+            allowHome: active.allowHome !== false,
+            ...filePolicy,
+          }),
+        audit: (entry) => {
+          auditLog.append(
+            AUDIT_EVENTS.fileSend,
+            "system",
+            entry.targetRoomId ?? "control",
+            `target=${entry.targetKind} room=${entry.targetRoomId ?? "unknown"} files=${entry.files} bytes=${entry.bytes} ok=${entry.ok}${entry.code ? ` code=${entry.code}` : ""}`
+          );
+        },
+        sendText: (roomId, text) => matrix!.sendMessage(roomId, text),
+        assertSendable: (roomId) => matrix!.assertSendable(roomId),
+        sendFile: async (roomId, file) => {
+          try {
+            return await matrix!.sendFile(roomId, file);
+          } catch (err) {
+            if (err instanceof EncryptedRoomUnsupportedError) {
+              throw new SendFilesError("e2ee_unavailable", t("control.error.e2eeUnavailable"));
+            }
+            throw err;
+          }
+        },
+      });
+    };
+  }
 
   // ---- message routing ------------------------------------------------------
   // 发送内核(票 #210 评审收尾):失败必须抛出 —— 上线欢迎卡靠它把失败
@@ -438,7 +685,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   const markRead = async (chatId: string, messageId: string): Promise<void> => {
     if (matrix?.isConnected) await matrix.markRead(chatId, messageId);
   };
-  const disconnectAll = (): Promise<unknown> => (matrix ? matrix.disconnect() : Promise.resolve());
+  const disconnectAll = async (): Promise<unknown> => {
+    // Close the control door first: no new file request may outlive the client
+    // it would send through.
+    await controlServer?.close().catch(() => {});
+    return matrix ? matrix.disconnect() : undefined;
+  };
 
   // 配对码去向接线(票7,spec #99 #106):落地目标此刻才存在 —— 交给启动
   // 状态模块持槽;此前到达的配对码已被缓冲,接线即按序补发。不等待:补发
@@ -623,6 +875,93 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     sendReply(delivery.chatId, delivery.transport, delivery.text)
   );
 
+  // ---- scheduled tasks (spec #401):磁盘是真相,定时器是把手 ----------------
+  // 与提醒同一机制:任务落盘才跑,重启后 start() 重新装载并重新排程。不同
+  // 的一点:错过的触发一概要跑 —— 迟到的提醒仍是提醒,迟到的执行是今天没人
+  // 要的工作。
+  const scheduleStore = new TaskStore(
+    new JsonStateFile<ScheduledTask[]>(schedPaths.storeFile, [], recordDiskWriteFailure("schedule"))
+  );
+  const scheduleClock = new ScheduleClock(
+    scheduleStore,
+    // 注入 = 把存好的命令当成「这个房间的用户刚打进来」送进入站链路:实例
+    // 选择、忙碌房间排队、回复绑定、typing、工具卡片、路径护栏全部复用。
+    // 诚实回执(spec #401 真机回归):这里曾恒返回 true,于是被 authorizationGate
+    // 吞掉的触发照样计入一次运行 —— 任务看着「已跑完」,房间却从未收到命令。
+    // 管道说没送进去,就不能记运行,任务继续排程等下一次。
+    (task) =>
+      fireScheduledTask(task, {
+        handleIncoming: (msg) => {
+          // 触发就是那一房的一回合:说话人的记录要跟着走;marker 只跟真被服务的消息走(onRoomServed)。共享实例里,`schedule_task`
+          // 读的就是这个 marker 决定新任务登记到哪一房 —— 触发不刷新的话,A 房里
+          // 的一次触发会让工具把任务登记进最后有人说话的那间 B,并以 B 的发言人
+          // 身份运行(评审 #387)。
+          noteSpeaker(msg);
+          return router.handleIncoming(msg);
+        },
+        messageFor: scheduledTaskMessage,
+        log: (line) => logger.warn(line)
+      }),
+    (chatId, transport, text) => sendReply(chatId, transport, text)
+  );
+  /** A fire travels as its creator: there is no authorization bypass, and that is
+   *  what caps a task at the privilege of the person who asked for it. */
+  const scheduledTaskMessage = async (task: ScheduledTask): Promise<ExternalMessage> => ({
+    chatId: task.chatId,
+    transport: task.transport,
+    username: task.username,
+    userId: task.userId,
+    timestamp: new Date(),
+    messageId: `schedule-${task.id}-${Date.now()}`,
+    // 群聊/私聊逐字沿用该房间自己收到的消息形状:授权阶段就按这一项裁决,
+    // 之前按「是否项目房」猜,群聊房里的触发被 authorizationGate 静默吐掉。
+    // 本进程未见过该房任何消息时(重启后首触发)问一次 transport,再不成才
+    // 回退群聊语义(群聊 = 需点名,而触发本就带 wasMentioned)。
+    isGroupChat: await fireIsGroupChat(task.chatId),
+    // 绑定房与管理房是群聊,其余是单工程模式下的管理员私聊。
+    // 不靠 @ 触发的房间模式会把它当成没被点名的消息丢掉,而这类房间恰恰是
+    // 定时任务最有用的地方。
+    wasMentioned: true,
+    origin: "schedule",
+    payload: { kind: "text", text: task.command }
+  });
+  /** DM or group, as the room's own inbound messages report it. Memory first (a
+   *  fire always follows a real message in that room at least once), then one
+   *  transport lookup, then group semantics — never a guess that can authorize
+   *  something the room would not. */
+  const fireIsGroupChat = async (chatId: string): Promise<boolean> => {
+    const seen = roomRequesters.get(chatId);
+    if (seen) return seen.isGroupChat;
+    if (matrix) {
+      try {
+        return await matrix.isRoomGroupChat(chatId);
+      } catch (err) {
+        logger.warn(`schedule: room shape lookup failed for ${chatId}: ${errorMessage(err)} — treating it as a group chat`);
+      }
+    }
+    return true;
+  };
+  const scheduleInbox = new ScheduleInbox({
+    inboxDir: schedPaths.inboxDir,
+    ackFile: schedPaths.ackFile,
+    rejectFile: schedPaths.rejectFile,
+    seen: new JsonStateFile<string[]>(schedPaths.seenFile, [], recordDiskWriteFailure("schedule")),
+    store: scheduleStore,
+    clock: scheduleClock,
+    // 房间来自文件名(子进程写不出别人的身份):非 default 实例的 key 就是房间号。
+    roomOfInstance: (instanceKey) =>
+      instanceKey === DEFAULT_INSTANCE_KEY ? undefined : { chatId: instanceKey, transport: transportOf(instanceKey) },
+    claimsRoomFor: (instanceKey, chatId) => instanceKey === DEFAULT_INSTANCE_KEY && servingRoomNow()?.chatId === chatId,
+    transportOf,
+    isAdminRoom: (chatId) => managementRoomId(store.get()) === chatId,
+    requesterOf: (chatId) => {
+      const seen = roomRequesters.get(chatId);
+      return seen ? { userId: seen.userId, username: seen.username } : undefined;
+    },
+    // 访客与 /remind 同线:周期运行是安排好的主动发送,不因走工具而放行。
+    isGuestRequester: (userId, transport) => auth.isGuestUser(userId, transport)
+  });
+
   // 离线积压结算冻结信号(#136 修法B):onMessage 在 connect() resolve 前
   // 就接好,初始同步的 replayed 积压先于「transports connected」进缓冲,旧
   // 5s 定时器会在未连接里开火、征询发不出去按忽略丢积压。信号在连接阶段
@@ -676,6 +1015,17 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     managementRoomAdoptionAllowed: () => startup.managementRoomAdoptionAllowed(),
     attachmentsLedger,
     reminders: reminderClock,
+    // /schedule 指令族与工具落地的同一对 store/clock,按消息绑定房间
+    // (spec #401)。
+    schedules: { store: scheduleStore, clock: scheduleClock },
+    // run 收尾释放任务的在途标记 —— no-overlap 规则的释放点;同一收尾也关掉
+    // 控制通道的 `current`,避免回合结束后还拿上一个房间当答案(spec #393)。
+    onRunSettled: (chatId) => {
+      turnRooms.settled(chatId);
+      scheduleClock.markRunFinished(chatId);
+    },
+    // 共享实例服务对象的 marker:只有真被送去 prompt 的消息才能搬它(评审 #387 第六轮)。
+    onRoomServed: markServingRoom,
     queueSnapshots,
     audit: auditLog,
     // /update 热更新(桥自更新 spec §8):编排器经 router 的 slashCommands
@@ -696,14 +1046,21 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   pmctl.onRoomRemoved = (roomId) => {
     const attachments = router.purgeRoomAttachments(roomId);
     const reminders = reminderClock.purgeRoom(roomId);
+    // 定时任务同批销账(spec #401):房间没了,它的节奏也没人兑现。
+    const tasks = scheduleStore.purgeRoom(roomId);
     // 队列快照同批销账(issue #115 阶段2):项目没了,「未执行」报告无人可投。
     queueSnapshots.remove(roomId);
-    if (attachments + reminders > 0) {
-      logger.info(`purged room state after project removal: ${attachments} attachment(s), ${reminders} reminder(s)`);
+    if (attachments + reminders + tasks > 0) {
+      logger.info(
+        `purged room state after project removal: ${attachments} attachment(s), ${reminders} reminder(s), ${tasks} scheduled task(s)`
+      );
     }
   };
 
   matrix?.onMessage((msg) => {
+    // 谁在这间房说话、共享进程正在服务哪间房 —— 调度器用它回答「这条任务是
+    // 谁定的」(「现在服务哪间房」改到真要 prompt 时才刷)(spec #401)。
+    noteSpeaker(msg);
     router.handleIncoming(msg).catch((err) => {
       logger.error("❌ message handling error:", errorMessage(err));
     });
@@ -833,6 +1190,20 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     releaseLock(layout.lockPath);
     process.exit(1);
   }
+  // spec #401: the scheduler arms only after the pi RPC is up — a row due inside the
+  // old window fired into a mailbox nobody had opened, recorded `sendFailed`, and spent
+  // the occurrence (review #387, round 6). `start()` derives from *now*, so starting
+  // later accounts more as missed and never replays a fire.
+  // 调度器(spec #401):先装钟(错过的一概跳过并汇成一行),再开信箱。
+  // 信箱自己听文件系统事件,再加一把兼顶扫 — — watcher 挂了也不会「工具
+  // 写了没人收」。
+  await scheduleClock.start().catch((err: unknown) => {
+    logger.warn(`schedule clock failed to start: ${errorMessage(err)}`);
+  });
+  scheduleInbox.start();
+  const scheduleDrainSweep = setInterval(() => scheduleInbox.drain(), 15_000);
+  scheduleDrainSweep.unref();
+
 
   // ---- crash guard (spec #247 票03) ---------------------------------------------
   // L1 全局兜底:未捕获异常/未处理 Promise 拒绝 → 记录死因 → 尽力向管理房

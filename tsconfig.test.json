@@ -5,6 +5,6 @@
     "rootDir": ".",
     "allowJs": true
   },
-  "include": ["src/**/*", "tests/**/*"],
+  "include": ["src/**/*", "tests/**/*", "extensions/**/*"],
   "exclude": ["node_modules", "dist"]
 }

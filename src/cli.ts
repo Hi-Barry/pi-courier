@@ -626,6 +626,24 @@ async function main(): Promise<void> {
     case "verify":
       await cmdVerify(rest);
       break;
+    case "send": {
+      const { runSendCommand } = await import("./control/send-cli.js");
+      process.exitCode = await runSendCommand(rest, {
+        stateFile: path.join(LAYOUT.stateDir, "control.json"),
+        env: process.env,
+        matrixConfigured: () => {
+          try {
+            const cfg = loadConfig();
+            return Boolean(cfg.matrix?.homeserverUrl && cfg.matrix?.accessToken);
+          } catch {
+            // An unreadable config is not evidence that sending is disabled;
+            // let the endpoint probe give the real answer.
+            return true;
+          }
+        },
+      });
+      break;
+    }
     case "update":
       await cmdUpdate();
       break;

@@ -98,6 +98,9 @@ export const COMMAND_REGISTRY: readonly CommandPolicy[] = [
   { name: "/togglereads", guest: "blocked", stage: "adminCommands" },
   // 主动外发(访客禁)
   { name: "/remind", guest: "blocked", stage: "slashCommands" },
+  // 定时任务(spec #401,访客禁:一次触发就是以创建者身份往房间会话里
+  // 注入一段提示词 —— 比 /remind 重得多,访客不得代房间定节奏)。
+  { name: "/schedule", guest: "blocked", stage: "slashCommands" },
   // MCP 服务器管理(spec #246,访客禁:配 MCP = 给 agent 加工具/外发通道,
   // add 还能带 --env 密钥)。审计不经本表 —— 事件按真实结果由命令层经
   // ctx.audit 缝上报(mcp.add/remove/login/logout),这里只拦访客。

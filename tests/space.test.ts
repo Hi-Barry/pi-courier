@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { resolveLayout } from "../src/paths";
+import { pinTempLayout } from "./helpers";
 import { AVATAR_POOL_SIZE, AVATAR_SET_VERSION, nameHash, readAvatarBundled } from "../src/space-identity";
 import { poolFilesForProjects } from "../src/room-branding";
 import type { MsgBridgeConfig } from "../src/types";
@@ -40,7 +40,7 @@ describe("space ensure", () => {
     const config = await import("../src/config");
     // CI 上 vi.doMock("os") 对 src/config 内部 import 不生效(见 src/config.ts
     // 布局缝注释),显式钉布局才能保证 update() 只写临时目录(issue #383)。
-    config.setRuntimeLayoutForTests(resolveLayout({ platform: process.platform, homedir: tmpDir, env: {} }), tmpDir);
+    pinTempLayout(config, tmpDir);
     const space = await import("../src/space-topology");
     // The dynamically imported graph holds its own logger instance — return
     // it so warn-spies observe the same object the space modules write through.
@@ -926,7 +926,7 @@ describe("invite-once idempotency (issue #62 — already in the room)", () => {
     const config = await import("../src/config");
     // CI 上 vi.doMock("os") 对 src/config 内部 import 不生效(见 src/config.ts
     // 布局缝注释),显式钉布局才能保证 update() 只写临时目录(issue #383)。
-    config.setRuntimeLayoutForTests(resolveLayout({ platform: process.platform, homedir: tmpDir, env: {} }), tmpDir);
+    pinTempLayout(config, tmpDir);
     const space = await import("../src/space-topology");
     const loggerModule = await import("../src/logger");
     return { config, space, loggerModule };

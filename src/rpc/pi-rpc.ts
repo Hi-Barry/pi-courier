@@ -52,6 +52,14 @@ export interface PiRpcOptions {
   cwd?: string;
   /** Extra CLI args, e.g. ["--session-dir", "/path"] */
   args?: string[];
+  /**
+   * Bridge-computed environment for this child (spec #401: the scheduler tells a
+   * process which inbox file is its own). Merged **after** the guard's blanking
+   * pass, because `guardEnvironment` blanks every inherited key, so the order is
+   * load-bearing — as is the fact that no value here comes from the caller's own
+   * environment.
+   */
+  env?: Record<string, string>;
   /** Project label for tagged log lines (multi-project mode; spec #34). */
   label?: string;
   /** 出网代理配置(spec #201 票 #204):派生 pi 子进程时在 spawn 点现算
@@ -447,6 +455,8 @@ export class PiRpc {
     }
 
     const cliPath = this.options.cliPath ?? (await PiRpc.resolveCliPath());
+    // 调度器的逐实例环境(桥自己算,绝不继承):见 `PiRpcOptions.env`。
+    const childEnv = this.options.env;
     // Fail with a human-readable message instead of pi's SyntaxError from a
     // missing Node 22 builtin (pi 1.0+ hard-requires Node >=22.19). This must
     // run BEFORE the dynamic import below — on Node <22.19 importing the pi
@@ -460,8 +470,9 @@ export class PiRpc {
       args: this.options.args,
       // 无代理时键都不出现:上游 spawn 以 {...process.env, ...options.env}
       // 合成子进程环境,少传 env 即与旧版逐键一致(现状直连)。护栏环境与代理
-      // 环境在此合并(护栏变量为护栏独有,两者键不相交)。
-      ...(proxyEnv || guardEnv ? { env: { ...proxyEnv, ...guardEnv } } : {}),
+      // 环境在此合并(护栏变量为护栏独有,两者键不相交);调度器的逐实例变量
+      // 最后并入 —— 护栏「清空继承项」不会抹掉桥自己算的值(spec #401)。
+      ...(proxyEnv || guardEnv || childEnv ? { env: { ...proxyEnv, ...guardEnv, ...childEnv } } : {}),
     });
 
     await client.start();
