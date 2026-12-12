@@ -67,7 +67,7 @@ describe("PmctlController", () => {
         suspendedRooms.add(roomId);
         return "suspended" as const;
       }),
-      resumeProject: vi.fn().mockImplementation((roomId: string) => {
+      resumeProject: vi.fn().mockImplementation(async (roomId: string) => {
         suspendedRooms.delete(roomId);
       }),
       isRoomBusy: vi.fn().mockResolvedValue(undefined),

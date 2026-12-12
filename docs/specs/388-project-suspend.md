@@ -20,7 +20,7 @@
 3. **挂起状态只在内存**(in-memory `Set<roomId>`),不落盘:桥重启后本就没有任何项目进程,状态自然坍缩为"未启动" —— 无需持久化,也没有迁移。
 4. `/pmctl list` 第三状态:`⏸️ suspended`(已挂起),与"未启动"区分 —— 操作员能看见"这是我停的,不是坏了"。
 5. **忙时拒绝、且与停止原子**(评审细节 2 + PR #392 评审阻塞项 2):房间有回合在跑(`isStreaming`)或队列非空(`pendingMessageCount > 0`)时,suspend **拒绝并明确回执**("回合进行中 —— 请等待或先 /stop"),绝不静默杀死正在生成的回答和排队消息。状态读不出来时按忙处理(安全侧)。busy 检查与 stop 共用同一把挂起锁(`suspendProjectIfIdle`:先占 `suspending` 门、再在门内读状态)—— 检查与停止之间不存在可被消息钻入的缝隙。
-6. **suspend 与 spawn 串行**(评审细节 1 + PR #392 评审阻塞项 1):挂起进行中(stop 未返回)到达的房间消息,`getProjectRpc` 先 await 房间级"suspending" promise 再 spawn —— 否则自动拉起场景下会出现在同一 session dir 上双进程的竞态。手动 suspend 也走同一串行门。重叠的 suspend 调用(双命令并发、未来的自动挂起定时器)复用同一在途门,不互相覆盖;所有清理只删自己拥有的条目(ownership guard)。
+6. **suspend 与 spawn 串行**(评审细节 1 + PR #392 评审阻塞项 1):挂起进行中(stop 未返回)到达的房间消息,`getRpcForRoom` 先 await 房间级"suspending" promise 再重新读绑定并 spawn —— 否则自动拉起场景下会出现在同一 session dir 上双进程的竞态。手动 suspend 也走同一串行门。重叠的 suspend 调用(双命令并发、未来的自动挂起定时器)复用同一在途门,不互相覆盖;所有清理只删自己拥有的条目(ownership guard)。
 7. **resume**:只清挂起标记,**不主动拉起** —— 回到懒启动路径,与从未挂起的项目一致;幂等。
 
 PR2(`idleSuspendMinutes` 自动挂起)不在本 PR 范围;但第 5、6 条的 busy 检测与串行门是它复用的地基。

@@ -535,9 +535,9 @@ export class ProjectManager {
   /** The gated decision itself — only ever called through the gate. The
    *  marker is set HERE, at decision time inside the gate (blocking item 2):
    *  if /pmctl rm or /pmctl resume lands while the stop is still unwinding,
-   *  their marker writes are ordered AFTER this one by the same gate in
-   *  getRpcForRoom/removeProject, so "removed" and "resumed" always win
-   *  over an in-flight suspension. */
+   *  their marker deletes are ordered AFTER this one by the same gate in
+   *  getRpcForRoom/removeProject/resumeProject, so "removed" and "resumed"
+   *  always win over an in-flight suspension. */
   private async decideAndSuspend(roomId: string): Promise<"suspended" | "busy"> {
     // Generation captured at GATE ENTRY (blocking item 2): a stopAll() that
     // lands while this decision unwinds bumps the generation synchronously,
@@ -565,8 +565,23 @@ export class ProjectManager {
   /** Clear a room's suspension marker (issue #388, `/pmctl resume`). Does
    *  not spawn anything: a resumed room without a process is simply back on
    *  the lazy "next message starts it" path, exactly like a project that was
-   *  never suspended. */
-  resumeProject(roomId: string): void {
+   *  never suspended.
+   *
+   *  Async (review round 3, blocking item 1): resume JOINS the suspension
+   *  gate before deleting the marker — a synchronous delete could land
+   *  before an in-flight suspension has decided, deleting a marker that
+   *  does not exist yet, and the late decision would then re-add it: the
+   *  room would stay suspended after resume already said "resumed". */
+  async resumeProject(roomId: string): Promise<void> {
+    const suspending = this.suspending.get(roomId);
+    if (suspending) {
+      try {
+        await suspending;
+      } catch {
+        // A failed suspension still gets its marker cleaned below — resume
+        // never loses to a crashed stop.
+      }
+    }
     this.suspended.delete(roomId);
   }
 
@@ -619,7 +634,10 @@ export class ProjectManager {
           } ${entry.workdir})`
         );
       await this.stopWithWarn(running);
-      this.projectRpcs.delete(roomId);
+      // Ownership guard (review round 3, blocking item 2): delete only the
+      // instance this stop captured — a released gate can let a fresh spawn
+      // slip in before this continuation runs; never drop what you do not own.
+      if (this.projectRpcs.get(roomId) === running) this.projectRpcs.delete(roomId);
     }
   }
 
@@ -643,7 +661,9 @@ export class ProjectManager {
     if (old) {
       logger.withLabel(old.label).info(`🛑 project pi process stopped (/pmctl mv changed workdir; next message starts in the new directory)`);
       await this.stopWithWarn(old);
-      this.projectRpcs.delete(roomId);
+      // Ownership guard (review round 3, blocking item 2): same as rm/guard —
+      // never delete an instance a released-gate respawn replaced.
+      if (this.projectRpcs.get(roomId) === old) this.projectRpcs.delete(roomId);
     }
   }
 

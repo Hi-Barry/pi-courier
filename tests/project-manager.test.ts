@@ -728,9 +728,10 @@ describe("ProjectManager.suspendProjectIfIdle", () => {
     (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);
     const suspending = pm.suspendProjectIfIdle("!a:s");
     await Promise.resolve();
-    // rm lands while the suspension's stop is still unwinding; it joins the
-    // same gate, so its binding delete + marker delete are ordered AFTER the
-    // suspension's decision — nothing can re-add the marker afterwards.
+    // rm lands while the suspension's stop is still unwinding. Its binding
+    // delete + marker delete happen synchronously at ENTRY (before joining
+    // the gate), so every post-gate continuation — the suspension's late
+    // marker-add included — sees the removal; nothing can re-add the marker.
     const rm = pm.removeProject("!a:s");
     await Promise.resolve();
     release();
@@ -794,6 +795,38 @@ describe("ProjectManager.suspendProjectIfIdle", () => {
     expect(after).toBe(rpcs[1]);
     expect(spawnOpts[1].cwd).toBe("/w/new");
     expect(store.get().projects!["!a:s"].workdir).toBe("/w/new");
+    // Review round 3, blocking item 2: mv's late entry-delete must not have
+    // dropped the fresh instance the released gate let spawn (ownership
+    // guard) — the map still holds it, so no double-spawn on the next message.
+    expect(pm.isRunning("!a:s")).toBe(true);
+    expect(pm.isSuspended("!a:s")).toBe(false);
+  });
+
+  // Review round 3, blocking item 1: resume joins the gate — it must never
+  // lose to an in-flight suspension still writing its marker.
+  it("resume during an in-flight suspend: the marker stays deleted once resume resolves", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
+    // The suspension's stop hangs — the race window is open.
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);
+    const suspending = pm.suspendProjectIfIdle("!a:s");
+    await Promise.resolve();
+    // Resume arrives while the stop is still unwinding — it waits on the
+    // same gate instead of deleting a marker that does not exist yet.
+    const resume = pm.resumeProject("!a:s");
+    await Promise.resolve();
+    expect(pm.isSuspending("!a:s")).toBe(true);
+    release();
+    expect(await suspending).toBe("suspended"); // the owner decided "suspended"
+    await resume;
+    // Resume resolved AFTER the suspension's marker write: the room is NOT
+    // suspended — the operator's "resumed" receipt matches the world.
+    expect(pm.isSuspended("!a:s")).toBe(false);
+    expect(pm.isRunning("!a:s")).toBe(false); // stopped by the suspension
   });
 
   it("stopAll during an in-flight suspend: the wipe wins, no marker re-added", async () => {
