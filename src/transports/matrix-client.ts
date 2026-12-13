@@ -185,10 +185,12 @@ export function createMatrixClient(config: MatrixClientConfig, paths?: MatrixSto
       cryptoProvider = new RustSdkCryptoStorageProvider(paths.cryptoDir, RustSdkCryptoStoreType.Sqlite);
       logger.info("[Matrix] E2EE crypto storage enabled (Rust/SQLite)");
     } catch (err) {
-      // Degrade ONLY on the expected failure — the native binding failing to
-      // load (missing download, ABI mismatch). Anything else is a deployment
-      // problem that must fail loudly instead of silently turning E2EE off
-      // while the owner believes the bot is encrypted (audit fix).
+      // The Rust binding is loaded by matrix-bot-sdk at import time, so a
+      // missing .node file normally fails before this factory runs; this catch
+      // covers storage construction (SQLite open/permission) and any lazily
+      // surfaced native-load error. Degrade only on the expected failure —
+      // anything else is a deployment problem that must fail loudly instead of
+      // silently turning E2EE off while the owner believes the bot is encrypted.
       if (isNativeLoadFailure(err)) {
         logger.error("[Matrix] E2EE crypto native binding failed to load, continuing WITHOUT encryption:", errorMessage(err));
       } else {

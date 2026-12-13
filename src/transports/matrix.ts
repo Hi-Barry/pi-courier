@@ -295,6 +295,8 @@ export class MatrixProvider {
     }
     if (!text?.trim()) return "";
 
+    // A bridge without crypto must not put plaintext into an encrypted room.
+    await this.assertSendable(chatId);
     const { body, formattedBody } = formatForMatrix(text);
     // 点名只在这一处入站出站链(spec #364):正文里带不带 `@user:server` 是
     // 调用方的事,这里只补上触发通知的结构化字段。
@@ -332,6 +334,14 @@ export class MatrixProvider {
     if (!this.client) throw new Error("Matrix client not connected");
     if (!this.client.getOrCreateDm) throw new Error("DM resolution is unavailable in this client");
     const roomId = await this.client.getOrCreateDm(userId);
+    // The SDK can return an existing DM the bot has left; adding that to the
+    // join cache would make the control channel's target_not_joined guard pass
+    // and only fail after the file was uploaded. Verify membership first.
+    try {
+      await this.client.getJoinedRoomMembers(roomId);
+    } catch {
+      throw new Error(`DM room ${roomId} is not joined by the bot`);
+    }
     this.joinedRooms.add(roomId);
     return roomId;
   }
@@ -411,6 +421,8 @@ export class MatrixProvider {
       throw new Error("Matrix client not connected");
     }
 
+    // Same guard as sendMessage: an edit is a full plaintext event too.
+    await this.assertSendable(chatId);
     const { body, formattedBody } = formatForMatrix(text);
 
     return this.enqueueSend(chatId, () => {
@@ -660,7 +672,9 @@ export class MatrixProvider {
         memberCount = (await this.client!.getJoinedRoomMembers(roomId)).length;
         this.roomMemberCount.set(roomId, memberCount);
       } catch {
-        // 查询失败沿用缓存(fail 路径照旧走下方未定义重试/兜底)
+        // The cached 2 was poisoned by an earlier eventual-consistency read.
+        // Do not keep trusting it: fall through to the fail-closed retry below.
+        memberCount = undefined;
       }
     }
     if (memberCount === undefined) {
