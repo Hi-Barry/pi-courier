@@ -51,6 +51,24 @@ export function matchesTrustedEntry(revokeId: string, entry: string): boolean {
 }
 
 /**
+ * Whether two ledger entries name the same user in any supported spelling.
+ * `/revoke` must delete every form: the same person can exist as a bare legacy
+ * entry and as a transport-namespaced entry at once, and leaving one behind
+ * means the revoke reported success while trust survives. A bare form matches
+ * a namespaced entry with the same native segment; two namespaced entries only
+ * match when the transport is the same.
+ */
+export function sameUserIdentity(a: string, b: string): boolean {
+  if (a === b) return true;
+  const ma = NAMESPACED_ENTRY.exec(a);
+  const mb = NAMESPACED_ENTRY.exec(b);
+  const na = ma ? ma[2]! : a;
+  const nb = mb ? mb[2]! : b;
+  if (na !== nb) return false;
+  return ma === null || mb === null || ma[1] === mb[1];
+}
+
+/**
  * 管理员匹配(统一规则,含存量兼容):config 的 adminUserId 规范上是
  * namespaced 形式;极早期部署存过裸 ID — 双形式比较作为显式命名的兼容
  * 规则保留(替代 isAdminUser 里无名的 `||` 兜底)。

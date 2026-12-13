@@ -816,11 +816,13 @@ export interface PresetProblem {
 export function presetProblems(cfg: MsgBridgeConfig): PresetProblem[] {
   const problems: PresetProblem[] = [];
   for (const [roomId, entry] of Object.entries(cfg.projects ?? {})) {
-    const model = entry.model?.trim();
+    // Hand-edited JSON can put a number/object here; validation must report,
+    // not throw (the startup path calls this without a try/catch).
+    const model = typeof entry.model === "string" ? entry.model.trim() : undefined;
     if (model && !parseModelRef(model)) {
       problems.push({ path: `projects.${roomId}:model`, code: "modelRef", value: model });
     }
-    const level = entry.thinkingLevel?.trim();
+    const level = typeof entry.thinkingLevel === "string" ? entry.thinkingLevel.trim() : undefined;
     if (level && !(THINKING_LEVELS as readonly string[]).includes(level)) {
       problems.push({ path: `projects.${roomId}:thinkingLevel`, code: "thinkingLevel", value: level });
     }

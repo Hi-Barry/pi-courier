@@ -854,7 +854,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   const updateProxyEnv = proxyChildEnv(proxySettings);
   const updateOrchestrator = new UpdateOrchestrator({
     pendingUpdate: pendingUpdateStore,
-    upgrade: () => runUpgrade({ envOverrides: updateProxyEnv }),
+    upgrade: (_from, _to, hooks) => runUpgrade({ envOverrides: updateProxyEnv, onProgress: hooks?.onProgress }),
   });
 
   // ---- audit log (issue #124):敏感动作的追加式证据 ----------------------------

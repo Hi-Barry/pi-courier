@@ -56,8 +56,11 @@ export async function elevateTrustedUsersInRoom(
       const mxid = nativeMxid(namespaced);
       const current = users[mxid];
       if (typeof current === "number" && current >= TRUSTED_POWER_LEVEL) continue;
-      await roomOps.setUserPowerLevel(roomId, mxid, TRUSTED_POWER_LEVEL);
+      // Book BEFORE the write: the write may have taken effect on the server
+      // and still reject (timeout/disconnect). Booking only on success left
+      // that user at PL100 but invisible to the demotion pass forever.
       elevated.push(namespaced);
+      await roomOps.setUserPowerLevel(roomId, mxid, TRUSTED_POWER_LEVEL);
     }
   } finally {
     if (elevated.length > 0) {

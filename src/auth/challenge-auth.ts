@@ -13,7 +13,7 @@
 import { randomInt } from "node:crypto";
 import { errorMessage } from "../errors.js";
 import { t } from "../i18n/index.js";
-import { matchesAdmin, matchesTrustedEntry, namespacedId } from "../identity.js";
+import { matchesAdmin, namespacedId, sameUserIdentity } from "../identity.js";
 import type { ChannelMode } from "../types.js";
 
 interface ChallengeData {
@@ -214,21 +214,18 @@ export class ChallengeAuth {
     this.channelAuth.delete(chatId);
   }
 
-  /** Revoke trust. Matching rule single-sourced in identity.ts
-   *  (exact first, then native-segment match for recognized
-   *  transport-prefixed entries; no suffix matches on bare entries). */
+  /** Revoke trust. Matching rule single-sourced in identity.ts: every spelling
+   *  of the same user is removed (bare legacy entry + transport-namespaced
+   *  entry), so a reported revoke cannot leave one form trusted. */
   revokeUser(revokeId: string): boolean {
-    if (this.trustedUsers.has(revokeId)) {
-      this.trustedUsers.delete(revokeId);
-      return true;
-    }
-    for (const id of this.trustedUsers) {
-      if (matchesTrustedEntry(revokeId, id)) {
+    let removed = false;
+    for (const id of [...this.trustedUsers]) {
+      if (sameUserIdentity(revokeId, id)) {
         this.trustedUsers.delete(id);
-        return true;
+        removed = true;
       }
     }
-    return false;
+    return removed;
   }
 
   /**

@@ -79,6 +79,7 @@ describe("validateProjectLabel", () => {
     // 时,path.basename(undefined) 会把整条 /pmctl 消息炸掉
     expect(projectLabelOf({ name: "alpha", workdir: "/x/y" })).toBe("alpha");
     expect(projectLabelOf({ workdir: "/x/y" })).toBe("y");
+    expect(projectLabelOf({ name: 42, workdir: "/x/y" } as never)).toBe("y");
     expect(projectLabelOf({} as never)).toBe("");
     expect(projectLabelOf({ name: "  ", workdir: undefined } as never)).toBe("");
   });

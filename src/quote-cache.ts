@@ -26,6 +26,8 @@ export interface QuoteCache {
 
 /** Ring capacity per room; beyond this the oldest messages fall out. */
 export const MAX_ENTRIES_PER_ROOM = 50;
+/** Bound the number of rooms remembered (oldest room evicted first). */
+export const MAX_ROOMS = 500;
 
 /** Excerpt cap: enough context to identify a message, small enough for a prompt prefix. */
 export const EXCERPT_MAX_CHARS = 200;
@@ -49,6 +51,13 @@ export function createQuoteCache(): QuoteCache {
       if (!room) {
         room = new Map();
         rooms.set(roomId, room);
+        // Bound the room dimension too: the cache is per-room FIFO, but the
+        // room map itself used to grow with every room ever seen.
+        while (rooms.size > MAX_ROOMS) {
+          const oldestRoom = rooms.keys().next().value;
+          if (oldestRoom === undefined) break;
+          rooms.delete(oldestRoom);
+        }
       }
       room.delete(eventId);
       room.set(eventId, entry);

@@ -54,6 +54,22 @@ async function fetchWithTimeout(
   }
 }
 
+/** Read a response body under the same 5 s cap as the request: a server that
+ *  sends headers and then stalls must not hang the doctor forever. */
+async function readJsonWithin(response: Response, ms: number): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      response.json(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("response body read timed out")), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** 区分超时(⏭️)、主动跳过(⏭️)与立即失败(❌/⚠️)的统一结果构造。
  *  skip 与 timeout 同为 ⏭️,但文案由调用方给:超时是「等了 N 秒没响应」,
  *  「未配置目标」与「配置非法」一个请求都没发,不能套超时模板(评审发现:
@@ -108,7 +124,7 @@ export function checkGroupE(ctx: DoctorContext): DoctorCheckEntry[] {
       if (res.ok) {
         let userId = "";
         try {
-          const body = (await res.json()) as { user_id?: string };
+          const body = (await readJsonWithin(res, NETWORK_TIMEOUT_MS)) as { user_id?: string };
           userId = typeof body.user_id === "string" ? body.user_id : "";
         } catch {
           // 响应体解析失败仍算通(200 即凭据有效)

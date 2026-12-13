@@ -70,7 +70,7 @@ interface Call {
  * 假服务端:记录每次调用,按 url 尾巴决定回什么。`uiaa` 让写请求先要一次
  * user-interactive auth,`rejectSignatures` 让签名上传被拒。
  */
-function makeFetch(scenario: { uiaa?: boolean; signatureStatus?: number; deviceIds?: string[]; withIdentity?: boolean; signingStatusByMethod?: Record<string, number>; signDevicesWith?: string; queryStatus?: number; bodylessSigning?: boolean; uiaaFlows?: string[][] } = {}) {
+function makeFetch(scenario: { uiaa?: boolean; signatureStatus?: number; signatureFailures?: boolean; deviceIds?: string[]; withIdentity?: boolean; signingStatusByMethod?: Record<string, number>; signDevicesWith?: string; queryStatus?: number; bodylessSigning?: boolean; uiaaFlows?: string[][] } = {}) {
   const calls: Call[] = [];
   const fetchStub = (async (url: string, init?: RequestInit) => {
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : undefined;
@@ -110,6 +110,9 @@ function makeFetch(scenario: { uiaa?: boolean; signatureStatus?: number; deviceI
     }
     if (String(url).endsWith("/keys/signatures/upload")) {
       const status = scenario.signatureStatus ?? 200;
+      if (status === 200 && scenario.signatureFailures) {
+        return respond(200, { failures: { [USER]: { PICOURIERDEVAAAAAA: "M_INVALID_SIGNATURE" } } });
+      }
       return respond(status, status === 200 ? { error: null } : { errcode: "M_INVALID_SIGNATURE", error: "signature does not verify" });
     }
     return respond(404, { errcode: "M_UNRECOGNIZED", error: "no such endpoint" });
@@ -318,6 +321,12 @@ describe("设备签名", () => {
     const rejected = await uploadDeviceSignature({ fetch: bad.fetchStub, homeserver: HS, accessToken: TOKEN, userId: USER, deviceId: "PICOURIERDEVAAAAAA", signedDoc: doc });
     expect(rejected.ok).toBe(false);
     expect(rejected.error).toContain("signature does not verify");
+
+    // 200 + failures: the per-device rejection lives in the body, not the status.
+    const partial = makeFetch({ signatureFailures: true });
+    const rejected200 = await uploadDeviceSignature({ fetch: partial.fetchStub, homeserver: HS, accessToken: TOKEN, userId: USER, deviceId: "PICOURIERDEVAAAAAA", signedDoc: doc });
+    expect(rejected200.ok).toBe(false);
+    expect(rejected200.error).toContain("M_INVALID_SIGNATURE");
   });
 
   it("fetchOwnDevices 只取本账号那一份,且用映射形式的请求体", async () => {
