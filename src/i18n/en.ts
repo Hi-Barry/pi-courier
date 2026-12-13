@@ -499,6 +499,7 @@ const en: Record<MessageKey, string> = {
   "collab.claim.card":
     "🤝 Claim invite: room {room} invited this bot to collaborate on \"{name}\".\n📦 Repo: {url}\n📁 Target dir: {dir}\n✅ Confirm: /pmctl claim {index} ｜ 📁 Alt dir: /pmctl claim {index} <subdir> ｜ ❌ Reject: /pmctl claim reject {index}",
   "collab.claim.none": "No pending collaboration invites.",
+  "collab.claim.alreadyBound": "❌ This room is already bound to project \"{name}\"; run /pmctl unbind before claiming.",
   "collab.claim.listHeader": "📋 Pending invites ({count}):",
   "collab.claim.listItem": "#{index} room {room} · project \"{name}\"\n   📦 {url}\n   📁 {dir}",
   "collab.claim.indexOOB": "❌ Invalid index (1-{max}).",

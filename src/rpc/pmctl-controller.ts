@@ -636,6 +636,18 @@ export class PmctlController {
     }
 
     const label = path.basename(workdir.replace(/[/\\]+$/, "")) || roomId;
+    // The label becomes the operator's only handle for rm/guard/mv; validate it
+    // like /pmctl new and /pmctl rename (a whitespace/duplicate basename would
+    // make `findProject` resolve the wrong room).
+    const existingLabel = existing ? projectLabelOf(existing) : undefined;
+    const labelError = validateProjectLabel(
+      label,
+      this.currentLabels().filter((candidate) => candidate !== existingLabel)
+    );
+    if (labelError) {
+      await reply(labelError);
+      return;
+    }
     if (existing) {
       await this.opts.projectManager.updateProjectWorkdir(roomId, workdir);
     } else {
@@ -1032,6 +1044,14 @@ export class PmctlController {
       const pathError = this.win32WorkdirError(resolvedWorkdir);
       if (pathError) {
         await reply(pathError);
+        return;
+      }
+      // A claim must not overwrite an existing binding: registerProject would
+      // replace workdir/sessionDir/guard/presets and leave the old process
+      // running in the old cwd. Refuse and let the owner unbind first.
+      const bound = this.opts.projectManager.listProjects().find(([id]) => id === pending.roomId)?.[1];
+      if (bound) {
+        await reply(t("collab.claim.alreadyBound", { name: projectLabelOf(bound) }));
         return;
       }
       // guest 绑定:mode=guest 持久化(spec #299 决定2);会话目录按绑定事件解析(票01)。

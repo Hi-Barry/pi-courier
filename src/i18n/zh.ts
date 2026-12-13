@@ -488,6 +488,7 @@ const zh = {
   "collab.claim.card":
     "🤝 认领邀请:房间 {room} 邀请本 bot 协作项目「{name}」。\n📦 仓库:{url}\n📁 目标目录:{dir}\n✅ 确认:/pmctl claim {index} ｜ 📁 换目录:/pmctl claim {index} <子目录> ｜ ❌ 拒绝:/pmctl claim reject {index}",
   "collab.claim.none": "当前没有待认领的协作邀请。",
+  "collab.claim.alreadyBound": "❌ 该房间已绑定项目「{name}」;请先 /pmctl unbind 再认领。",
   "collab.claim.listHeader": "📋 待认领邀请({count}):",
   "collab.claim.listItem": "#{index} 房间 {room} · 项目「{name}」\n   📦 {url}\n   📁 {dir}",
   "collab.claim.indexOOB": "❌ 序号无效(1-{max})。",
