@@ -72,9 +72,68 @@ export function lockIsStale(lockPath: string): boolean {
   return processIsGone(existing.pid);
 }
 
+/** 接管互斥文件的后缀与陈旧窗口:持有者崩溃后,超过该年龄的接管文件可被
+ *  下一个接管者清理,避免接管通道自身永久卡死。 */
+const TAKEOVER_SUFFIX = ".takeover";
+const TAKEOVER_STALE_MS = 5_000;
+
+function takeoverPath(lockPath: string): string {
+  return `${lockPath}${TAKEOVER_SUFFIX}`;
+}
+
+/** 串行化「判陈旧 → unlink」:只有拿到 `${lock}.takeover` 的进程能删陈旧锁,
+ *  两个并发接管者因此不会都成功。返回接管文件路径,拿不到返回 null。 */
+function tryAcquireTakeover(lockPath: string): string | null {
+  const takeover = takeoverPath(lockPath);
+  const content = `${process.pid}:${instanceId}`;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      fs.writeFileSync(takeover, content, { mode: 0o600, flag: "wx" });
+      return takeover;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code !== "EEXIST") return null;
+      try {
+        const stat = fs.statSync(takeover);
+        if (Date.now() - stat.mtimeMs <= TAKEOVER_STALE_MS) return null;
+        fs.unlinkSync(takeover); // the previous holder crashed mid-takeover
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function releaseTakeover(takeover: string): void {
+  try {
+    fs.unlinkSync(takeover);
+  } catch {
+    // already gone — the lock protocol only needs one holder to succeed
+  }
+}
+
+/**
+ * 删除一个仍然陈旧的锁,并在接管互斥下完成「复查 → unlink」。桥的 acquire
+ * 路径与 doctor 的 D3 修复共用这一入口:复查与 unlink 之间不再有窗口让新实例
+ * 接管后被删掉。
+ */
+export function removeStaleLock(lockPath: string): boolean {
+  if (!fs.existsSync(lockPath)) return false;
+  const takeover = tryAcquireTakeover(lockPath);
+  if (!takeover) return false;
+  try {
+    if (!fs.existsSync(lockPath) || !lockIsStale(lockPath)) return false;
+    fs.unlinkSync(lockPath);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    releaseTakeover(takeover);
+  }
+}
+
 /** 取单实例锁(持有声明写在注入的 lockPath)。同进程重入幂等;活锁不偷。 */
-export function acquireLock(lockPath: string): boolean {
-  // Layer 1: same-process guard — reject when a different owner instance in
+export function acquireLock(lockPath: string): boolean {  // Layer 1: same-process guard — reject when a different owner instance in
   // this process already holds the connection.
   if (g.__msgBridgeConnected && g.__msgBridgeOwner !== instanceId) {
     return false;
@@ -100,11 +159,9 @@ export function acquireLock(lockPath: string): boolean {
         existing.pid === process.pid ||
         processIsGone(existing.pid);
       if (!takeover) return false; // a live competitor holds the lock
-      try {
-        fs.unlinkSync(lockPath);
-      } catch {
-        // already gone — someone else's takeover, re-race below
-      }
+      // The re-check and unlink happen under the takeover mutex: a new instance
+      // that acquired the lock after our first read is never removed.
+      if (!removeStaleLock(lockPath)) return false;
       try {
         fs.writeFileSync(lockPath, content, { mode: 0o600, flag: "wx" });
       } catch (err2) {

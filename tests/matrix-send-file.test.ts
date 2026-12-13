@@ -111,6 +111,16 @@ describe("MatrixProvider.sendFile", () => {
     expect(client.sendMessage).not.toHaveBeenCalled();
   });
 
+  it("加密房间但没有 crypto 时 sendMessage/editMessage 也拒绝明文", async () => {
+    const { provider, client } = makeProvider();
+    client.getRoomStateEvent.mockResolvedValue({ algorithm: "m.megolm.v1.aes-sha2" });
+    await provider.connect();
+
+    await expect(provider.sendMessage(ROOM, "hi")).rejects.toBeInstanceOf(EncryptedRoomUnsupportedError);
+    await expect(provider.editMessage(ROOM, "$m", "hi")).rejects.toBeInstanceOf(EncryptedRoomUnsupportedError);
+    expect(client.sendMessage).not.toHaveBeenCalled();
+  });
+
   it("读不到房间加密状态时也保守拒绝，不猜成明文", async () => {
     const { provider, client } = makeProvider();
     client.getRoomStateEvent.mockRejectedValue(new Error("network down"));

@@ -45,6 +45,15 @@ function selfManagedDirResult(
       nextStep: "pi-courier doctor --fix",
     };
   }
+  if (!fs.statSync(dir).isDirectory()) {
+    return {
+      id,
+      group: "D",
+      severity: "warn",
+      summary: t("doctor.d.dirNotDirectory", { dir }),
+      detail: dir,
+    };
+  }
   if (platform === "win32") {
     // libuv 报不出 POSIX mode(与 C3 同理由);存在性已确认,权限 ⏭️
     return {

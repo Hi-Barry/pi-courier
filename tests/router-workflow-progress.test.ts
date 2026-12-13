@@ -98,6 +98,29 @@ describe("工作流进度活卡(真机 fixture 喂 handleEvent 缝)", () => {
     expect(text).toContain("💡 可直接用自然语言操控工作流"); // 尾注 zh 表锚
   });
 
+  it("①b 首卡在途时第二快照等开卡后编辑,不再开第二张", async () => {
+    vi.useFakeTimers();
+    const fx = await makeWfFixture();
+    let release!: () => void;
+    fx.sendLiveCard.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          release = () => resolve("$card-1");
+        })
+    );
+    const first = twoPhase()[0]!;
+    const runId = (first.data as { runId: string }).runId;
+    fx.router.handleEvent(wire(first), fx.rpc);
+    fx.router.handleEvent(wire(withRunId(twoPhase()[1]!, runId)), fx.rpc);
+    await tick(0);
+    expect(fx.sendLiveCard).toHaveBeenCalledTimes(1);
+
+    release();
+    await tick(0);
+    expect(fx.sendLiveCard).toHaveBeenCalledTimes(1);
+    expect(fx.editReply).toHaveBeenCalledTimes(1);
+  });
+
   it("② 后续快照节流:间隔内不编辑,超过间隔正常编辑", async () => {
     vi.useFakeTimers();
     const fx = await makeWfFixture();

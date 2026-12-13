@@ -56,6 +56,8 @@ describe('parseLocaleValue', () => {
     expect(parseLocaleValue('')).toBeNull();
     expect(parseLocaleValue('C')).toBeNull();
     expect(parseLocaleValue('POSIX')).toBeNull();
+    expect(parseLocaleValue('C.UTF-8')).toBeNull();
+    expect(parseLocaleValue('POSIX.UTF-8')).toBeNull();
     expect(parseLocaleValue('  ')).toBeNull();
   });
 });

@@ -37,14 +37,18 @@ export interface McpAddScan {
 /** 把一个值与其拆分形态都收进脱敏名单:整串 + 首个分隔符之后的值部分
  *  (原样与 trim 两种形态)。pi 的报错可能只引用值部分、回显也可能丢了
  *  前导空格,只遮整串会漏(spec #246 回执安全纪律)。 */
+/** Values shorter than this are too ambiguous to redact globally (`--env
+ *  DEBUG=1` would turn every "1", including exit codes, into "***"). */
+const SECRET_MIN_LEN = 8;
+
 function pushSecretFragments(secrets: string[], value: string, separator: string): void {
-  secrets.push(value);
+  if (value.length >= SECRET_MIN_LEN) secrets.push(value);
   const at = value.indexOf(separator);
   if (at < 0) return;
   const rest = value.slice(at + 1);
-  if (rest.length > 0) secrets.push(rest);
+  if (rest.length >= SECRET_MIN_LEN) secrets.push(rest);
   const trimmed = rest.trim();
-  if (trimmed.length > 0 && trimmed !== rest) secrets.push(trimmed);
+  if (trimmed.length >= SECRET_MIN_LEN && trimmed !== rest) secrets.push(trimmed);
 }
 
 /** 按空格形态的同一规则把一个 flag 的值收进脱敏名单(--env/--header 拆分
@@ -65,6 +69,7 @@ function collectValueSecrets(secrets: string[], token: string, value: string): v
     pushSecretFragments(secrets, value, ":");
   } else if (token === "--oauth-client-secret") {
     // 整个值就是密钥本体,无子结构可切(工单 sec-mcp-secret-redaction)。
+    // It is explicitly a secret, so redact even a short value.
     secrets.push(value);
   }
 }
@@ -79,10 +84,13 @@ export function scanMcpAddArgv(argv: readonly string[]): McpAddScan {
   let name: string | undefined;
   const secrets: string[] = [];
   let localFlag = false;
+  let positionals = 0;
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]!;
     if (token === "--") break;
-    if (token === "--local") {
+    // pi's alias table maps -l to --local; missing it here let a project-level
+    // add through the v1 "no project config" gate.
+    if (token === "--local" || token === "-l") {
       localFlag = true;
       continue;
     }
@@ -115,7 +123,15 @@ export function scanMcpAddArgv(argv: readonly string[]): McpAddScan {
       }
       continue;
     }
-    if (name === undefined) name = token;
+    if (name === undefined) {
+      name = token;
+      positionals = 1;
+      continue;
+    }
+    // pi's `add` accepts at most two positionals (name + command); everything
+    // after them is the local command's argv, so flags there are not ours.
+    positionals += 1;
+    if (positionals >= 2) break;
   }
   return { name, secrets, localFlag };
 }

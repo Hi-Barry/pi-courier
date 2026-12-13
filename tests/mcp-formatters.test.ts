@@ -190,7 +190,7 @@ describe("formatMcpStatusCard · 状态卡渲染", () => {
       payloadWith([{ name: "big", state: "failed", tools: many, error: longError }]),
     )!;
     const card = formatMcpStatusCard(payload);
-    expect(card).toContain("工具(11):tool_0, tool_1, tool_2, tool_3, tool_4, tool_5, tool_6, tool_7 …等 11 个");
+    expect(card).toContain("工具(11):tool_0, tool_1, tool_2, tool_3, tool_4, tool_5, tool_6, tool_7 …等 3 个");
     // 错误被截断(… 标记)且压成单行。
     expect(card).toMatch(/⚠ x+…/);
     expect(card).not.toContain("x".repeat(300));

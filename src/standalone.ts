@@ -48,7 +48,7 @@ import { setLocale, t } from "./i18n/index.js";
 import { buildLegacyMigrationPlan, runLegacyMigration } from "./legacy-migration.js";
 import { acquireLock, releaseLock } from "./lock.js";
 import { logger, parseLogLevel, setLogLevel } from "./logger.js";
-import { applyProxySettings, proxyChildEnv } from "./proxy.js";
+import { applyProxySettings, proxyChildEnv, redactProxyUrl } from "./proxy.js";
 import { ReminderClock } from "./reminders/reminder-clock.js";
 import type { ReminderEntry } from "./reminders/reminder-store.js";
 import { ReminderStore } from "./reminders/reminder-store.js";
@@ -135,9 +135,21 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // 先于语言解析:此时 locale 还是默认值,属已知可接受(语言要读配置,配置
   // 要等迁移搬家)。
   const layout = runtimeLayout();
-  runLegacyMigration({
+  const migration = runLegacyMigration({
     plan: buildLegacyMigrationPlan({ platform: process.platform, homedir: os.homedir(), layout }),
   });
+  if (migration.failed.length > 0) {
+    // Continuing would let the bridge create the new-home paths, so the next
+    // start would see "both exist" and silently abandon the legacy data
+    // forever. Stop before any new path is written; the next start retries.
+    console.error(
+      t("migration.failedAbort", {
+        count: migration.failed.length,
+        labels: migration.failed.map((f) => f.item.label).join(", "),
+      })
+    );
+    process.exit(1);
+  }
 
   // Single-instance guard (lockPath injected from the resolved layout)
   if (!acquireLock(layout.lockPath)) {
@@ -271,7 +283,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // (如 socks5://)在此抛双语提示,进程经底部 catch 停下,不留连接超时。
   const proxySettings = applyProxySettings(config);
   if (proxySettings.source !== "none") {
-    logger.info(t("proxy.active", { proxy: proxySettings.proxy, source: proxySettings.source, path: layout.configPath }));
+    logger.info(t("proxy.active", { proxy: redactProxyUrl(proxySettings.proxy!), source: proxySettings.source, path: layout.configPath }));
   }
 
   // ---- startup state (spec #99 票7 / #106) ----------------------------------
@@ -842,7 +854,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   const updateProxyEnv = proxyChildEnv(proxySettings);
   const updateOrchestrator = new UpdateOrchestrator({
     pendingUpdate: pendingUpdateStore,
-    upgrade: () => runUpgrade({ envOverrides: updateProxyEnv }),
+    upgrade: (_from, _to, hooks) => runUpgrade({ envOverrides: updateProxyEnv, onProgress: hooks?.onProgress }),
   });
 
   // ---- audit log (issue #124):敏感动作的追加式证据 ----------------------------
@@ -955,6 +967,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     transportOf,
     isAdminRoom: (chatId) => managementRoomId(store.get()) === chatId,
     requesterOf: (chatId) => {
+      // The scheduler tool runs inside a turn: file it under that turn's
+      // starter, not the room's last speaker (a mid-turn message from someone
+      // else must not become the task's identity). The last-speaker map is
+      // only a fallback for a room the router has not seen a turn in yet.
+      const turnStarter = router.requesterForRoom(chatId);
+      if (turnStarter) return turnStarter;
       const seen = roomRequesters.get(chatId);
       return seen ? { userId: seen.userId, username: seen.username } : undefined;
     },
@@ -1128,7 +1146,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // 单房失败仅 warn 且条目照清:快照是死亡进程的报告,不是投递承诺。
   if (matrix?.isConnected) {
     await consumeQueueSnapshots(queueSnapshots, {
-      isProjectRoom: (roomId) => projectManager.isProjectRoom(roomId),
+      // A guarded binding has its own process even in single-project mode; the
+      // old isProjectRoom filter skipped it and then cleared its snapshot.
+      isProjectRoom: (roomId) => projectManager.usesDedicatedProcess(roomId),
       send: async (roomId, text) => {
         // sendMessage 自 #235 票1 起穿出 event_id,此处消费方仍只要完成
         // 语义,显式吞掉返回值保持 Promise<void> 契约。

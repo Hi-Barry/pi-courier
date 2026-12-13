@@ -24,7 +24,16 @@ async function promptWorkdir(fallback: string): Promise<string | undefined> {
   const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
   try {
     const answer = await new Promise<string>((resolve) => {
-      rl.question(t("workdir.prompt", { fallback }), (a) => resolve(a.trim()));
+      let settled = false;
+      const done = (value: string): void => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      rl.question(t("workdir.prompt", { fallback }), (a) => done(a.trim()));
+      // Ctrl-D/EOF closes readline without invoking the question callback; the
+      // promise must settle or the first run hangs forever.
+      rl.once("close", () => done(""));
     });
     return answer || undefined;
   } finally {

@@ -433,20 +433,21 @@ describe("space ensure", () => {
     expect(store.get().powerElevatedUsers).toEqual(["matrix:@carol:server", "matrix:@barry:server"]);
   });
 
-  it("a mid-loop write failure still books the users elevated before it", async () => {
+  it("a mid-loop write failure books every attempted user (an uncertain write must stay demotable)", async () => {
     const { config, space, loggerModule } = await importModules();
     const warnSpy = vi.spyOn(loggerModule.logger, "warn");
     const store = new config.ConfigStore({ ...baseConfig(), ...fullRooms, projects: {} });
     const roomOps = makeRoomOps({
       getPowerLevels: vi.fn().mockResolvedValue({ users: {} }),
-      // barry lands, carol throws — barry must still be booked.
+      // barry lands, carol throws. The failing write may still have taken
+      // effect server-side, so carol is booked too (demotion is harmless).
       setUserPowerLevel: vi.fn().mockImplementation((roomId: string, userId: string) =>
         userId === "@carol:server" ? Promise.reject(new Error("M_LIMIT_EXCEEDED")) : Promise.resolve()
       ),
     });
     await (await import("../src/power-heal")).healTrustedPowerLevels(roomOps as unknown as RoomOps, store);
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("!space:server"));
-    expect(store.get().powerElevatedUsers).toEqual(["matrix:@barry:server"]);
+    expect(store.get().powerElevatedUsers).toEqual(["matrix:@barry:server", "matrix:@carol:server"]);
   });
 
   it("degraded mode (no space.roomId) still heals management rooms and projects", async () => {

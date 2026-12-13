@@ -143,6 +143,33 @@ describe("E 组 — 网络检查(注入 fetch 三态)", () => {
     expect(deriveExitCode(report.results)).toBe(0);
   });
 
+  it("fetch 因 abort 拒绝时也判超时 ⏭️(真实 undici 路径)", { timeout: 60_000 }, async () => {
+    writeMatrixConfig();
+    await import("../src/doctor/checks.js");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+    const abortAware: FetchFake = (_url, init) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(Object.assign(new Error("This operation was aborted"), { name: "AbortError" }))
+        );
+      });
+    const pending = doctorReport(abortAware);
+    const { report } = await vi.waitFor(
+      async () => {
+        const settled = await Promise.race([pending, Promise.resolve(null)]);
+        if (settled === null) throw new Error("doctor still running");
+        return settled as { report: { results: CheckResult[] } };
+      },
+      { timeout: 30_000, interval: 100 },
+    );
+    for (const id of ["E1", "E2"]) {
+      const item = resultById(report, id);
+      expect(item?.severity, id).toBe("skip");
+      expect(item?.summary).toContain("超过 5 秒");
+    }
+    expect(deriveExitCode(report.results)).toBe(0);
+  });
+
   it("未配置 Matrix → E1 ⚠️ 不发请求;无 homeserver → E2 ⏭️(文案不谎称超时)", async () => {
     // 基线配置无 matrix 段
     const fetch = fakeFetch(() => jsonResponse(200, {}));

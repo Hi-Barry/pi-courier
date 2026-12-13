@@ -253,7 +253,7 @@ export function formatMcpStatusCard(payload: McpListPayload): string {
     const tools = server.tools ?? [];
     if (tools.length > 0) {
       const shown = tools.slice(0, MAX_TOOLS_SHOWN);
-      const more = tools.length > MAX_TOOLS_SHOWN ? t("cmd.mcp.card.toolsMore", { count: tools.length }) : "";
+      const more = tools.length > MAX_TOOLS_SHOWN ? t("cmd.mcp.card.toolsMore", { count: tools.length - shown.length }) : "";
       lines.push(t("cmd.mcp.card.tools", { count: tools.length, tools: shown.join(", "), more }));
     }
     if (server.resources !== undefined) {

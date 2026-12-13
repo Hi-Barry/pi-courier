@@ -4,7 +4,7 @@
  * no I/O, no Matrix dependency.
  */
 import { describe, expect, it } from "vitest";
-import { createQuoteCache, toExcerpt } from "../src/quote-cache";
+import { createQuoteCache, MAX_ROOMS, toExcerpt } from "../src/quote-cache";
 
 describe("quote cache", () => {
   it("records and looks up an excerpt by event id within a room", () => {
@@ -72,5 +72,14 @@ describe("toExcerpt (quote extraction and cleanup)", () => {
 
   it("leaves a short clean body untouched", () => {
     expect(toExcerpt("short body")).toBe("short body");
+  });
+
+  it("bounds the room map at MAX_ROOMS (oldest room evicted)", () => {
+    const cache = createQuoteCache();
+    for (let i = 0; i <= MAX_ROOMS; i += 1) {
+      cache.record(`!r${i}:server`, "$ev", { username: "u", excerpt: "x" });
+    }
+    expect(cache.lookup("!r0:server", "$ev")).toBeUndefined();
+    expect(cache.lookup(`!r${MAX_ROOMS}:server`, "$ev")).toBeDefined();
   });
 });

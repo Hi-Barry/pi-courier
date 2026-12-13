@@ -51,8 +51,10 @@ export function checkGroupG(ctx: DoctorContext): DoctorCheckEntry[] {
         if (free === undefined) {
           return { id: "G1", group: "G", severity: "skip", summary: t("doctor.g.unreadable", { path: workdir }) };
         }
+        // Compare in bytes, exactly like ResourceGuard at runtime; rounding to
+        // whole MB first made doctor warn where the bridge would hard-exit.
         const freeMb = Math.round(free / MB);
-        if (freeMb < hardMb) {
+        if (free < hardMb * MB) {
           return {
             id: "G1",
             group: "G",
@@ -62,7 +64,7 @@ export function checkGroupG(ctx: DoctorContext): DoctorCheckEntry[] {
             nextStep: t("doctor.g.next"),
           };
         }
-        if (freeMb < softMb) {
+        if (free < softMb * MB) {
           return {
             id: "G1",
             group: "G",

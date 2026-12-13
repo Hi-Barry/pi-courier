@@ -54,9 +54,11 @@ export class ClaimLedger {
     this.store.update({
       collab: {
         ...fresh,
-        unknownNotifiedRooms: [...(fresh?.unknownNotifiedRooms ?? []), roomId].slice(-KEYS_CAP),
+        unknownNotifiedRooms: [...new Set([...(fresh?.unknownNotifiedRooms ?? []), roomId])].slice(-KEYS_CAP),
+        // One pending claim per room is the documented invariant: two cards
+        // racing used to append two entries and break index-based resolution.
         pendingClaims: [
-          ...(fresh?.pendingClaims ?? []),
+          ...(fresh?.pendingClaims ?? []).filter((claim) => claim.roomId !== roomId),
           { roomId, url, projectName, at: Date.now() },
         ].slice(-CLAIMS_CAP),
       },

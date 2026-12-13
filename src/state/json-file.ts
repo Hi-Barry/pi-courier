@@ -77,8 +77,28 @@ export class JsonStateFile<T> {
       } catch {
         // absent tmp is the normal case
       }
-      fs.writeFileSync(tmp, JSON.stringify(next, undefined, 2), { mode: 0o600 });
+      // fsync before rename: a power loss after the rename must not leave a
+      // valid-looking state file backed by unflushed (empty) blocks.
+      const fd = fs.openSync(tmp, "w", 0o600);
+      try {
+        fs.writeFileSync(fd, JSON.stringify(next, undefined, 2));
+        fs.fsyncSync(fd);
+      } finally {
+        fs.closeSync(fd);
+      }
       fs.renameSync(tmp, this.filePath);
+      // Make the rename itself durable (directory entry). Windows cannot fsync
+      // a directory; the best-effort catch keeps the write path unchanged there.
+      try {
+        const dirFd = fs.openSync(path.dirname(this.filePath), "r");
+        try {
+          fs.fsyncSync(dirFd);
+        } finally {
+          fs.closeSync(dirFd);
+        }
+      } catch {
+        // directory fsync is unavailable on this platform
+      }
       // 0700 only applies when the dir is CREATED — a pre-existing loose
       // directory (older version, manual copy) must be tightened. The file
       // itself needs no chmod: it is the just-created 0600 tmp, renamed.

@@ -88,6 +88,15 @@ describe("canonicalJson", () => {
   it("drops undefined members, keeps null", () => {
     expect(canonicalJson({ a: undefined, b: null })).toBe('{"b":null}');
   });
+
+  it("rejects non-integer numbers (Matrix canonical JSON)", () => {
+    expect(() => canonicalJson({ a: 1.5 })).toThrow("safe integers");
+    expect(() => canonicalJson({ a: Number.MAX_SAFE_INTEGER + 1 })).toThrow("safe integers");
+  });
+
+  it("sorts astral keys by code point, not UTF-16 units", () => {
+    expect(canonicalJson({ "😀": 1, "\uffff": 2 })).toBe('{"￿":2,"😀":1}');
+  });
 });
 
 describe("readKeyQuery", () => {

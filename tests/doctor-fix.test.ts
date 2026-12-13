@@ -478,6 +478,28 @@ describe("修复执行器单元", () => {
     expect(deriveExitCode(remaining)).toBe(1);
   });
 
+  it("PI_CLI_PATH 覆盖时 B1 修复抛错,不算已解决(不假绿)", async () => {
+    installFakePi(tmpRoot, { version: "1.0.0", enginesNode: ">=22.19.0" });
+    restorePath = withFakePath(path.join(tmpRoot, "bin"));
+    process.env.PI_CLI_PATH = path.join(home, "gone", "cli.js");
+    writeConfig({});
+    const deps = makeHarness({ platform: "linux", homedir: home, env: process.env });
+    const { buildDoctorContext } = await import("../src/doctor/run.js");
+    const ctx = await buildDoctorContext(deps, { fix: false, json: false, offline: false });
+    const report = await runDoctor(deps, { fix: false, json: false, offline: false });
+    const actions = await collectFixActions(ctx, report);
+    expect(actions.map((a) => a.checkId)).toContain("B1");
+
+    const printed: string[] = [];
+    const summary = await runFixes(actions, (l) => printed.push(l));
+    expect(summary.steps[0]!.error).toBeTruthy(); // env cannot be fixed by editing the file
+    expect(resolvedCheckIds(summary).has("B1")).toBe(false);
+    const remaining = report.results.filter(
+      (r) => !(r.severity === "fail" && resolvedCheckIds(summary).has(r.id)),
+    );
+    expect(deriveExitCode(remaining)).toBe(1);
+  });
+
   it("runFixes:单项失败不拖垮其余(失败项带 error,成功项照常)", async () => {
     const ok: FixAction = {
       checkId: "D1",

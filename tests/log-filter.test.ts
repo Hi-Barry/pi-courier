@@ -18,7 +18,7 @@ describe("buildLogFilterArgs — level (existing-behavior repair, spec #34)", ()
     if (!r.ok) return;
     expect(r.args).toEqual([
       "--user", "-u", "pi-courier", "-f",
-      "--grep", "\\[(INFO|WARN|ERROR)\\] ",
+      "--grep", "^\\[(INFO|WARN|ERROR)\\] ",
     ]);
     expect(r.args).not.toContain("-p");
   });
@@ -32,10 +32,10 @@ describe("buildLogFilterArgs — level (existing-behavior repair, spec #34)", ()
   it("warn/error narrow the level alternation", () => {
     const w = buildLogFilterArgs(req({ level: "warn" }));
     if (!w.ok) throw new Error("unexpected");
-    expect(w.args).toContain("\\[(WARN|ERROR)\\] ");
+    expect(w.args).toContain("^\\[(WARN|ERROR)\\] ");
     const e = buildLogFilterArgs(req({ level: "error" }));
     if (!e.ok) throw new Error("unexpected");
-    expect(e.args).toContain("\\[(ERROR)\\] ");
+    expect(e.args).toContain("^\\[(ERROR)\\] ");
   });
 
   it("follow=false drops -f (status window), lineCount adds -n", () => {
@@ -58,13 +58,13 @@ describe("buildLogFilterArgs — project selection", () => {
   it("single project: level AND label in one anchored pattern", () => {
     const r = buildLogFilterArgs(req({ requestedProjects: ["ai-api"] }));
     if (!r.ok) throw new Error("unexpected");
-    expect(r.args).toContain("\\[(INFO|WARN|ERROR)\\] \\[(?i:(ai-api))\\]");
+    expect(r.args).toContain("^\\[(INFO|WARN|ERROR)\\] \\[(?i:(ai-api))\\]");
   });
 
   it("multiple projects OR together", () => {
     const r = buildLogFilterArgs(req({ requestedProjects: ["ai-api", "www"] }));
     if (!r.ok) throw new Error("unexpected");
-    expect(r.args).toContain("\\[(INFO|WARN|ERROR)\\] \\[(?i:(ai-api|www))\\]");
+    expect(r.args).toContain("^\\[(INFO|WARN|ERROR)\\] \\[(?i:(ai-api|www))\\]");
   });
 
   it("user spelling need not match case — level tokens stay case-sensitive (audit batch 3 票21)", () => {
@@ -97,7 +97,7 @@ describe("buildLogFilterArgs — project selection", () => {
   it("regex metacharacters in a label are escaped, not interpreted", () => {
     const r = buildLogFilterArgs(req({ availableLabels: ["a.b+c"], requestedProjects: ["a.b+c"] }));
     if (!r.ok) throw new Error("unexpected");
-    expect(r.args).toContain("\\[(INFO|WARN|ERROR)\\] \\[(?i:(a\\.b\\+c))\\]");
+    expect(r.args).toContain("^\\[(INFO|WARN|ERROR)\\] \\[(?i:(a\\.b\\+c))\\]");
   });
 
   it("unknown project errors with the available list", () => {

@@ -113,7 +113,10 @@ export class MatrixRoomOps implements RoomOps {
   /** Link a room into a space (used by the startup space ensure). */
   async addRoomToSpace(spaceRoomId: string, childRoomId: string): Promise<void> {
     const botUserId = this.deps.getBotUserId();
-    const via = botUserId ? [botUserId.split(":")[1] ?? ""] : [];
+    const colon = botUserId?.indexOf(":") ?? -1;
+    // Keep everything after the first colon: a homeserver with a port
+    // (`@bot:example.org:8448`) must keep the port in `via`.
+    const via = botUserId && colon >= 0 ? [botUserId.slice(colon + 1)] : [];
     // m.space.child (state_key = child room id) is what makes Element show
     // the room inside the space.
     await this.client.sendStateEvent(spaceRoomId, "m.space.child", childRoomId, { via });
@@ -268,6 +271,10 @@ export class MatrixRoomOps implements RoomOps {
           e.type === BOT_REGISTRY_EVENT_TYPE &&
           typeof e.state_key === "string" &&
           typeof e.content?.registeredBy === "string" &&
+          // The registrant must be the identity it registers: otherwise a
+          // member with state-write power could name an arbitrary MXID as a
+          // bot and have botFilter silently swallow that user's messages.
+          e.state_key === e.sender &&
           e.content.registeredBy === e.sender
       )
       .map((e) => e.state_key);

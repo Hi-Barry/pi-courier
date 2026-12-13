@@ -91,7 +91,9 @@ interface CaptureSlot {
  *  单点持有,router 只编排投递与门控。 */
 export class RecapLedger {
   private turns = new WeakMap<PiRpc, number>();
-  private capture: CaptureSlot | undefined;
+  /** Per-process capture slot: one in-flight recap per pi process, not one for
+   *  the whole bridge (a recap in room A must not make room B look busy). */
+  private captures = new WeakMap<PiRpc, CaptureSlot>();
 
   count(rpc: PiRpc): number {
     return this.turns.get(rpc) ?? 0;
@@ -116,8 +118,14 @@ export class RecapLedger {
    *  清槽。Ledger 随单例 router 跨子进程存活,单槽悬挂曾让所有房间的
    *  /recap 与 /new 自动出卡永久 RecapBusyError(全局假忙)。可选调用:
    *  未接生命周期的 rpc(测试 mock 等)退化为旧行为,不再多依赖一步。 */
+  /** Whether a capture is in flight for this process (router uses it to hold
+   *  new prompts so they cannot steer into the recap turn and lose a reply). */
+  hasCapture(rpc: PiRpc): boolean {
+    return this.captures.has(rpc);
+  }
+
   startCapture(rpc: PiRpc): Promise<string> {
-    if (this.capture) {
+    if (this.captures.get(rpc)) {
       // 上一张卡未 settle 就再来一张:原实现直接覆盖槽位,旧调用永远悬挂
       // (悬案)。忙拒绝让两次调用都有明确结局,调用方既有 RecapBusyError
       // 路径照常回执(审计稳定性批 票17)。
@@ -125,17 +133,17 @@ export class RecapLedger {
     }
     return new Promise<string>((resolve, reject) => {
       const slot: CaptureSlot = { rpc, resolve, reject };
-      this.capture = slot;
+      this.captures.set(rpc, slot);
       // 槽实例引用判代次:重启触发时本捕获若已被结算/被新捕获替换,不动。
       slot.offRestart = rpc.onRestarted?.(() => {
-        if (this.capture !== slot) return;
-        this.capture = undefined;
+        if (this.captures.get(rpc) !== slot) return;
+        this.captures.delete(rpc);
         slot.offRestart?.(); // 崩溃杀掉的捕获同样撤销订阅,重启循环不攒监听器
         reject(new Error("pi process restarted; the recap capture was aborted"));
       });
       rpc.prompt(recapPromptText()).catch((err: unknown) => {
-        if (this.capture === slot) {
-          this.capture = undefined;
+        if (this.captures.get(rpc) === slot) {
+          this.captures.delete(rpc);
           slot.offRestart?.();
         }
         reject(err instanceof Error ? err : new Error(String(err)));
@@ -148,10 +156,10 @@ export class RecapLedger {
    *  resolve(空文本 reject RecapEmptyError)——卡片投递替代原生回复,
    *  总结文本不重复发房间。 */
   settleCapture(rpc: PiRpc, turn: { text?: string | null; pendingTools: boolean }): "none" | "wait" | "settled" {
-    if (this.capture?.rpc !== rpc) return "none";
+    const capture = this.captures.get(rpc);
+    if (!capture) return "none";
     if (turn.pendingTools) return "wait";
-    const capture = this.capture;
-    this.capture = undefined;
+    this.captures.delete(rpc);
     capture.offRestart?.(); // 已结算:撤销重启失效订阅,监听器不泄漏
     const body = turn.text?.trim();
     if (body) capture.resolve(body);

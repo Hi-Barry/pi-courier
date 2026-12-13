@@ -223,6 +223,39 @@ describe("ReminderClock (issue #117)", () => {
     expect(new ReminderStore(new JsonStateFile<ReminderEntry[]>(file, [])).list()).toEqual([]);
   });
 
+  it("a failed delivery keeps the reminder on disk and retries later", async () => {
+    const store = new ReminderStore(new JsonStateFile<ReminderEntry[]>(file, []));
+    const clock = new ReminderClock(store, async () => {
+      throw new Error("matrix down");
+    });
+    clock.add({
+      chatId: "!r:s",
+      transport: "matrix",
+      userId: "u",
+      username: "barry",
+      text: "重试",
+      dueAt: BASE + MIN,
+    });
+
+    await vi.advanceTimersByTimeAsync(MIN + 1);
+    expect(store.list()).toHaveLength(1); // not lost on the failed send
+    clock.stop();
+  });
+
+  it("add before load does not overwrite reminders already on disk", () => {
+    writeFileSync(
+      file,
+      JSON.stringify([entry({ chatId: "!r:s", text: "existing", dueAt: BASE + DAY, id: "existing" })]),
+      "utf8",
+    );
+    const store = new ReminderStore(new JsonStateFile<ReminderEntry[]>(file, []));
+    // The clock has not started/loaded yet: add must load first, not persist [].
+    store.add({ chatId: "!r:s", transport: "matrix", userId: "u", username: "barry", text: "new", dueAt: BASE + 2 * DAY });
+    const reread = new ReminderStore(new JsonStateFile<ReminderEntry[]>(file, []));
+    reread.load();
+    expect(reread.list().map((e) => e.text)).toEqual(expect.arrayContaining(["existing", "new"]));
+  });
+
   it("a lead longer than Node's setTimeout ceiling still fires exactly on time (chunked arm)", async () => {
     const { clock } = makeClock();
     await clock.start();

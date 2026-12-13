@@ -29,6 +29,8 @@ export const RUN_TIMELINE_MAX_FAILURES = 5;
 export const RUN_TIMELINE_BACKOFF_BASE_MS = 1000;
 /** finalize 的有界等待：在途 editReply 挂起时，最多等这么久就放行终答。 */
 export const RUN_TIMELINE_FINALIZE_TIMEOUT_MS = 2000;
+/** A port call that never settles must not wedge the serial queue forever. */
+const QUEUE_STEP_TIMEOUT_MS = 15_000;
 
 export interface RunTimelinePort {
   sendLiveCard(chatId: string, transport: string, text: string): Promise<string | undefined>;
@@ -257,7 +259,22 @@ export class RunTimeline {
   }
 
   private enqueue(step: () => Promise<void>): Promise<void> {
-    const run = this.queue.then(step, step);
+    const bounded = (): Promise<void> =>
+      new Promise<void>((resolve) => {
+        let done = false;
+        const finish = (): void => {
+          if (done) return;
+          done = true;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          logger.warn("[tool-timeline] port call did not settle; releasing the queue step");
+          finish();
+        }, QUEUE_STEP_TIMEOUT_MS);
+        step().then(finish, finish);
+      });
+    const run = this.queue.then(bounded, bounded);
     this.queue = run.then(
       () => undefined,
       () => undefined

@@ -102,8 +102,10 @@ export function backupConfig(layout: Layout): string | undefined {
   const backupPath = `${layout.configPath}.doctor-backup`;
   try {
     if (!fs.existsSync(layout.configPath)) return undefined;
-    fs.copyFileSync(layout.configPath, backupPath);
-    fs.chmodSync(backupPath, 0o600);
+    // Create the backup with 0600 in one write: copyFileSync would inherit the
+    // source mode/umask until the following chmod, exposing the token copy.
+    const data = fs.readFileSync(layout.configPath);
+    fs.writeFileSync(backupPath, data, { mode: 0o600 });
     return backupPath;
   } catch {
     return undefined;

@@ -82,9 +82,9 @@ export function buildLogFilterArgs(req: LogFilterRequest): LogFilterResult {
     // 大写、不参与折叠 —— 全局 --case=0 会让正文里的 `[error] [label]` 误中
     // (审计工程批 票21)。
     const projects = [...new Set(req.requestedProjects.map((p) => escapeRe(resolve(p)!)))].join("|");
-    args.push("--grep", `\\[(${LEVEL_ALTERNATIONS[level]})\\] \\[(?i:(${projects}))\\]`);
+    args.push("--grep", `^\\[(${LEVEL_ALTERNATIONS[level]})\\] \\[(?i:(${projects}))\\]`);
   } else if (level !== "debug") {
-    args.push("--grep", `\\[(${LEVEL_ALTERNATIONS[level]})\\] `);
+    args.push("--grep", `^\\[(${LEVEL_ALTERNATIONS[level]})\\] `);
   }
   // level=debug without projects: no grep — everything passes (matches the
   // pre-spec intent of `--level debug`, which was silently broken via -p).

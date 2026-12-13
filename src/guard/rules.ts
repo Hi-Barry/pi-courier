@@ -514,62 +514,127 @@ export function isPathShaped(token: string): boolean {
  */
 export function writeTargetsInCommand(command: string): string[] {
   const out: string[] = [];
-  // Quoted text is walked too: `bash -c 'echo key > ~/.ssh/authorized_keys'`
-  // carries its redirect inside the quotes, and one level of wrapper is exactly
-  // what `sh -c`, `bash -c`, `python -c` and `find -exec` use.
-  const tokens = expandQuoted(tokenizeRaw(command), command);
-  for (let i = 0; i < tokens.length; i += 1) {
-    const token = tokens[i]!;
-    // `> f`, `>> f`, `2> f`, `&> f`, `>| f` — the target is the next token, or
-    // stuck to the operator (`>f`).
-    const redirect = /^\d?&?>>?\|?(.*)$/.exec(token);
-    if (redirect) {
-      const stuck = redirect[1]?.replace(/^["']+|["']+$/g, "");
-      if (stuck) out.push(stuck);
-      else {
-        const next = tokens[i + 1]?.replace(/^["']+|["']+$/g, "");
-        if (next) out.push(next);
-      }
-      continue;
-    }
-    const dd = /^of=(.+)$/.exec(token);
-    if (dd?.[1]) out.push(dd[1].replace(/^["']+|["']+$/g, ""));
-  }
-  const verb = commandName(tokens);
-  if (!verb || verb === "dd") return [...new Set(out)];
-  const operands = operandPaths(tokens);
-  if (verb === "rm" || verb === "rmdir" || verb === "mkdir" || verb === "touch" || verb === "truncate" || verb === "chmod" || verb === "chown" || verb === "chgrp" || verb === "tee") {
-    out.push(...operands);
-    return [...new Set(out)];
-  }
-  if (verb === "sed") {
-    // Only `sed -i` writes; `sed 's/a/b/' file` is a read.
-    if (tokens.some((t) => /^-[a-z]*i/.test(t))) out.push(...operands);
-    return [...new Set(out)];
-  }
-  if (verb === "cp" || verb === "mv" || verb === "install" || verb === "ln" || verb === "rsync") {
-    const last = operands.at(-1);
-    if (last) out.push(last);
-    return [...new Set(out)];
+  // Judge every simple command, not just the first word: `true; rm -rf <allow>`
+  // and `echo x | tee <allow>/AGENTS.md` write through their later segments.
+  // Quotes stay intact here so a `;` inside `sh -c '…'` is not a split point;
+  // expandQuoted re-tokenizes the quoted program one level down.
+  for (const segment of splitShellSegments(command)) {
+    collectWritesFromTokens(expandQuoted(tokenizeRaw(segment), segment), out, 0);
   }
   return [...new Set(out)];
 }
 
-/** The command word of a simple command (env assignments and `sudo` skipped).
- *  Pipelines are judged on their first word; every segment's redirects are still
- *  collected above, which is where most shell writes actually land. */
-function commandName(tokens: string[]): string | undefined {
-  for (const token of tokens) {
-    if (/^\d?&?>>?\|?/.test(token)) continue;
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
-    if (token === "sudo" || token === "env" || token === "time" || token === "command" || token === "npx") continue;
-    if (token.startsWith("-")) continue;
-    return path.basename(token);
+/** Break a raw command line into simple-command segments, honouring quotes. */
+function splitShellSegments(command: string): string[] {
+  const out: string[] = [];
+  let current = "";
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i]!;
+    if (quote) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === "\\") {
+      // Keep the escaped character literal so `\;` in `find -exec` is not a
+      // segment boundary. The tokenizer will drop the operator afterwards.
+      current += ch;
+      if (i + 1 < command.length) {
+        current += command[i + 1]!;
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "\n" || ch === ";" || ch === "|" || ch === "&" || ch === "(" || ch === ")" || ch === "`") {
+      if (current.trim()) out.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) out.push(current);
+  return out;
+}
+
+const SHELL_KEYWORDS = new Set([
+  "if", "then", "else", "elif", "fi", "while", "until", "do", "done",
+  "for", "in", "case", "esac", "select", "function", "!", "{", "}",
+]);
+
+/** Shells whose `-c` argument is itself a command. */
+const SHELL_COMMANDS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish", "busybox"]);
+
+/** Wrappers whose remaining argv is the real command. */
+const WRAPPER_VALUE_OPTS: Record<string, ReadonlySet<string>> = {
+  sudo: new Set(["-u", "-g", "-p", "-C", "-h", "-r", "-t", "-U", "-T", "--user", "--group", "--prompt", "--close-from", "--host", "--role", "--type", "--other-user", "--command-timeout"]),
+  doas: new Set(["-u", "-C"]),
+  env: new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"]),
+  time: new Set(["-f", "-o", "--format", "--output"]),
+  nice: new Set(["-n", "--adjustment"]),
+  stdbuf: new Set(["-i", "-o", "-e", "--input", "--output", "--error"]),
+  timeout: new Set(["-s", "-k", "--signal", "--kill-after"]),
+  npx: new Set(["-p", "--package", "-c", "--call"]),
+  bunx: new Set(["-p", "--package"]),
+  pnpx: new Set(["-p", "--package"]),
+  xargs: new Set(["-I", "-n", "-P", "-L", "-s", "-d", "-E", "-a", "--replace", "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter", "--eof", "--arg-file"]),
+};
+
+/** Write verbs whose every path operand is a write target. */
+const ALL_OPERAND_WRITERS = new Set([
+  "rm", "rmdir", "mkdir", "touch", "truncate", "chmod", "chown", "chgrp",
+  "tee", "shred", "unlink",
+]);
+
+/** Write verbs whose last path operand is the destination. */
+const DESTINATION_WRITERS = new Set(["cp", "mv", "install", "ln", "rsync"]);
+
+/** Commands that run a command after their own options. */
+const WRAPPERS = new Set([
+  "sudo", "doas", "env", "time", "command", "nice", "nohup", "setsid",
+  "stdbuf", "timeout", "npx", "bunx", "pnpx", "exec", "builtin",
+]);
+
+function isRedirectOp(token: string): boolean {
+  return /^\d?&?>+[|&]?$/.test(token) || /^\d?<{1,3}$/.test(token);
+}
+
+/** Index of the first word of the real command in a token list. */
+function commandStart(tokens: string[]): number | undefined {
+  let i = 0;
+  while (i < tokens.length) {
+    const token = tokens[i]!;
+    if (isRedirectOp(token)) {
+      i += 2;
+      continue;
+    }
+    if (/^\d+$/.test(token) && i + 1 < tokens.length && isRedirectOp(tokens[i + 1]!)) {
+      i += 3;
+      continue;
+    }
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
+      i += 1;
+      continue;
+    }
+    if (SHELL_KEYWORDS.has(token)) {
+      i += 1;
+      continue;
+    }
+    if (token.startsWith("-")) {
+      i += 1;
+      continue;
+    }
+    return i;
   }
   return undefined;
 }
 
-/** Operands that look like paths, skipping flags and assignments. */
+/** Operands that look like paths, skipping flags, assignments and redirects. */
 function operandPaths(tokens: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < tokens.length; i += 1) {
@@ -581,12 +646,203 @@ function operandPaths(tokens: string[]): string[] {
       continue;
     }
     if (token.startsWith("-")) continue;
-    if (/^\d?&?>>?\|?/.test(token)) continue;
+    if (isRedirectOp(token)) continue;
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
     const clean = token.replace(/^["']+|["']+$/g, "");
     if (isPathShaped(clean)) out.push(clean);
   }
   return out;
+}
+
+/** Skip a wrapper's options (and their values); returns the index after them. */
+function skipOptions(tokens: string[], start: number, valueOpts: ReadonlySet<string>): number {
+  let i = start;
+  while (i < tokens.length) {
+    const token = tokens[i]!;
+    if (token === "--") return i + 1;
+    if (!token.startsWith("-") || token === "-") return i;
+    const eq = token.indexOf("=");
+    const name = eq === -1 ? token : token.slice(0, eq);
+    if (eq === -1 && valueOpts.has(name)) i += 2;
+    else i += 1;
+  }
+  return i;
+}
+
+/** The `-c` script index for a shell, or undefined when it runs a file. */
+function shellScriptIndex(tokens: string[], shellIndex: number): number | undefined {
+  for (let i = shellIndex + 1; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token === "--") return undefined;
+    if (token === "-c" || (token.startsWith("-") && !token.startsWith("--") && token.includes("c"))) {
+      return i + 1;
+    }
+    if (!token.startsWith("-")) return undefined;
+  }
+  return undefined;
+}
+
+/** The write target carried by `-t DIR` / `--target-directory[=DIR]`. */
+function targetDirectory(tokens: string[]): string | undefined {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token === "-t" || token === "--target-directory") return tokens[i + 1]?.replace(/^["']+|["']+$/g, "");
+    if (token.startsWith("--target-directory=")) return token.slice("--target-directory=".length).replace(/^["']+|["']+$/g, "");
+  }
+  return undefined;
+}
+
+/** Whether a sed/perl/ruby invocation edits in place. */
+function editsInPlace(tokens: string[]): boolean {
+  return tokens.some((token) => token === "--in-place" || token.startsWith("--in-place=") || /^-[A-Za-z]*i/.test(token));
+}
+
+/** Whether the executed command writes the files it is handed (so find's
+ *  search roots are the write targets); destination writers only write their
+ *  explicit destination, which the token scan already collects. */
+function rootsAreWrites(tokens: string[], start: number): boolean {
+  const verb = path.basename(tokens[start]!);
+  if (ALL_OPERAND_WRITERS.has(verb)) return true;
+  return (verb === "sed" || verb === "perl" || verb === "ruby") && editsInPlace(tokens);
+}
+
+/** Collect writes from one simple command's token list. */
+function collectWritesFromTokens(tokens: string[], out: string[], depth: number): void {
+  if (depth > 4) return;
+  // Redirects write whatever the command is. `>` and `>>` arrive as their own
+  // token; `&>` is split into `&` + `> target` by splitShellSegments.
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (/^\d?<{1,3}$/.test(token)) {
+      i += 1; // input redirect: the next token is read, not written
+      continue;
+    }
+    const redirect = /^\d?&?>>?\|?(.*)$/.exec(token);
+    if (redirect) {
+      const stuck = redirect[1]?.replace(/^["']+|["']+$/g, "");
+      if (stuck) out.push(stuck);
+      else {
+        const next = tokens[i + 1]?.replace(/^["']+|["']+$/g, "");
+        if (next) out.push(next);
+        i += 1;
+      }
+      continue;
+    }
+    const dd = /^of=(.+)$/.exec(token);
+    if (dd?.[1]) out.push(dd[1].replace(/^["']+|["']+$/g, ""));
+  }
+  const start = commandStart(tokens);
+  if (start === undefined) return;
+  collectCommandWrites(tokens, start, out, depth);
+}
+
+/** Resolve wrappers and nested commands, then collect the real command's writes. */
+function collectCommandWrites(tokens: string[], start: number, out: string[], depth: number): void {
+  let i = start;
+  for (let hops = 0; hops < 8 && i < tokens.length; hops += 1) {
+    const verb = path.basename(tokens[i]!);
+    if (verb === "eval") {
+      collectScript(tokens, i + 1, out, depth);
+      return;
+    }
+    if (verb === "xargs") {
+      const next = skipOptions(tokens, i + 1, WRAPPER_VALUE_OPTS.xargs!);
+      collectCommandWrites(tokens, next, out, depth + 1);
+      return;
+    }
+    if (verb === "find") {
+      collectFindWrites(tokens, i, out, depth);
+      return;
+    }
+    if (SHELL_COMMANDS.has(verb)) {
+      const script = shellScriptIndex(tokens, i);
+      if (script !== undefined) collectScript(tokens, script, out, depth);
+      return;
+    }
+    if (!WRAPPERS.has(verb)) break;
+    const next = skipOptions(tokens, i + 1, WRAPPER_VALUE_OPTS[verb] ?? new Set());
+    if (verb === "env") {
+      let j = next;
+      while (j < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[j]!)) j += 1;
+      i = j;
+    } else if (verb === "timeout") {
+      // `timeout [opts] DURATION command`
+      i = /^\d+(\.\d+)?[smhd]?$/.test(tokens[next] ?? "") ? next + 1 : next;
+    } else if (verb === "command" && tokens.slice(i + 1, next).some((t) => t === "-v" || t === "-V")) {
+      return; // a lookup, not an execution
+    } else {
+      i = next;
+    }
+  }
+  if (i >= tokens.length) return;
+  const verb = path.basename(tokens[i]!);
+  if (verb === "dd") return; // `of=` was collected above
+  const rest = tokens.slice(i);
+  const operands = operandPaths(rest);
+  if (ALL_OPERAND_WRITERS.has(verb)) {
+    out.push(...operands);
+    return;
+  }
+  if (verb === "sed" || verb === "perl" || verb === "ruby") {
+    if (editsInPlace(rest)) out.push(...operands);
+    return;
+  }
+  if (DESTINATION_WRITERS.has(verb)) {
+    const dest = targetDirectory(rest) ?? operands.at(-1);
+    if (dest) out.push(dest);
+  }
+}
+
+/** Collect writes from a shell/eval script argument. A quoted script is one
+ *  token with whitespace in it; re-splitting it restores its own `;`/`&&`. */
+function collectScript(tokens: string[], start: number, out: string[], depth: number): void {
+  const first = tokens[start];
+  if (first && /\s/.test(first)) {
+    for (const segment of splitShellSegments(first)) {
+      collectWritesFromTokens(expandQuoted(tokenizeRaw(segment), segment), out, depth + 1);
+    }
+    return;
+  }
+  collectWritesFromTokens(tokens.slice(start), out, depth + 1);
+}
+
+/** `find ROOTS -exec …`: the roots are writes when the executed command writes. */
+function collectFindWrites(tokens: string[], start: number, out: string[], depth: number): void {
+  const roots = operandPaths(tokens.slice(start + 1));
+  let writeAction = false;
+  for (let i = start + 1; i < tokens.length; i += 1) {
+    const token = tokens[i]!;
+    if (token === "-delete") {
+      writeAction = true;
+      continue;
+    }
+    if (token === "-fprint" || token === "-fprint0" || token === "-fls") {
+      const target = tokens[i + 1]?.replace(/^["']+|["']+$/g, "");
+      if (target) out.push(target);
+      writeAction = true;
+      i += 1;
+      continue;
+    }
+    if (token !== "-exec" && token !== "-execdir" && token !== "-ok" && token !== "-okdir") continue;
+    const sub = tokens.slice(i + 1);
+    // `\;` (escaped) and `+` both terminate the exec clause; the tokenizer may
+    // leave the escaped semicolon as a bare `\` or `;` token.
+    const term = sub.findIndex((candidate) => candidate === "+" || candidate === "\\" || candidate === ";" || candidate === "\\;");
+    const cmd = term === -1 ? sub : sub.slice(0, term);
+    const subStart = commandStart(cmd);
+    if (subStart !== undefined) {
+      const subOut: string[] = [];
+      collectWritesFromTokens(cmd, subOut, depth + 1);
+      if (subOut.length > 0) {
+        writeAction = true;
+        out.push(...subOut);
+      }
+      // `rm {}` / `sed -i {}`: the found roots are the files being written.
+      if (rootsAreWrites(cmd, subStart)) writeAction = true;
+    }
+    i += 1 + cmd.length + (term === -1 ? 0 : 1);
+  }
+  if (writeAction) out.push(...roots);
 }
 
 /**

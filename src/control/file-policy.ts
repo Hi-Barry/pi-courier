@@ -36,7 +36,9 @@ const SENSITIVE_BASENAME = [
   /^\.git-credentials$/i,
   /^credentials$/i,
   /^auth\.json$/i,
-  /^pi-courier\.json$/i,
+  // The live config and every byte-copy sibling the bridge writes next to it:
+  // `.broken`, `.doctor-backup`, `.tmp-*` all contain matrix.accessToken.
+  /^pi-courier\.json(\.|$)/i,
 ];
 
 /** `~`, `~/x` and Windows `~\x` expand against the bridge home. A bare `~`

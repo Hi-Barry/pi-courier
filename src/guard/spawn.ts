@@ -150,20 +150,39 @@ export function guardRootProblem(workdir: string): "missing" | "notDirectory" | 
   // disagree about — and two rooms can then share one real directory while each
   // command surface sees its own spelling.
   if (real !== path.resolve(workdir)) return "symlink";
-  if (real === path.parse(real).root || real === path.resolve(home)) return "tooBroad";
+  if (real === path.parse(real).root || real === realish(home)) return "tooBroad";
   // A root that contains the bridge's own tree lets the guarded session edit the
   // bridge, its config and its token. The pmctl surface refuses it; this is the
   // load-bearing re-check at spawn time, for a binding that was armed before the
   // checkout moved or was edited by hand.
-  const bridgeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const bridgeRoot = realish(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".."));
   if (insidePath(bridgeRoot, real)) return "bridge";
   for (const sensitive of [path.join(home, ".ssh"), path.join(home, ".pi")]) {
-    if (overlaps(real, sensitive)) return "credentials";
+    if (overlaps(real, realish(sensitive))) return "credentials";
   }
   for (const own of [layout.configDir, layout.stateDir, layout.dataDir, piAgentDir()]) {
-    if (overlaps(real, own)) return "state";
+    if (overlaps(real, realish(own))) return "state";
   }
   return null;
+}
+
+/** Resolve symlinks in the existing prefix; append the still-missing tail.
+ *  `real` above is realpath'd, so every path it is compared against must be
+ *  too — a lazily-created attachment/agent path under a symlinked ancestor
+ *  otherwise slips past the checks. */
+function realish(value: string): string {
+  let current = path.resolve(value);
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(current), ...missing.slice().reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(value);
+      missing.push(path.basename(current));
+      current = parent;
+    }
+  }
 }
 
 /** True when either path contains the other (they are equal too). */

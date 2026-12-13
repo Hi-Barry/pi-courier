@@ -41,9 +41,32 @@ async function fetchWithTimeout(
         resolveRace = resolve;
       }),
     ]);
+  } catch (err) {
+    // The abort timer and the race timer fire in the same millisecond, and
+    // undici rejects with AbortError synchronously on abort. Treat that as the
+    // timeout it is; the callers' catch would otherwise classify it as a
+    // network failure instead of the spec's ⏭️.
+    if (controller.signal.aborted) return undefined;
+    throw err;
   } finally {
     clearTimeout(timer);
     clearTimeout(raceTimer);
+  }
+}
+
+/** Read a response body under the same 5 s cap as the request: a server that
+ *  sends headers and then stalls must not hang the doctor forever. */
+async function readJsonWithin(response: Response, ms: number): Promise<unknown> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      response.json(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("response body read timed out")), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -101,7 +124,7 @@ export function checkGroupE(ctx: DoctorContext): DoctorCheckEntry[] {
       if (res.ok) {
         let userId = "";
         try {
-          const body = (await res.json()) as { user_id?: string };
+          const body = (await readJsonWithin(res, NETWORK_TIMEOUT_MS)) as { user_id?: string };
           userId = typeof body.user_id === "string" ? body.user_id : "";
         } catch {
           // 响应体解析失败仍算通(200 即凭据有效)

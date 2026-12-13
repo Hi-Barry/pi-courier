@@ -20,22 +20,22 @@ const SUPPORTED_VERSION = 1;
 const PREVIEW_MAX = 120;
 
 /** dwf → IR 运行态归一映射;未知状态视为 running(下个快照会再校准)。 */
-const RUN_STATUS_MAP: Record<string, WorkflowRunStatus> = {
+const RUN_STATUS_MAP: Record<string, WorkflowRunStatus> = Object.assign(Object.create(null), {
   running: "running",
   paused: "paused",
   aborted: "stopped",
   stopped: "stopped",
   completed: "finished",
   failed: "error",
-};
+});
 
 /** dwf → IR 子代理运行态归一映射;未知状态视为 running。 */
-const AGENT_STATUS_MAP: Record<string, WorkflowAgentStatus> = {
+const AGENT_STATUS_MAP: Record<string, WorkflowAgentStatus> = Object.assign(Object.create(null), {
   running: "running",
   done: "done",
   skipped: "skipped",
   error: "error",
-};
+});
 
 /** dwf 快照的宽松形状(字段均按 unknown 读,不信任来源)。 */
 interface DwfSnapshot {

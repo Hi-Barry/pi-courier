@@ -129,6 +129,7 @@ export function makeProjectManagerStub(
 ): ProjectManager {
   const base: Record<string, unknown> = {
     getRpcForRoom: vi.fn().mockReturnValue(rpc),
+    runningRpcForRoom: vi.fn().mockReturnValue(rpc),
     isProjectRoom: vi.fn().mockReturnValue(false),
     labelForRoom: vi.fn().mockReturnValue(undefined),
     isMultiProject: false,

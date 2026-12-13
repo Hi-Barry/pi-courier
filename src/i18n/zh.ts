@@ -186,6 +186,7 @@ const zh = {
   "inbox.confirm.prompt": "📬 离线期间收到 {count} 条消息(重启前的积压):\n{lines}\n回复「执行」按序处理;回复「忽略」丢弃({minutes} 分钟内有效,超时视为忽略)。\n也可点击下方表情:✅ 执行 / ❌ 忽略。",
   "inbox.auto.notice": "📬 离线积压 {count} 条,按序执行中:\n{lines}",
   "inbox.entry.line": "- @{user}:{preview}",
+  "inbox.more": "…另有 {count} 条(已计入总数,不逐条展示)",
   "inbox.ignored": "🗑️ 已忽略 {count} 条离线积压消息。",
   "cmd.queue.enqueued": "📥 已排队:不打断当前任务,将在空闲后自动执行。",
   "cmd.interrupt.usage": "用法: /interrupt <新指令> — 打断当前任务并立即下发新指令。",
@@ -487,6 +488,7 @@ const zh = {
   "collab.claim.card":
     "🤝 认领邀请:房间 {room} 邀请本 bot 协作项目「{name}」。\n📦 仓库:{url}\n📁 目标目录:{dir}\n✅ 确认:/pmctl claim {index} ｜ 📁 换目录:/pmctl claim {index} <子目录> ｜ ❌ 拒绝:/pmctl claim reject {index}",
   "collab.claim.none": "当前没有待认领的协作邀请。",
+  "collab.claim.alreadyBound": "❌ 该房间已绑定项目「{name}」;请先 /pmctl unbind 再认领。",
   "collab.claim.listHeader": "📋 待认领邀请({count}):",
   "collab.claim.listItem": "#{index} 房间 {room} · 项目「{name}」\n   📦 {url}\n   📁 {dir}",
   "collab.claim.indexOOB": "❌ 序号无效(1-{max})。",
@@ -541,6 +543,7 @@ const zh = {
   "router.login.logoutUsage": "用法: /logout <provider>",
   "router.bang.inProgress": "⏳ 正在执行: {command}{suffix} — 完成后回帖,/bashstop 可中止。",
   "router.prompt.failed": "❌ 无法发送给 pi: {message}",
+  "router.recapBusy": "⏳ 正在生成交接卡,请稍后再发这条消息(避免回复被并入同一轮)。",
   "router.rpc.startFailed": "❌ 无法启动 pi 进程: {message}",
   "router.retry.inProgress": "⚠️ 调用失败,正在重试 {attempt}/{max}: {error}",
   "router.retry.exhausted": "❌ 自动重试耗尽: {error}",
@@ -691,7 +694,7 @@ const zh = {
   "pmctl.managementRoomOnly": "❌ /pmctl 仅可在管理房间(与 bot 的私聊)使用",
   "pmctl.matrixOnly": "❌ /pmctl 不可用(仅 Matrix 部署支持)",
   "pmctl.adminOnly": "❌ 无权限(/pmctl 仅管理员可用)",
-  "pmctl.unknownOp": "❌ 未知操作: {op}\n可用操作: new / list / show / rm / mv / rename",
+  "pmctl.unknownOp": "❌ 未知操作: {op}\n可用操作: new / list / show / rm / mv / rename / claim / share / wt / bind / unbind / guard / suspend / resume",
   "pmctl.new.usage": "用法: /pmctl new <项目名> [路径]\n路径可选:缺省为工程根下同名目录(如 newapp → ~/Projects/newapp);也可用相对路径或绝对路径。",
   "pmctl.noInviteTarget": "❌ 缺少邀请对象(未配置信任用户)",
   "pmctl.new.elevationFailed": "⚠️ 房间已创建,但信任用户补权失败(可手动设置): {message}",
@@ -722,6 +725,13 @@ const zh = {
   "pmctl.statusRunning": "✅ 运行中",
   "pmctl.statusStopped": "⏸️ 未启动",
   "pmctl.statusLazy": "⏸️ 未启动(lazy)",
+  "pmctl.statusSuspended": "⏸️ 已挂起",
+  "pmctl.suspend.usage": "用法: /pmctl {op} <项目名|房间ID>",
+  "pmctl.suspend.ok":
+    "⏸️ 「{name}」已挂起 —— 进程已停止，绑定保留。\n• 房间内下一条消息会拉起新实例(会话延续)。\n• /pmctl resume {name} 只清状态不拉进程。\n• 工作目录保留: {workdir}",
+  "pmctl.suspend.busy":
+    "❌ 「{name}」有正在进行的回合或排队消息 —— 请等它结束，或确要中断时先 /stop。",
+  "pmctl.resume.ok": "▶️ 「{name}」已恢复 —— 下一条消息即启动(或本就在运行)。",
   "pmctl.list": "**项目列表** ({count}):\n{lines}",
   "pmctl.show.usage": "用法: /pmctl show <项目名|房间ID>",
   "pmctl.listGuarded": "🔒 已开护栏",
@@ -1019,7 +1029,8 @@ const zh = {
   "migration.lockRemoveFailed": "⚠️ 旧单实例锁清理失败(不阻塞启动,保留原样):{path}:{message}",
   "migration.lockKeptLive":
     "⚠️ 旧单实例锁仍有进程持有,已保留:{path}(确认无其他实例在跑后可手动删除)",
-  "migration.itemFailed": "⚠️ 旧布局迁移失败(已跳过该项,不影响启动):{label} {from} → {to}:{message}",
+  "migration.itemFailed": "⚠️ 旧布局迁移失败:{label} {from} → {to}:{message}(启动将中止,避免旧数据被冷落)",
+  "migration.failedAbort": "❌ 旧布局迁移失败 {count} 项({labels});为避免新家路径创建后旧数据被永久冷落,本次启动已停止。请修复后重试。",
   "migration.oldCleanupFailed":
     "⚠️ {label} 已复制到新家 {to},但清理旧文件 {from} 失败:{message}(下次启动按新旧并存处理)",
   "migration.tmpCleanupFailed":
@@ -1064,7 +1075,9 @@ const zh = {
   "doctor.b4.unparsable": "无法确认:engines 形态「{range}」解析不了,跳过 Node 版本门",
   "doctor.confirmPrompt": "修复以上 {count} 项安全项?[Y/n]",
   "doctor.fix.aborted": "已跳过修复(未确认)。报告保持原样,可随时再跑。",
+  "doctor.fix.collectFailed": "无法加载修复模块(安装可能不完整),已跳过修复: {message}",
   "doctor.fix.removeStaleCliPath": "删除配置里失效的 cliPath(桥回退自动发现)",
+  "doctor.fix.envCliPath": "cliPath 由环境变量 PI_CLI_PATH 覆盖,doctor 无法修复环境变量;请清除或修正 PI_CLI_PATH 后重跑",
   "doctor.fix.applied": "✅ 已修复 {id}: {summary}",
   "doctor.fix.noop": "ℹ️ {id} 无需改动(已是目标状态): {summary}",
   "doctor.fix.failed": "❌ {id} 修复失败: {message}",
@@ -1075,6 +1088,7 @@ const zh = {
 
   // ── doctor C 组(pi-courier 配置,spec #337 票 #340)────────────────
   "doctor.c1.missing": "配置文件缺失(尚未跑过 setup)",
+  "doctor.c.notDirectory": "路径不是目录: {path}(需要目录;请移走该文件或改用目录)",
   "doctor.c1.ok": "配置文件存在且为合法 JSON",
   "doctor.c1.corrupt": "配置文件不是合法 JSON",
   "doctor.c1.corruptNext": "手工修复该文件,或从同名 .broken 备份恢复;确认前不要重启桥",
@@ -1105,6 +1119,7 @@ const zh = {
   // ── doctor D 组(状态与目录,spec #337 票 #340)────────────────────
   "doctor.d.dirOk": "自管目录存在且权限符合 0700 契约",
   "doctor.d.dirMissing": "自管目录缺失:{dir}",
+  "doctor.d.dirNotDirectory": "路径不是目录:{dir}(需要目录)",
   "doctor.d.dirLoose": "自管目录权限过松({mode}):{dir},应为 0700",
   "doctor.d.dirWin32Perm": "无法确认:Windows 不表达 POSIX 目录权限(存在性已确认)",
   "doctor.d.lockFree": "无单实例锁(空闲)",
@@ -1124,6 +1139,7 @@ const zh = {
   "doctor.fix.chmodConfig": "配置文件权限收紧为 0600",
   "doctor.fix.selfManagedDir": "自管目录就位(缺失则创建、过松则收紧为 0700): {dir}",
   "doctor.fix.removeStaleLock": "删除陈旧单实例锁: {path}",
+  "doctor.fix.notDirectory": "路径 {dir} 不是目录,无法按目录修复;请先移走该文件",
   "doctor.fix.lockNowLive": "锁已被活进程持有,按活锁保留(不偷活锁)",
   "doctor.fix.clearManualStop": "清除人工停止标记残留: {path}",
   "doctor.fix.clearPendingUpdate": "清除 pending-update 回执残留: {path}",
@@ -1158,7 +1174,8 @@ const zh = {
   "doctor.h.jsonFail": "pi 侧凭据文件(auth.json)损坏",
   "doctor.h.credentialOk": "已配置凭据",
   "doctor.h.providers": "provider: {providers}",
-  "doctor.h.modelOk": "未配置凭据,但 models.json 有默认模型配置",
+  "doctor.h.modelOk": "未配置凭据,但 settings.json 配置了默认模型",
+  "doctor.h.loginHint": "pi  # 在 pi 里登录 provider(/login 或 pi dev 流程)",
   "doctor.h.noCredentialNoModel": "未发现凭据与默认模型(pi 无法调用模型)",
 
   // ── doctor E/F 组(网络/服务,spec #337 票 #342)────────────────────
@@ -1181,6 +1198,8 @@ const zh = {
   "doctor.e.proxy.unreachable": "代理不可达: {proxy}",
   "doctor.e.proxy.invalid": "代理配置非法(见 C5)",
   "doctor.f.notLinux": "无法确认:服务组仅适用于 Linux(systemd);Windows 用任务计划程序部署",
+  "doctor.f.systemctlUnavailable": "无法执行 systemctl: {message}(systemd --user 不可用/无 lingering,本组跳过)",
+  "doctor.f.startHint": "pi-courier start  # 若是有意停止,忽略本项(残留标记见 D4)",
   "doctor.f.unitMissing": "systemd unit 未安装: {unit}",
   "doctor.f.unitDisabled": "systemd unit 存在但未启用自启: {unit}",
   "doctor.f.unitEnabled": "systemd unit 已启用",

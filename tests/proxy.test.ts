@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import { setLocale } from "../src/i18n/index.js";
-import { proxyChildEnv, resolveProxySettings } from "../src/proxy.js";
+import { proxyChildEnv, redactProxyUrl, resolveProxySettings } from "../src/proxy.js";
 
 describe("resolveProxySettings", () => {
   it("config wins over env, source=config", () => {
@@ -223,5 +223,13 @@ describe("proxyChildEnv", () => {
     expect(withoutList?.NO_PROXY).toBeUndefined();
     expect(withoutList?.no_proxy).toBeUndefined();
     expect(Object.keys(withoutList ?? {})).toHaveLength(4);
+  });
+});
+
+describe("redactProxyUrl", () => {
+  it("masks the whole userinfo, so a password never reaches the log", () => {
+    expect(redactProxyUrl("http://alice:secret@proxy:8080")).toBe("http://***@proxy:8080");
+    expect(redactProxyUrl("http://alice:p@ss@proxy:8080")).toBe("http://***@proxy:8080");
+    expect(redactProxyUrl("http://proxy:8080")).toBe("http://proxy:8080");
   });
 });

@@ -63,8 +63,15 @@ describe("presetProblems (issue #119/#121)", () => {
     expect(presetProblems(cfg)).toEqual([]);
   });
 
-  it("flags malformed model refs with their config path", () => {
-    const cfg: MsgBridgeConfig = {
+  it("hand-edited non-string model/thinkingLevel values do not throw", () => {
+    const cfg = {
+      projects: { "!a:s": { workdir: "/w", model: 42, thinkingLevel: { level: "high" } } },
+    } as unknown as MsgBridgeConfig;
+    expect(() => presetProblems(cfg)).not.toThrow();
+    expect(presetProblems(cfg)).toEqual([]);
+  });
+
+  it("flags malformed model refs with their config path", () => {    const cfg: MsgBridgeConfig = {
       projects: { "!a:s": { workdir: "/w", model: "deepseek-v4-flash" } },
       modelFallbacks: ["zai/glm-5.3", "kimi"],
     };
