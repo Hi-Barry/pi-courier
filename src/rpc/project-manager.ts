@@ -64,6 +64,12 @@ export interface ProjectManagerOptions {
 /** 项目会话目录的固定缺省名(单一持有:派生名与回退路径都从它拼 —— 审计工程批 票19)。 */
 export const PROJECT_SESSION_DIR = ".pi-session";
 
+/** Upper bound on the busy-state probe used by /pmctl suspend and /pmctl rm
+ *  (review follow-up, PR #392): a wedged child must not hold the per-room
+ *  suspension gate — and a waiting rm — open forever. A timeout counts as
+ *  busy (the safe side: refuse to kill a turn we could not inspect). */
+const BUSY_STATE_TIMEOUT_MS = 5_000;
+
 /** 按 roomId 稳定派生的会话目录名(sha1 前 8 位,重启/重排后不变)。 */
 function deriveSessionDirName(roomId: string): string {
   const hash = crypto.createHash("sha1").update(roomId).digest("hex").slice(0, 8);
@@ -181,8 +187,16 @@ export class ProjectManager {
     // binding — a room that was un-bound, moved or re-guarded while a message
     // waited on a suspension gate must resolve against the post-gate truth,
     // never the entry captured before the wait.
-    const suspending = this.suspending.get(roomId);
-    if (suspending) await suspending;
+    // Defensive re-read (review follow-up, PR #392): the current owner
+    // deletes its gate before any waiter resumes, so a single await is
+    // sufficient today. The loop keeps the gate contract safe if a future
+    // writer ever REPLACES a gate instead of only installing one when none is
+    // pending (the PR2 idle timer is the expected future caller).
+    let suspending = this.suspending.get(roomId);
+    while (suspending) {
+      await suspending;
+      suspending = this.suspending.get(roomId);
+    }
     const entry = this.projectMap()[roomId];
     // A guarded binding is authoritative in every mode. The path guard lives in
     // the child process, so a guarded room sharing an instance with anybody else
@@ -593,14 +607,25 @@ export class ProjectManager {
   async isRoomBusy(roomId: string): Promise<boolean | undefined> {
     const rpc = this.projectRpcs.get(roomId);
     if (!rpc) return undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const state = await rpc.requireClient().getState();
+      // Bounded probe (review follow-up, PR #392): a wedged child must not
+      // hold the suspension gate (and a waiting /pmctl rm) open forever.
+      const state = await Promise.race([
+        rpc.requireClient().getState(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("getState timed out")), BUSY_STATE_TIMEOUT_MS);
+        }),
+      ]);
       if (state.isStreaming) return true;
       if (typeof state.pendingMessageCount === "number" && state.pendingMessageCount > 0) return true;
       return false;
     } catch {
-      // State unreadable — treat as busy so the refusal path is the safe one.
+      // State unreadable or the probe timed out — treat as busy so the
+      // refusal path is the safe one.
       return true;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
   /** Whether this room is mid-suspension right now (issue #388): the queue
@@ -729,5 +754,12 @@ export class ProjectManager {
     // suspension still unwinding (a stopped process, a cleared binding —
     // nothing left for the marker to describe).
     this.suspended.clear();
+    // Close the symmetric window (review follow-up, PR #392): the first bump
+    // only voids suspensions that started BEFORE stopAll. One that starts
+    // DURING the stop loop above captures the already-bumped generation, so
+    // its late marker-add would pass the check and survive this wipe. Bump
+    // again after the clear — there is no await between the clear and this
+    // line, so every continuation that checks afterwards sees the new value.
+    this.suspendGeneration++;
   }
 }

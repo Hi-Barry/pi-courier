@@ -633,6 +633,26 @@ describe("ProjectManager.suspendProjectIfIdle", () => {
     expect(await pm.isRoomBusy("!a:s")).toBe(true);
   });
 
+  // Review follow-up (PR #392): the busy probe is bounded; a wedged child
+  // must not hold the gate (and a waiting /pmctl rm) forever.
+  it("suspendProjectIfIdle: a state read that never settles becomes busy after the timeout, gate released", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    const rpc = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc.requireClient.mockReturnValue({ getState: vi.fn(() => new Promise(() => {})) });
+    vi.useFakeTimers();
+    try {
+      const outcome = pm.suspendProjectIfIdle("!a:s");
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await outcome).toBe("busy");
+      expect(pm.isSuspended("!a:s")).toBe(false);
+      expect(pm.isSuspending("!a:s")).toBe(false); // gate released, no leak
+      expect(rpcs[0].stop).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // ---- review follow-ups (PR #392 round 2) --------------------------------
 
   // Blocking item 1: the gate must carry the OWNER's outcome — a rider never
@@ -852,7 +872,31 @@ describe("ProjectManager.suspendProjectIfIdle", () => {
     expect(pm.isRunning("!a:s")).toBe(false);
   });
 
-  // Busy gate semantics around the atomic check→stop window.
+  // Review follow-up (PR #392): the first generation bump only voids
+  // suspensions that started BEFORE stopAll. One that starts DURING the stop
+  // loop captures the already-bumped value, so the wipe must bump again after
+  // clearing — otherwise the late marker survives the restart.
+  it("a suspension that begins during stopAll's wipe does not re-add its marker", async () => {
+    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    await pm.getRpcForRoom("!a:s");
+    const rpc0 = rpcs[0] as unknown as { requireClient: ReturnType<typeof vi.fn> };
+    rpc0.requireClient.mockReturnValue(idleFace());
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    (rpcs[0].stop as ReturnType<typeof vi.fn>).mockImplementation(() => gate);
+    // stopAll bumps the generation, then hangs on the same stop.
+    const wipe = pm.stopAll();
+    await Promise.resolve();
+    // A suspension starts DURING the wipe: it captures the already-bumped
+    // generation, so only the post-clear bump can void its marker.
+    const suspending = pm.suspendProjectIfIdle("!a:s");
+    await Promise.resolve();
+    release();
+    expect(await suspending).toBe("suspended");
+    await wipe;
+    expect(pm.isSuspended("!a:s")).toBe(false);
+    expect(pm.isRunning("!a:s")).toBe(false); // the wipe stopped it
+  });
   it("suspendProjectIfIdle: idle room suspends under the gate; a concurrent message waits", async () => {
     const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
     await pm.getRpcForRoom("!a:s");
