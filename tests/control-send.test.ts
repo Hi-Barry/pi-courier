@@ -138,6 +138,21 @@ describe("handleSendFiles", () => {
     expect(result.body).toMatchObject({ ok: false, error: { code: "e2ee_unavailable" } });
   });
 
+  it("预检抛 transport 的 EncryptedRoomUnsupportedError 也归类为 e2ee_unavailable", async () => {
+    const refusal = new Error("encrypted room has no crypto stack");
+    refusal.name = "EncryptedRoomUnsupportedError";
+    const deps = fakeDeps({
+      assertSendable: vi.fn(async () => {
+        throw refusal;
+      }),
+    });
+
+    const result = await handleSendFiles({ files: ["a.txt"] }, projectSession, deps);
+
+    expect(result.status).toBe(502);
+    expect(result.body).toMatchObject({ ok: false, error: { code: "e2ee_unavailable" } });
+  });
+
   it("发送前预检失败时连 caption 与文件都不发", async () => {
     const deps = fakeDeps({
       assertSendable: vi.fn(async () => {

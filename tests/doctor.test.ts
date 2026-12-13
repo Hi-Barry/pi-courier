@@ -240,6 +240,12 @@ describe("maskSecrets — 脱敏(报告与 JSON 均不出现完整 token,最多�
     expect(masked).not.toContain("secretpw");
   });
 
+  it("URL 密码含字面 @:按最后一个 @ 分隔,整段密码打码", () => {
+    const masked = maskSecrets("proxy http://alice:p@ss@proxy.example:8080");
+    expect(masked).toContain("alice:****@proxy.example:8080");
+    expect(masked).not.toContain("p@ss");
+  });
+
   it("≥24 字符含数字的不透明串(老式 token 兜底):只留前 4 位", () => {
     const masked = maskSecrets("token9ab cDEFGHIJKLMNOPQRSTUVWXYZ123456 tail");
     expect(masked).not.toContain("cDEFGHIJKLMNOPQRSTUVWXYZ123456");

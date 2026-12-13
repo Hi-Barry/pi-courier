@@ -112,6 +112,9 @@ describe("resolveSendableFile", () => {
     fs.mkdirSync(path.join(home, ".ssh"), { recursive: true });
     fs.mkdirSync(workdir, { recursive: true });
     fs.writeFileSync(path.join(home, ".pi", "pi-courier.json"), "{}");
+    fs.writeFileSync(path.join(home, ".pi", "pi-courier.json.broken"), "{}");
+    fs.writeFileSync(path.join(home, ".pi", "pi-courier.json.doctor-backup"), "{}");
+    fs.writeFileSync(path.join(home, ".pi", "pi-courier.json.tmp-abc"), "{}");
     fs.writeFileSync(path.join(home, ".pi", "agent", "auth.json"), "{}");
     fs.writeFileSync(path.join(home, ".ssh", "id_rsa"), "key");
     fs.writeFileSync(path.join(home, ".ssh", "config"), "Host *");
@@ -133,6 +136,11 @@ describe("resolveSendableFile", () => {
 
     for (const input of [
       "~/.pi/pi-courier.json",
+      // Byte-copies of the config carry the same Matrix token; the basename
+      // rule must cover every sibling the bridge writes.
+      "~/.pi/pi-courier.json.broken",
+      "~/.pi/pi-courier.json.doctor-backup",
+      "~/.pi/pi-courier.json.tmp-abc",
       "~/.pi/agent/auth.json",
       "~/.ssh/id_rsa",
       // Not a sensitive basename: only the denied tree can stop this one.

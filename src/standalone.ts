@@ -48,7 +48,7 @@ import { setLocale, t } from "./i18n/index.js";
 import { buildLegacyMigrationPlan, runLegacyMigration } from "./legacy-migration.js";
 import { acquireLock, releaseLock } from "./lock.js";
 import { logger, parseLogLevel, setLogLevel } from "./logger.js";
-import { applyProxySettings, proxyChildEnv } from "./proxy.js";
+import { applyProxySettings, proxyChildEnv, redactProxyUrl } from "./proxy.js";
 import { ReminderClock } from "./reminders/reminder-clock.js";
 import type { ReminderEntry } from "./reminders/reminder-store.js";
 import { ReminderStore } from "./reminders/reminder-store.js";
@@ -271,7 +271,7 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // (如 socks5://)在此抛双语提示,进程经底部 catch 停下,不留连接超时。
   const proxySettings = applyProxySettings(config);
   if (proxySettings.source !== "none") {
-    logger.info(t("proxy.active", { proxy: proxySettings.proxy, source: proxySettings.source, path: layout.configPath }));
+    logger.info(t("proxy.active", { proxy: redactProxyUrl(proxySettings.proxy!), source: proxySettings.source, path: layout.configPath }));
   }
 
   // ---- startup state (spec #99 票7 / #106) ----------------------------------
