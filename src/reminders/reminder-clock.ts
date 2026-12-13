@@ -22,6 +22,8 @@ const LATE_DELIVERY_CAP = 50;
 /** A tick delivery later than this counts as late (startup catch-up is
  *  always late; timer fires drift by milliseconds only). */
 const LATE_THRESHOLD_MS = 60_000;
+/** Failed delivery retry backoff: keep the reminder, retry without spinning. */
+const RETRY_DELAY_MS = 60_000;
 
 export interface ReminderDelivery {
   chatId: string;
@@ -62,8 +64,14 @@ export class ReminderClock implements ReminderController {
     logger.info(`reminders: ${overdue.length} overdue while offline — catching up`);
     const deliverable = overdue.slice(0, this.lateCap);
     const dropped = overdue.slice(this.lateCap);
+    let failed = false;
     for (const entry of deliverable) {
-      await this.deliverEntry(entry, now);
+      // A failed delivery keeps the entry on disk for the next tick/startup;
+      // stop the catch-up loop instead of hammering the same broken transport.
+      if (!(await this.deliverEntry(entry, now))) {
+        failed = true;
+        break;
+      }
     }
     if (dropped.length > 0) {
       const byRoom = new Map<string, ReminderEntry[]>();
@@ -77,6 +85,13 @@ export class ReminderClock implements ReminderController {
           text: t("remind.dropped", { count: entries.length }),
         });
       }
+      // The summary says they were dropped: remove them from the store too, or
+      // the next tick delivers the whole batch and the lateCap is meaningless.
+      for (const entry of dropped) this.store.remove(entry.id);
+    }
+    if (failed) {
+      this.scheduleRetry();
+      return;
     }
     this.arm();
   }
@@ -124,6 +139,13 @@ export class ReminderClock implements ReminderController {
     this.timer = setTimeout(() => void this.tick(), delay);
   }
 
+  /** A delivery failed: the entry stays due, so retry after a fixed backoff
+   *  instead of re-arming at 0 ms and spinning on the broken transport. */
+  private scheduleRetry(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(() => void this.tick(), RETRY_DELAY_MS);
+  }
+
   private ticking = false;
 
   private async tick(): Promise<void> {
@@ -143,15 +165,25 @@ export class ReminderClock implements ReminderController {
       // arm() 都只排 dueAt>now 的未来项,无未来提醒时定时链彻底断掉,到期
       // 项被永久搁浅。所以每轮投递后按当前时间重新检查,直到没有到期项才
       // 收尾;补捞发生在同一个单飞 tick 内,不重入、不重复投递。
+      let failed = false;
       for (;;) {
         const now = Date.now();
         // Chunked arms can fire early (ceiling reached before dueAt): whatever
         // is still future stays in the store and re-arms.
         const due = this.store.due(now);
         if (due.length === 0) break;
+        failed = false;
         for (const entry of due) {
-          await this.deliverEntry(entry, now);
+          if (!(await this.deliverEntry(entry, now))) {
+            failed = true;
+            break;
+          }
         }
+        if (failed) break; // the entry stays due; retry after the backoff
+      }
+      if (failed) {
+        this.scheduleRetry();
+        return;
       }
       this.arm();
     } finally {
@@ -159,23 +191,27 @@ export class ReminderClock implements ReminderController {
     }
   }
 
-  /** Deliver + remove from the store. Late note when the fire slipped. */
-  private async deliverEntry(entry: ReminderEntry, now: number): Promise<void> {
+  /** Deliver + remove from the store. Late note when the fire slipped.
+   *  Returns false when delivery failed; the caller must keep the entry. */
+  private async deliverEntry(entry: ReminderEntry, now: number): Promise<boolean> {
     const slip = now - entry.dueAt;
     const late = slip >= LATE_THRESHOLD_MS ? t("remind.late", { minutes: Math.max(1, Math.round(slip / 60_000)) }) : "";
-    await this.safeDeliver({
+    const delivered = await this.safeDeliver({
       chatId: entry.chatId,
       transport: entry.transport,
       text: t("remind.due", { user: entry.username, text: entry.text }) + (late ? `\n${late}` : ""),
     });
-    this.store.remove(entry.id);
+    if (delivered) this.store.remove(entry.id);
+    return delivered;
   }
 
-  private async safeDeliver(delivery: ReminderDelivery): Promise<void> {
+  private async safeDeliver(delivery: ReminderDelivery): Promise<boolean> {
     try {
       await this.deliver(delivery);
+      return true;
     } catch (err) {
       logger.warn(`reminder delivery failed: ${errorMessage(err)}`);
+      return false;
     }
   }
 }

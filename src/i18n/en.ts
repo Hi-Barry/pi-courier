@@ -1078,7 +1078,8 @@ Note: pi itself is installed and upgraded independently on the system
   "migration.lockRemoveFailed": "⚠️ Failed to remove the old single-instance lock (startup not blocked, kept as-is): {path}: {message}",
   "migration.lockKeptLive":
     "⚠️ The old single-instance lock is still held by a live process; kept: {path} (delete manually once no other instance is running)",
-  "migration.itemFailed": "⚠️ Legacy layout migration failed (item skipped, startup not affected): {label} {from} → {to}: {message}",
+  "migration.itemFailed": "⚠️ Legacy layout migration failed: {label} {from} → {to}: {message} (startup will abort so the legacy data is not abandoned)",
+  "migration.failedAbort": "❌ Legacy layout migration failed for {count} item(s) ({labels}); startup stopped before creating new-home paths so the legacy data is not abandoned. Fix the issue and retry.",
   "migration.oldCleanupFailed":
     "⚠️ {label} was copied to the new home {to}, but removing the old file {from} failed: {message} (next startup treats this as both-exist)",
   "migration.tmpCleanupFailed":

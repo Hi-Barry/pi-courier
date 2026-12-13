@@ -135,9 +135,21 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // 先于语言解析:此时 locale 还是默认值,属已知可接受(语言要读配置,配置
   // 要等迁移搬家)。
   const layout = runtimeLayout();
-  runLegacyMigration({
+  const migration = runLegacyMigration({
     plan: buildLegacyMigrationPlan({ platform: process.platform, homedir: os.homedir(), layout }),
   });
+  if (migration.failed.length > 0) {
+    // Continuing would let the bridge create the new-home paths, so the next
+    // start would see "both exist" and silently abandon the legacy data
+    // forever. Stop before any new path is written; the next start retries.
+    console.error(
+      t("migration.failedAbort", {
+        count: migration.failed.length,
+        labels: migration.failed.map((f) => f.item.label).join(", "),
+      })
+    );
+    process.exit(1);
+  }
 
   // Single-instance guard (lockPath injected from the resolved layout)
   if (!acquireLock(layout.lockPath)) {
@@ -955,6 +967,12 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
     transportOf,
     isAdminRoom: (chatId) => managementRoomId(store.get()) === chatId,
     requesterOf: (chatId) => {
+      // The scheduler tool runs inside a turn: file it under that turn's
+      // starter, not the room's last speaker (a mid-turn message from someone
+      // else must not become the task's identity). The last-speaker map is
+      // only a fallback for a room the router has not seen a turn in yet.
+      const turnStarter = router.requesterForRoom(chatId);
+      if (turnStarter) return turnStarter;
       const seen = roomRequesters.get(chatId);
       return seen ? { userId: seen.userId, username: seen.username } : undefined;
     },
@@ -1128,7 +1146,9 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<void
   // 单房失败仅 warn 且条目照清:快照是死亡进程的报告,不是投递承诺。
   if (matrix?.isConnected) {
     await consumeQueueSnapshots(queueSnapshots, {
-      isProjectRoom: (roomId) => projectManager.isProjectRoom(roomId),
+      // A guarded binding has its own process even in single-project mode; the
+      // old isProjectRoom filter skipped it and then cleared its snapshot.
+      isProjectRoom: (roomId) => projectManager.usesDedicatedProcess(roomId),
       send: async (roomId, text) => {
         // sendMessage 自 #235 票1 起穿出 event_id,此处消费方仍只要完成
         // 语义,显式吞掉返回值保持 Promise<void> 契约。

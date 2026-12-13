@@ -1026,7 +1026,8 @@ const zh = {
   "migration.lockRemoveFailed": "⚠️ 旧单实例锁清理失败(不阻塞启动,保留原样):{path}:{message}",
   "migration.lockKeptLive":
     "⚠️ 旧单实例锁仍有进程持有,已保留:{path}(确认无其他实例在跑后可手动删除)",
-  "migration.itemFailed": "⚠️ 旧布局迁移失败(已跳过该项,不影响启动):{label} {from} → {to}:{message}",
+  "migration.itemFailed": "⚠️ 旧布局迁移失败:{label} {from} → {to}:{message}(启动将中止,避免旧数据被冷落)",
+  "migration.failedAbort": "❌ 旧布局迁移失败 {count} 项({labels});为避免新家路径创建后旧数据被永久冷落,本次启动已停止。请修复后重试。",
   "migration.oldCleanupFailed":
     "⚠️ {label} 已复制到新家 {to},但清理旧文件 {from} 失败:{message}(下次启动按新旧并存处理)",
   "migration.tmpCleanupFailed":

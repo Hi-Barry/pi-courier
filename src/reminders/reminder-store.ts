@@ -28,6 +28,9 @@ export const MAX_REMINDERS_PER_ROOM = 20;
 
 export class ReminderStore {
   private entries: ReminderEntry[] = [];
+  /** Whether `load()` has run. Commands can reach the store before the clock
+   *  starts; writing an unloaded (empty) array would wipe the disk copy. */
+  private loaded = false;
 
   constructor(private readonly file: JsonStateFile<ReminderEntry[]>) {}
 
@@ -52,10 +55,16 @@ export class ReminderStore {
       logger.warn(`reminder store: dropped ${loaded.length - valid.length} malformed entr(ies) from disk`);
     }
     this.entries = valid;
+    this.loaded = true;
+  }
+
+  private ensureLoaded(): void {
+    if (!this.loaded) this.load();
   }
 
   /** Active reminders, earliest due first. */
   list(): ReminderEntry[] {
+    this.ensureLoaded();
     return [...this.entries].sort((a, b) => a.dueAt - b.dueAt || a.createdAt - b.createdAt);
   }
 
@@ -70,6 +79,7 @@ export class ReminderStore {
   /** Add and persist. False when the room hit its cap — the caller turns that
    *  into a polite refusal; the store never silently drops. */
   add(entry: Omit<ReminderEntry, "id" | "createdAt">): boolean {
+    this.ensureLoaded();
     if (this.countForRoom(entry.chatId) >= MAX_REMINDERS_PER_ROOM) return false;
     this.entries.push({ ...entry, id: randomUUID().slice(0, 8), createdAt: Date.now() });
     this.persist();
@@ -77,6 +87,7 @@ export class ReminderStore {
   }
 
   remove(id: string): ReminderEntry | undefined {
+    this.ensureLoaded();
     const index = this.entries.findIndex((entry) => entry.id === id);
     if (index === -1) return undefined;
     const [removed] = this.entries.splice(index, 1);
@@ -88,6 +99,7 @@ export class ReminderStore {
    *  persist. Unfulfillable intent should not wait out the clock — returns
    *  how many were removed. */
   purgeRoom(chatId: string): number {
+    this.ensureLoaded();
     const before = this.entries.length;
     this.entries = this.entries.filter((entry) => entry.chatId !== chatId);
     const removed = before - this.entries.length;

@@ -22,6 +22,9 @@ import { logger } from "../logger.js";
 
 /** 台账保留窗:只回答「最近见过没有」,更久的历史没有查询价值。 */
 export const EVENT_LEDGER_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+/** In-memory ceiling between compactions. The retention window still applies;
+ *  this only bounds a long-running process that sees an event flood. */
+const SEEN_CAP = 100_000;
 
 export interface EventLedger {
   /** true = 本会话是台账首运(文件不存在/读不出):stale 一律维持丢弃 ——
@@ -40,7 +43,7 @@ interface LedgerLine {
 }
 
 export class FileEventLedger implements EventLedger {
-  private readonly seenIds = new Set<string>();
+  private readonly seenIds = new Map<string, number>();
   /** true = 启动时台账不存在(或读不出):本会话 stale 维持全丢(等价现状)。 */
   readonly freshStart: boolean;
   private readonly retentionMs: number;
@@ -69,7 +72,15 @@ export class FileEventLedger implements EventLedger {
   }
 
   record(eventId: string): void {
-    this.seenIds.add(eventId);
+    this.seenIds.set(eventId, Date.now());
+    // Bound a long-running process: rewrite the ledger at the cap instead of
+    // growing memory (and the append-only file) forever.
+    if (this.seenIds.size > SEEN_CAP) {
+      this.compact(
+        [...this.seenIds].map(([id, ts]) => ({ id, ts })),
+        true
+      );
+    }
     const line = JSON.stringify({ id: eventId, ts: Date.now() }) + "\n";
     appendFile(this.filePath, line).catch((err: unknown) => {
       logger.warn(`event ledger append failed (memory stays authoritative): ${errorMessage(err)}`);
@@ -125,9 +136,12 @@ export class FileEventLedger implements EventLedger {
   /** 启动压实:整文件重写一次,只留保留窗内的记录(原子写,tmp+rename)。 */
   private compact(entries: Array<{ id: string; ts: number }>, keepInit: boolean): void {
     const cutoff = Date.now() - this.retentionMs;
-    const kept = entries.filter((e) => e.ts >= cutoff);
+    let kept = entries.filter((e) => e.ts >= cutoff);
+    if (kept.length > SEEN_CAP) {
+      kept = kept.sort((a, b) => a.ts - b.ts).slice(-SEEN_CAP);
+    }
     this.seenIds.clear();
-    for (const e of kept) this.seenIds.add(e.id);
+    for (const e of kept) this.seenIds.set(e.id, e.ts);
     const dropped = entries.length - kept.length;
     const lines = kept.map((e) => JSON.stringify({ id: e.id, ts: e.ts }));
     if (keepInit || lines.length === 0) lines.unshift(JSON.stringify({ init: Date.now() }));
