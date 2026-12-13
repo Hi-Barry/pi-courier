@@ -150,20 +150,31 @@ export function guardRootProblem(workdir: string): "missing" | "notDirectory" | 
   // disagree about — and two rooms can then share one real directory while each
   // command surface sees its own spelling.
   if (real !== path.resolve(workdir)) return "symlink";
-  if (real === path.parse(real).root || real === path.resolve(home)) return "tooBroad";
+  if (real === path.parse(real).root || real === realish(home)) return "tooBroad";
   // A root that contains the bridge's own tree lets the guarded session edit the
   // bridge, its config and its token. The pmctl surface refuses it; this is the
   // load-bearing re-check at spawn time, for a binding that was armed before the
   // checkout moved or was edited by hand.
-  const bridgeRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const bridgeRoot = realish(path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", ".."));
   if (insidePath(bridgeRoot, real)) return "bridge";
   for (const sensitive of [path.join(home, ".ssh"), path.join(home, ".pi")]) {
-    if (overlaps(real, sensitive)) return "credentials";
+    if (overlaps(real, realish(sensitive))) return "credentials";
   }
   for (const own of [layout.configDir, layout.stateDir, layout.dataDir, piAgentDir()]) {
-    if (overlaps(real, own)) return "state";
+    if (overlaps(real, realish(own))) return "state";
   }
   return null;
+}
+
+/** Resolve symlinks where the path exists; keep the lexical form otherwise.
+ *  `real` above is realpath'd, so every path it is compared against must be
+ *  too — a symlinked home/agent directory otherwise slips past the checks. */
+function realish(value: string): string {
+  try {
+    return fs.realpathSync(value);
+  } catch {
+    return path.resolve(value);
+  }
 }
 
 /** True when either path contains the other (they are equal too). */

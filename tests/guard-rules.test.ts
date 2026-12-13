@@ -388,6 +388,41 @@ describePosix("the escapes found in review of PR #365", () => {
     expect(writeTargetsInCommand("cat /a/b")).toEqual([]);
   });
 
+  it("judges writes in later segments, wrappers and option-carried destinations", () => {
+    const agent = join(tmp, "agent");
+    const cases: [string, boolean][] = [
+      [`true; rm -rf ${join(agent, "extensions")}`, true],
+      [`echo x | tee ${join(agent, "AGENTS.md")}`, true],
+      [`find ${agent} -exec rm {} +`, true],
+      [`sudo -u root rm -rf ${join(agent, "skills")}`, true],
+      [`bash -c 'rm -rf ${join(agent, "skills")}'`, true],
+      [`sed --in-place s/a/b/ ${join(agent, "settings.json")}`, true],
+      [`sed -Ei s/a/b/ ${join(agent, "settings.json")}`, true],
+      [`cp -t ${join(agent, "dest")} ${join(policy.root, "a")}`, true],
+      [`echo x &> ${join(agent, "out")}`, true],
+      [`echo x > ${join(policy.root, "out")}`, false],
+      ["echo hi > /dev/null", false],
+      [`find ${policy.root} -exec cat {} +`, false],
+      ["cd build && make", false]
+    ];
+    for (const [command, mustBlock] of cases) {
+      const verdict = decideToolCall("bash", { command }, policy, policy.root, false);
+      if (mustBlock) expect(verdict.block, `expected a refusal: ${command}`).toBeDefined();
+      else expect(verdict.block, `expected to be allowed: ${command}`).toBeUndefined();
+    }
+  });
+
+  it("names the write target inside later segments and wrappers", () => {
+    expect(writeTargetsInCommand("true; rm -rf /a/b")).toContain("/a/b");
+    expect(writeTargetsInCommand("echo x | tee /a/b")).toContain("/a/b");
+    expect(writeTargetsInCommand("sudo -u root rm -rf /a/b")).toContain("/a/b");
+    expect(writeTargetsInCommand("bash -c 'rm -rf /a/b'")).toContain("/a/b");
+    expect(writeTargetsInCommand("sed --in-place s/a/b/ /a/b")).toContain("/a/b");
+    expect(writeTargetsInCommand("cp -t /a/dest /a/src")).toContain("/a/dest");
+    expect(writeTargetsInCommand("echo x &> /a/b")).toContain("/a/b");
+    expect(writeTargetsInCommand("find /a/root -exec rm {} +")).toContain("/a/root");
+  });
+
   it("refuses brace expansion, which hides every path in the command", () => {
     expect(braceExpanded("cat {/home/a,/etc}/passwd")).toBe(true);
     expect(braceExpanded("echo {1,2}")).toBe(true);

@@ -19,18 +19,30 @@
  * directories, and why the container remains the answer to a hostile
  * participant.
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { decideToolCall, type GuardPolicy, SYSTEM_READ_PATHS } from "./rules.js";
+
+/** Resolve symlinks where the path exists; keep the lexical form otherwise.
+ *  The rules realpath every candidate, so the policy roots must be real paths
+ *  too or a symlinked home/resource root never matches its own allow entry. */
+function realish(value: string): string {
+  try {
+    return fs.realpathSync(value);
+  } catch {
+    return path.resolve(value);
+  }
+}
 
 /** The root this instance is confined to. The bridge passes it explicitly;
  *  falling back to the working directory keeps the guard correct when started
  *  by hand, and the value is captured now because it must not move later. */
-const ROOT = path.resolve(process.env.PI_COURIER_GUARD_ROOT || process.cwd());
+const ROOT = realish(process.env.PI_COURIER_GUARD_ROOT || process.cwd());
 
 /** The guard's own home. The bridge sets `$HOME` to it for this process, so a
  *  model asking for `~/.ssh/id_rsa` asks for a file inside the guard and finds
  *  nothing — which is the point: the real home is not reachable by accident. */
-const HOME = path.resolve(process.env.PI_COURIER_GUARD_HOME || process.env.HOME || ROOT);
+const HOME = realish(process.env.PI_COURIER_GUARD_HOME || process.env.HOME || ROOT);
 
 /** Read-only exceptions: the resources pi loads for the user (skills, prompts,
  *  AGENTS.md) and any configured resource root. Deliberately not the agent
@@ -40,7 +52,7 @@ const ALLOW = (process.env.PI_COURIER_GUARD_ALLOW || "")
   .split(path.delimiter === ":" ? ":" : path.delimiter)
   .map((entry) => entry.trim())
   .filter((entry) => entry !== "")
-  .map((entry) => path.resolve(entry));
+  .map((entry) => realish(entry));
 
 /** Variables the guard expands before judging, so a path named through a
  *  variable is judged against the file it reaches: without this,
