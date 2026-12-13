@@ -719,7 +719,7 @@ const en: Record<MessageKey, string> = {
   "pmctl.managementRoomOnly": "❌ /pmctl is only available in the management room (a DM with the bot)",
   "pmctl.matrixOnly": "❌ /pmctl unavailable (Matrix deployments only)",
   "pmctl.adminOnly": "❌ Not allowed (/pmctl is admin-only)",
-  "pmctl.unknownOp": "❌ Unknown operation: {op}\nAvailable: new / list / show / rm / mv / rename",
+  "pmctl.unknownOp": "❌ Unknown operation: {op}\nAvailable: new / list / show / rm / mv / rename / claim / share / wt / bind / unbind / guard / suspend / resume",
   "pmctl.new.usage":
     "Usage: /pmctl new <project name> [path]\nPath is optional: defaults to a same-named directory under the project root (e.g. newapp → ~/Projects/newapp); relative and absolute paths work too.",
   "pmctl.noInviteTarget": "❌ No invite target (no trusted users configured)",
@@ -753,6 +753,13 @@ const en: Record<MessageKey, string> = {
   "pmctl.statusRunning": "✅ running",
   "pmctl.statusStopped": "⏸️ not started",
   "pmctl.statusLazy": "⏸️ not started (lazy)",
+  "pmctl.statusSuspended": "⏸️ suspended",
+  "pmctl.suspend.usage": "Usage: /pmctl {op} <project name|room ID>",
+  "pmctl.suspend.ok":
+    "⏸️ {name} suspended — process stopped, binding kept.\n• The next message in the room starts a fresh instance (session preserved).\n• /pmctl resume {name} clears the state without spawning.\n• Workdir kept: {workdir}",
+  "pmctl.suspend.busy":
+    "❌ {name} has a turn in flight or queued messages — wait for it to finish, or /stop it first if you really want to cut it off.",
+  "pmctl.resume.ok": "▶️ {name} resumed — the next message starts it (or it is already running).",
   "pmctl.list": "**Project list** ({count}):\n{lines}",
   "pmctl.show.usage": "Usage: /pmctl show <project name|room ID>",
   "pmctl.listGuarded": "🔒 guarded",

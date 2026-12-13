@@ -29,6 +29,7 @@ describe("PmctlController", () => {
   let controller: PmctlController;
   let replies: string[];
   let notices: Array<{ roomId: string; text: string }>;
+  let suspendedRooms: Set<string>;
   const reply = async (text: string) => {
     replies.push(text);
   };
@@ -42,6 +43,7 @@ describe("PmctlController", () => {
     vi.setSystemTime(1_000_000);
     replies = [];
     notices = [];
+    suspendedRooms = new Set();
     const projects = new Map<string, ProjectEntry>();
     pm = {
       isMultiProject: true,
@@ -60,6 +62,15 @@ describe("PmctlController", () => {
       }),
       renameProject: vi.fn(),
       stopAll: vi.fn(),
+      isSuspended: vi.fn().mockReturnValue(false),
+      suspendProjectIfIdle: vi.fn().mockImplementation(async (roomId: string) => {
+        suspendedRooms.add(roomId);
+        return "suspended" as const;
+      }),
+      resumeProject: vi.fn().mockImplementation(async (roomId: string) => {
+        suspendedRooms.delete(roomId);
+      }),
+      isRoomBusy: vi.fn().mockResolvedValue(undefined),
       sessionDirFor: vi.fn().mockImplementation((roomId: string) => {
         const e = projects.get(roomId);
         return e ? `${e.workdir}/.pi-session` : ".pi-session";
@@ -1379,4 +1390,97 @@ describe("PmctlController share & wt (spec #299 票09)", () => {
     expect(replies.at(-1)).toContain(resolve(guardDir));
   });
 
+  // ---- /pmctl suspend + resume (issue #388, manual suspend) -----------------
+
+  it("suspends a project by name: process stopped via the manager, binding kept", async () => {
+    const dir = mkdtempSync(join(tmpDir, "proj-"));
+    pm.registerProject("!room:server", resolve(dir), "proj");
+    await handle("/pmctl suspend proj");
+    expect(pm.suspendProjectIfIdle).toHaveBeenCalledWith("!room:server");
+    // The reply names the project and its kept workdir.
+    expect(replies.at(-1)).toContain("proj");
+    expect(replies.at(-1)).toContain(resolve(dir));
+    // The binding survives — removeProject must never have been called.
+    expect(pm.removeProject).not.toHaveBeenCalled();
+  });
+
+  it("suspends a project by room ID too", async () => {
+    const dir = mkdtempSync(join(tmpDir, "proj-"));
+    pm.registerProject("!room:server", resolve(dir), "proj");
+    await handle("/pmctl suspend !room:server");
+    expect(pm.suspendProjectIfIdle).toHaveBeenCalledWith("!room:server");
+  });
+
+  it("refuses to suspend while a turn is in flight or messages are queued", async () => {
+    const dir = mkdtempSync(join(tmpDir, "proj-"));
+    pm.registerProject("!room:server", resolve(dir), "proj");
+    (pm.suspendProjectIfIdle as ReturnType<typeof vi.fn>).mockResolvedValueOnce("busy");
+    await handle("/pmctl suspend proj");
+    // The atomic seam was consulted (not the separate isRoomBusy+stop pair).
+    expect(pm.suspendProjectIfIdle).toHaveBeenCalledWith("!room:server");
+    // The refusal tells the operator what to do instead of killing silently.
+    expect(replies.at(-1)).toContain("proj");
+    expect(replies.at(-1)).toMatch(/\/stop|等待|先 \/stop/);
+  });
+
+  it("an unreadable busy state is the safe refusal (suspend does not proceed)", async () => {
+    const dir = mkdtempSync(join(tmpDir, "proj-"));
+    pm.registerProject("!room:server", resolve(dir), "proj");
+    // suspendProjectIfIdle never rejects (isRoomBusy catches internally and
+    // reports busy), but the controller must not depend on that: a throwing
+    // seam surfaces as a rejected handle() promise, and the suspend never
+    // proceeds to the ok receipt.
+    (pm.suspendProjectIfIdle as ReturnType<typeof vi.fn>).mockImplementationOnce(() => {
+      throw new Error("rpc gone");
+    });
+    await expect(handle("/pmctl suspend proj")).rejects.toThrow("rpc gone");
+    expect(replies.at(-1)?.match(/suspended|已挂起/)).toBeFalsy();
+  });
+
+  it("suspend of an unknown project is reported, not a crash", async () => {
+    await handle("/pmctl suspend nope");
+    expect(replies.at(-1)).toContain("nope");
+    expect(pm.suspendProjectIfIdle).not.toHaveBeenCalled();
+  });
+
+  it("bare /pmctl suspend shows usage", async () => {
+    await handle("/pmctl suspend");
+    expect(replies.at(-1)).toContain("/pmctl suspend");
+  });
+
+  it("resume clears the suspension marker without spawning", async () => {
+    const dir = mkdtempSync(join(tmpDir, "proj-"));
+    pm.registerProject("!room:server", resolve(dir), "proj");
+    await handle("/pmctl suspend proj");
+    await handle("/pmctl resume proj");
+    expect(pm.resumeProject).toHaveBeenCalledWith("!room:server");
+    expect(pm.getRpcForRoom).not.toHaveBeenCalled();
+    expect(replies.at(-1)).toContain("proj");
+  });
+
+  it("/pmctl list shows the suspended state for suspended rooms", async () => {
+    const dir = mkdtempSync(join(tmpDir, "proj-"));
+    pm.registerProject("!room:server", resolve(dir), "proj");
+    (pm.isSuspended as ReturnType<typeof vi.fn>).mockImplementation((roomId: string) =>
+      suspendedRooms.has(roomId)
+    );
+    await handle("/pmctl suspend proj");
+    replies.length = 0;
+    await handle("/pmctl list");
+    expect(replies.at(-1)).toContain("已挂起");
+    // After resume the state is gone from the list.
+    await handle("/pmctl resume proj");
+    replies.length = 0;
+    await handle("/pmctl list");
+    expect(replies.at(-1)).not.toContain("已挂起");
+  });
+
+  it("suspend is not a binding verb: single-project mode rejects it", async () => {
+    pm.isMultiProject = false;
+    await handle("/pmctl suspend proj");
+    // Gate wording (single-project mode), not a suspend — and the manager was
+    // never asked to stop anything.
+    expect(replies.at(-1)).toContain("单工程模式");
+    expect(pm.suspendProjectIfIdle).not.toHaveBeenCalled();
+  });
 });
