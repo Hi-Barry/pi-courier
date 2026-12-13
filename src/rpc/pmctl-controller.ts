@@ -635,18 +635,12 @@ export class PmctlController {
       return;
     }
 
-    const label = path.basename(workdir.replace(/[/\\]+$/, "")) || roomId;
-    // The label becomes the operator's only handle for rm/guard/mv; validate it
-    // like /pmctl new and /pmctl rename (a whitespace/duplicate basename would
-    // make `findProject` resolve the wrong room).
-    const existingLabel = existing ? projectLabelOf(existing) : undefined;
-    const labelError = validateProjectLabel(
-      label,
-      this.currentLabels().filter((candidate) => candidate !== existingLabel)
-    );
-    if (labelError) {
-      await reply(labelError);
-      return;
+    let label = path.basename(workdir.replace(/[/\\]+$/, "")) || roomId;
+    if (!existing) {
+      // The label is derived, not chosen: a long/space-containing checkout name
+      // must not block the bind. Fall back to the room id when it is unusable
+      // (duplicate/whitespace/too long); an existing binding keeps its name.
+      if (validateProjectLabel(label, this.currentLabels())) label = roomId;
     }
     if (existing) {
       await this.opts.projectManager.updateProjectWorkdir(roomId, workdir);

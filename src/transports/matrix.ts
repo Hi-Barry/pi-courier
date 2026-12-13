@@ -67,6 +67,9 @@ export class MatrixProvider {
   private botUserId?: string;
   private joinedRooms = new Set<string>();
   private roomMemberCount = new Map<string, number>();
+  /** Encryption state is immutable per room; cache it so crypto-less sends do
+   *  not make a state request (and a 404 log line) for every message. */
+  private roomEncryption = new Map<string, boolean>();
   private connectedAt = 0;
   /** Per-room event_id → excerpt ring cache backing reply quotes (issue #56 票5). */
   private quoteCache: QuoteCache = createQuoteCache();
@@ -322,8 +325,10 @@ export class MatrixProvider {
    *  caption — so callers check before the first message. */
   async assertSendable(roomId: string): Promise<void> {
     if (!this.client) throw new Error("Matrix client not connected");
+    // With crypto the SDK encrypts the event; no state read is needed here.
+    if (this.client.crypto) return;
     if (!(await this.roomIsEncrypted(roomId))) return;
-    if (!this.client.crypto) throw new EncryptedRoomUnsupportedError(roomId);
+    throw new EncryptedRoomUnsupportedError(roomId);
   }
 
   /** Find or create the bot↔user DM (trusted-user target, spec #393). The
@@ -389,19 +394,30 @@ export class MatrixProvider {
    *  for any reason other than "no encryption state" is treated as encrypted:
    *  unknown must never mean "send plaintext". */
   private async roomIsEncrypted(roomId: string): Promise<boolean> {
+    const cached = this.roomEncryption.get(roomId);
+    if (cached !== undefined) return cached;
     const client = this.client;
     if (!client) return false;
-    if (client.crypto) return client.crypto.isRoomEncrypted(roomId);
+    if (client.crypto) {
+      const encrypted = await client.crypto.isRoomEncrypted(roomId);
+      this.roomEncryption.set(roomId, encrypted);
+      return encrypted;
+    }
     try {
       const state = await client.getRoomStateEvent(roomId, "m.room.encryption", "");
-      return typeof state?.algorithm === "string";
+      const encrypted = typeof state?.algorithm === "string";
+      this.roomEncryption.set(roomId, encrypted);
+      return encrypted;
     } catch (err) {
       const code = (err as { errcode?: unknown; statusCode?: unknown } | null) ?? {};
       const notFound =
         code.errcode === "M_NOT_FOUND" ||
         code.statusCode === 404 ||
         /not found|404/i.test(err instanceof Error ? err.message : "");
-      if (notFound) return false;
+      if (notFound) {
+        this.roomEncryption.set(roomId, false);
+        return false;
+      }
       throw new EncryptedRoomUnsupportedError(roomId);
     }
   }

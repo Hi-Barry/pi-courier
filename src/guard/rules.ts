@@ -697,12 +697,13 @@ function editsInPlace(tokens: string[]): boolean {
   return tokens.some((token) => token === "--in-place" || token.startsWith("--in-place=") || /^-[A-Za-z]*i/.test(token));
 }
 
-/** Whether a command token list names a write verb (used by find -exec). */
-function namesWriteVerb(tokens: string[], start: number): boolean {
+/** Whether the executed command writes the files it is handed (so find's
+ *  search roots are the write targets); destination writers only write their
+ *  explicit destination, which the token scan already collects. */
+function rootsAreWrites(tokens: string[], start: number): boolean {
   const verb = path.basename(tokens[start]!);
-  if (ALL_OPERAND_WRITERS.has(verb) || DESTINATION_WRITERS.has(verb)) return true;
-  if ((verb === "sed" || verb === "perl" || verb === "ruby") && editsInPlace(tokens)) return true;
-  return false;
+  if (ALL_OPERAND_WRITERS.has(verb)) return true;
+  return (verb === "sed" || verb === "perl" || verb === "ruby") && editsInPlace(tokens);
 }
 
 /** Collect writes from one simple command's token list. */
@@ -824,14 +825,22 @@ function collectFindWrites(tokens: string[], start: number, out: string[], depth
     }
     if (token !== "-exec" && token !== "-execdir" && token !== "-ok" && token !== "-okdir") continue;
     const sub = tokens.slice(i + 1);
-    const plus = sub.indexOf("+");
-    const cmd = plus === -1 ? sub : sub.slice(0, plus);
+    // `\;` (escaped) and `+` both terminate the exec clause; the tokenizer may
+    // leave the escaped semicolon as a bare `\` or `;` token.
+    const term = sub.findIndex((candidate) => candidate === "+" || candidate === "\\" || candidate === ";" || candidate === "\\;");
+    const cmd = term === -1 ? sub : sub.slice(0, term);
     const subStart = commandStart(cmd);
-    if (subStart !== undefined && namesWriteVerb(cmd, subStart)) {
-      writeAction = true;
-      collectWritesFromTokens(cmd, out, depth + 1);
+    if (subStart !== undefined) {
+      const subOut: string[] = [];
+      collectWritesFromTokens(cmd, subOut, depth + 1);
+      if (subOut.length > 0) {
+        writeAction = true;
+        out.push(...subOut);
+      }
+      // `rm {}` / `sed -i {}`: the found roots are the files being written.
+      if (rootsAreWrites(cmd, subStart)) writeAction = true;
     }
-    i += 1 + cmd.length + (plus === -1 ? 0 : 1);
+    i += 1 + cmd.length + (term === -1 ? 0 : 1);
   }
   if (writeAction) out.push(...roots);
 }

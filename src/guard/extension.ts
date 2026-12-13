@@ -23,14 +23,21 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { decideToolCall, type GuardPolicy, SYSTEM_READ_PATHS } from "./rules.js";
 
-/** Resolve symlinks where the path exists; keep the lexical form otherwise.
- *  The rules realpath every candidate, so the policy roots must be real paths
- *  too or a symlinked home/resource root never matches its own allow entry. */
+/** Resolve symlinks in the existing prefix; append the still-missing tail.
+ *  The rules realpath every candidate, so a lazily-created attachment allow
+ *  root must resolve its existing ancestors too or it never matches. */
 function realish(value: string): string {
-  try {
-    return fs.realpathSync(value);
-  } catch {
-    return path.resolve(value);
+  let current = path.resolve(value);
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(current), ...missing.slice().reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(value);
+      missing.push(path.basename(current));
+      current = parent;
+    }
   }
 }
 

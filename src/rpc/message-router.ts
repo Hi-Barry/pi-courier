@@ -1756,6 +1756,13 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         } catch {
           // 接力检查的任何意外不得挡住 prompt 本身。
         }
+        // A recap capture owns this process's next turn: refuse BEFORE draining
+        // the mailbox / peeking attachments, so a refused prompt consumes
+        // nothing and the room's queued lines stay for the next attempt.
+        if (recapLedger.hasCapture(rpc)) {
+          await sendReply(ctx.msg.chatId, ctx.msg.transport, t("router.recapBusy"));
+          return REFUSED;
+        }
         // 票05(spec #299):触发点清仓增量信箱 —— 未触发的房间可见文本以摘要
         // 并入本次 prompt;信箱空 = 原文逐字节(单 bot 房零变化)。drain 无失败
         // 路径,置于 try 之外;prompt 失败在 catch 里 refund(失败不消耗)。
@@ -1791,13 +1798,6 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
                   text: basePrompt,
                 })
               : basePrompt;
-          // A recap capture owns this process's next turn: a prompt arriving now
-          // would steer into that turn, and its normal reply would be replaced
-          // by the recap card. Hold it with a clear busy reply instead.
-          if (recapLedger.hasCapture(rpc)) {
-            await sendReply(ctx.msg.chatId, ctx.msg.transport, t("router.recapBusy"));
-            return REFUSED;
-          }
           // The prompt is about to be accepted: from here the room is served.
           ctx.onTurnStarted();
           await rpc.prompt(gapNote + promptText);

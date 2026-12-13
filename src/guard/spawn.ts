@@ -166,14 +166,22 @@ export function guardRootProblem(workdir: string): "missing" | "notDirectory" | 
   return null;
 }
 
-/** Resolve symlinks where the path exists; keep the lexical form otherwise.
+/** Resolve symlinks in the existing prefix; append the still-missing tail.
  *  `real` above is realpath'd, so every path it is compared against must be
- *  too — a symlinked home/agent directory otherwise slips past the checks. */
+ *  too — a lazily-created attachment/agent path under a symlinked ancestor
+ *  otherwise slips past the checks. */
 function realish(value: string): string {
-  try {
-    return fs.realpathSync(value);
-  } catch {
-    return path.resolve(value);
+  let current = path.resolve(value);
+  const missing: string[] = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(current), ...missing.slice().reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(value);
+      missing.push(path.basename(current));
+      current = parent;
+    }
   }
 }
 

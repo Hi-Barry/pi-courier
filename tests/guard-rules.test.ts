@@ -394,6 +394,9 @@ describePosix("the escapes found in review of PR #365", () => {
       [`true; rm -rf ${join(agent, "extensions")}`, true],
       [`echo x | tee ${join(agent, "AGENTS.md")}`, true],
       [`find ${agent} -exec rm {} +`, true],
+      [`find ${agent} -exec rm {} \\;`, true],
+      [`find ${agent} -exec sh -c 'rm -rf ${join(agent, "skills")}' \\;`, true],
+      [`find ${policy.root} -exec cp {} ${join(policy.root, "dest")} \\;`, false],
       [`sudo -u root rm -rf ${join(agent, "skills")}`, true],
       [`bash -c 'rm -rf ${join(agent, "skills")}'`, true],
       [`sed --in-place s/a/b/ ${join(agent, "settings.json")}`, true],
@@ -421,6 +424,8 @@ describePosix("the escapes found in review of PR #365", () => {
     expect(writeTargetsInCommand("cp -t /a/dest /a/src")).toContain("/a/dest");
     expect(writeTargetsInCommand("echo x &> /a/b")).toContain("/a/b");
     expect(writeTargetsInCommand("find /a/root -exec rm {} +")).toContain("/a/root");
+    expect(writeTargetsInCommand("find /a/root -exec rm {} \\;")).toContain("/a/root");
+    expect(writeTargetsInCommand("find /a/root -exec sh -c 'rm -rf /a/root/x' \\;")).toContain("/a/root/x");
   });
 
   it("refuses brace expansion, which hides every path in the command", () => {

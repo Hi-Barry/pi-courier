@@ -185,7 +185,11 @@ export class WorkflowProgressCards {
         prevCard.text = text;
         prevCard.degraded = false;
         prevCard.lastEditAt = Date.now();
-        if (terminal) prevCard.finalized = true;
+        if (terminal) {
+          prevCard.finalized = true;
+          lastIrMap.delete(ir.runId);
+          this.lastStatus.get(rpc)?.delete(ir.runId);
+        }
       })();
       return;
     }
@@ -232,7 +236,11 @@ export class WorkflowProgressCards {
           if (stale()) return;
           card.text = text;
           card.lastEditAt = Date.now();
-          if (terminal) card.finalized = true;
+          if (terminal) {
+            card.finalized = true;
+            lastIrMap.delete(ir.runId);
+            statusMap.delete(ir.runId);
+          }
           return;
         }
         // 新 runId 且旧活跃卡非终态:先补一次「已中断,另起新卡」编辑再开新卡

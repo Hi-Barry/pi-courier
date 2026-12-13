@@ -111,7 +111,9 @@ function makeFetch(scenario: { uiaa?: boolean; signatureStatus?: number; signatu
     if (String(url).endsWith("/keys/signatures/upload")) {
       const status = scenario.signatureStatus ?? 200;
       if (status === 200 && scenario.signatureFailures) {
-        return respond(200, { failures: { [USER]: { PICOURIERDEVAAAAAA: "M_INVALID_SIGNATURE" } } });
+        return respond(200, {
+          failures: { [USER]: { PICOURIERDEVAAAAAA: { errcode: "M_INVALID_SIGNATURE", error: "M_INVALID_SIGNATURE" } } },
+        });
       }
       return respond(status, status === 200 ? { error: null } : { errcode: "M_INVALID_SIGNATURE", error: "signature does not verify" });
     }
