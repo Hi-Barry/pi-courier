@@ -22,6 +22,9 @@ import { parseReactionKey, REACTION_APPROVE, REACTION_REJECT } from "./reactions
 
 const BACKLOG_SETTLE_MS = 5_000;
 const BACKLOG_CONFIRM_TIMEOUT_MS = 10 * 60_000;
+/** Keep the confirmation prompt a single sane Matrix event: show as many
+ *  lines as fit, then summarize the rest (the count still covers all). */
+const PROMPT_LINES_MAX_CHARS = 3_000;
 
 /**
  * 「执行」的落账主体(审计 actor 的最小形状):文字应答取应答消息三字段,
@@ -199,7 +202,18 @@ export class BacklogInbox {
 
   /** 积压清单逐行渲染(user + 单行预览)。 */
   private renderLines(entries: ExternalMessage[]): string {
-    return entries.map((e) => t("inbox.entry.line", { user: e.username, preview: this.preview(e) })).join("\n");
+    const lines = entries.map((e) => t("inbox.entry.line", { user: e.username, preview: this.preview(e) }));
+    let out = "";
+    let shown = 0;
+    for (const line of lines) {
+      if (out.length + line.length + 1 > PROMPT_LINES_MAX_CHARS) break;
+      out += (out ? "\n" : "") + line;
+      shown += 1;
+    }
+    if (shown < lines.length) {
+      out += (out ? "\n" : "") + t("inbox.more", { count: lines.length - shown });
+    }
+    return out;
   }
 
   /** 结算:首条积压后 5s(等回放波灌完;#136 冻结窗内顺延到 transport
@@ -247,6 +261,9 @@ export class BacklogInbox {
       minutes: BACKLOG_CONFIRM_TIMEOUT_MS / 60_000,
     });
     const discardPromptFailure = (err: unknown): void => {
+      // A late failure of an OLD prompt must not delete the new pending entry
+      // that a later settle wave merged in (same guard as the .then branch).
+      if (this.awaiting.get(chatId) !== pending) return;
       // 征询发不出去(极端时序)等于没人能批准 —— 按忽略处理,积压不留悬案。
       this.awaiting.delete(chatId);
       clearTimeout(confirmTimer);

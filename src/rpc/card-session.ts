@@ -74,6 +74,9 @@ interface WorkflowCard {
 
 interface WorkflowCardLedger {
   cards: Map<string, WorkflowCard>;
+  /** In-flight first-card opens by runId: a second snapshot that arrives before
+   *  the first send resolves must wait and edit that card, not open another. */
+  opening: Map<string, Promise<void>>;
   /** 当前活跃 run:新 runId 到来且旧卡未终态时,旧卡补一次中断编辑 */
   activeRunId?: string;
 }
@@ -117,6 +120,8 @@ export class WorkflowProgressCards {
   private invalidate(rpc: PiRpc): void {
     this.generationOf(rpc).bump();
     this.ledgers.delete(rpc);
+    this.lastIr.delete(rpc);
+    this.lastStatus.delete(rpc);
   }
 
   /** 进度快照 → 工作流卡(编辑链异步结算,fire-and-forget;失败只记账)。 */
@@ -144,7 +149,7 @@ export class WorkflowProgressCards {
     const generation = this.generationOf(rpc);
     const captured = generation.capture();
     const stale = (): boolean => generation.stale(captured);
-    const ledger = this.ledgers.get(rpc) ?? { cards: new Map<string, WorkflowCard>() };
+    const ledger = this.ledgers.get(rpc) ?? { cards: new Map<string, WorkflowCard>(), opening: new Map<string, Promise<void>>() };
     this.ledgers.set(rpc, ledger);
     this.deps.restart.once(rpc, "workflow-card", () => this.invalidate(rpc));
 
@@ -193,17 +198,53 @@ export class WorkflowProgressCards {
     statusMap.set(ir.runId, ir.status);
     this.lastStatus.set(rpc, statusMap);
 
+    // First-card open gate, set synchronously before the async work starts: a
+    // second snapshot for the same runId sees it and waits instead of opening
+    // a second card (the ledger only gains `cards[runId]` after the send).
+    let openingGate: { promise: Promise<void>; release: () => void } | undefined;
+    if (!prevCard && !ledger.opening.has(ir.runId)) {
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      ledger.opening.set(ir.runId, promise);
+      openingGate = { promise, release };
+    }
+
     void (async () => {
-      // 新 runId 且旧活跃卡非终态:先补一次「已中断,另起新卡」编辑再开新卡
+      try {
+        const pendingOpen = ledger.opening.get(ir.runId);
+        if (pendingOpen && pendingOpen !== openingGate?.promise) {
+          // A first-card send is in flight: wait for it, then update that card.
+          await pendingOpen;
+          const card = ledger.cards.get(ir.runId);
+          if (!card || card.finalized) return;
+          try {
+            await editReply(target.chatId, target.transport, card.eventId, text);
+          } catch (err) {
+            logger.warn(`workflow card edit failed for ${target.chatId}: ${errorMessage(err)}`);
+            if (!stale()) {
+              card.degraded = true;
+              card.lastEditAt = Date.now();
+            }
+            return;
+          }
+          if (stale()) return;
+          card.text = text;
+          card.lastEditAt = Date.now();
+          if (terminal) card.finalized = true;
+          return;
+        }
+        // 新 runId 且旧活跃卡非终态:先补一次「已中断,另起新卡」编辑再开新卡
       // (spec 票3:顺序约束 —— 旧卡收敛在前,新卡出站在后)。
       if (supersededPending && supersededCard) {
-        supersededCard.finalized = true;
         try {
           await editReply(target.chatId, target.transport, supersededCard.eventId, `${supersededCard.text}\n\n${t("workflow.card.superseded")}`);
+          if (!stale()) supersededCard.finalized = true;
         } catch (err) {
-          // 旧卡补编辑失败不阻塞新卡:旧卡就地定稿失败,标记降级即可。
+          // 旧卡补编辑失败不阻塞新卡:保留未终态 + degraded,后续同 runId
+          // 快照还能走降级重试(先 finalized 会让重试分支永不可达)。
           logger.warn(`workflow card interrupt-edit failed for ${target.chatId}: ${errorMessage(err)}`);
-          supersededCard.finalized = true;
           supersededCard.degraded = true;
         }
         if (stale()) return;
@@ -218,6 +259,18 @@ export class WorkflowProgressCards {
         if (stale()) return;
         const card: WorkflowCard = { eventId, text, finalized: terminal, degraded: false, lastEditAt: Date.now() };
         ledger.cards.set(ir.runId, card);
+        if (terminal) {
+          lastIrMap.delete(ir.runId);
+          statusMap.delete(ir.runId);
+        }
+        // Bound the per-rpc card ledger: finalized cards are never edited again,
+        // so the oldest ones can go once the map is large.
+        if (ledger.cards.size > 100) {
+          for (const [id, entry] of ledger.cards) {
+            if (ledger.cards.size <= 100) break;
+            if (entry.finalized) ledger.cards.delete(id);
+          }
+        }
         return;
       }
       try {
@@ -234,7 +287,17 @@ export class WorkflowProgressCards {
       if (stale()) return;
       prevCard.text = text;
       prevCard.lastEditAt = Date.now();
-      if (terminal) prevCard.finalized = true;
+      if (terminal) {
+        prevCard.finalized = true;
+        lastIrMap.delete(ir.runId);
+        statusMap.delete(ir.runId);
+      }
+      } finally {
+        if (openingGate) {
+          openingGate.release();
+          if (ledger.opening.get(ir.runId) === openingGate.promise) ledger.opening.delete(ir.runId);
+        }
+      }
     })();
   }
 }

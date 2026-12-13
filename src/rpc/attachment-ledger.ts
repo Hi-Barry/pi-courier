@@ -79,14 +79,30 @@ export class AttachmentLedger {
    *  这条纪律由调用方持有,peek 不动账。 */
   peek(chatId: string, userId: string): MessageAttachment[] | undefined {
     const carried = this.pending.get(attachmentLedgerKey(chatId, userId));
-    return carried?.length ? carried : undefined;
+    // A copy: the caller's snapshot must not change when a later park appends.
+    return carried?.length ? [...carried] : undefined;
   }
 
-  /** 消费清账:prompt 成功后调用,清空该发送者条目并原子落盘。 */
-  release(chatId: string, userId: string): void {
+  /** 消费清账:prompt 成功后调用。 When the caller passes the peeked snapshot,
+   *  only those entries are consumed — an attachment parked while the prompt
+   *  was in flight stays for the next turn. */
+  release(chatId: string, userId: string, consumed?: MessageAttachment[]): void {
     const key = attachmentLedgerKey(chatId, userId);
-    if (!this.pending.delete(key)) return;
-    this.parkedAt.delete(key);
+    const current = this.pending.get(key);
+    if (!current) return;
+    if (!consumed) {
+      this.pending.delete(key);
+      this.parkedAt.delete(key);
+      this.persist();
+      return;
+    }
+    const remaining = current.filter((attachment) => !consumed.includes(attachment));
+    if (remaining.length === 0) {
+      this.pending.delete(key);
+      this.parkedAt.delete(key);
+    } else {
+      this.pending.set(key, remaining);
+    }
     this.persist();
   }
 

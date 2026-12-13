@@ -66,8 +66,9 @@ interface TrackedFile {
 /** 解析会话文件首行 header;不是合法 JSON 或非 session 类型返回 undefined。 */
 export function parseSessionHeaderLine(line: string): SessionHeader | undefined {
   try {
-    const parsed = JSON.parse(line) as { type?: string; cwd?: string };
+    const parsed = JSON.parse(line) as { type?: string; cwd?: unknown };
     if (parsed.type !== "session") return undefined;
+    if (parsed.cwd !== undefined && typeof parsed.cwd !== "string") return undefined;
     return { cwd: parsed.cwd };
   } catch {
     return undefined;
@@ -102,7 +103,10 @@ export class SessionMirror {
   private readonly cwd: string | undefined;
   private readonly files = new Map<string, TrackedFile>();
   private watcher: fs.FSWatcher | undefined;
-  private lastSeenLeafId: string | null = null;
+  /** Fork-detection baseline per session file: sharing one field made a TUI
+   *  `/new` file rewrite the current session's baseline and raise a false fork. */
+  private lastSeenLeafIds = new Map<string, string | null>();
+  private initialLeafId: string | null = null;
   private forkDetected = false;
   private stopped = false;
   /** 外部写入标记(ensureFreshContext 的触发依据)。 */
@@ -127,7 +131,8 @@ export class SessionMirror {
     this.sessionDir = opts.sessionDir;
     this.cwd = opts.cwd;
     this.callbacks = opts.callbacks;
-    this.lastSeenLeafId = opts.initialLeafId ?? null;
+    this.initialLeafId = opts.initialLeafId ?? null;
+    if (opts.initialSessionFile) this.lastSeenLeafIds.set(opts.initialSessionFile, this.initialLeafId);
     this.initialSessionFile = opts.initialSessionFile;
     this.querySelfEntryIds = opts.querySelfEntryIds;
   }
@@ -147,7 +152,9 @@ export class SessionMirror {
     this.initialSessionFile = sessionFile;
     this.dirty = false;
     this.forkDetected = false;
-    this.lastSeenLeafId = null;
+    this.initialLeafId = null;
+    this.lastSeenLeafIds.clear();
+    if (sessionFile) this.lastSeenLeafIds.set(sessionFile, null);
     this.pendingResolve.clear();
     for (const file of this.files.values()) {
       file.foreignNew = sessionFile !== undefined && file.path !== sessionFile;
@@ -214,6 +221,7 @@ export class SessionMirror {
   private cwdMatches(header: SessionHeader): boolean {
     if (!this.cwd) return true;
     if (!header.cwd) return false;
+    if (typeof header.cwd !== "string") return false;
     try {
       return fs.realpathSync(header.cwd) === fs.realpathSync(this.cwd);
     } catch {
@@ -283,22 +291,22 @@ export class SessionMirror {
     } catch {
       return; // 坏行跳过(与上游加载器同一容忍语义)。
     }
-    // 分叉检测:entry 的父不是我们已见的最后一条 = 写入方从旧节点接枝。
-    // **触发面如实的说明**:TUI 进程不重读文件,Matrix 侧回复后 TUI 再写
-    // 必然从旧 leaf 分叉——这是 pi 双进程并写模型的常态,不是异常。警告
-    // 一次(文案解释怎么拉平),接力照常跟随文件序最新分支。
-    // header 行(type "session")没有 parentId,必须跳过 —— undefined ≠ null
-    // 会在新文件首条上误报。
+    // 分叉检测:entry 的父不是该文件已见的最后一条 = 写入方从旧节点接枝。
+    // 基线按文件分开:另一个会话文件(TUI /new)不能改写当前文件的基线。
+    const fileKey = file.path;
+    const lastSeen = this.lastSeenLeafIds.has(fileKey)
+      ? this.lastSeenLeafIds.get(fileKey)!
+      : this.initialLeafId;
     if (
       !this.forkDetected &&
-      this.lastSeenLeafId !== null &&
+      lastSeen !== null &&
       typeof entry.parentId === "string" &&
-      entry.parentId !== this.lastSeenLeafId
+      entry.parentId !== lastSeen
     ) {
       this.forkDetected = true;
       this.callbacks.onFork();
     }
-    this.lastSeenLeafId = entry.id;
+    this.lastSeenLeafIds.set(fileKey, entry.id);
     if (entry.type !== "message") return;
     // role 在 message 里(会话文件结构:message:{role,content}),不在顶层。
     const role = (entry.message as { role?: string } | undefined)?.role;

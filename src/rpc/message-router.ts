@@ -275,6 +275,10 @@ export interface MessageRouter {
   /** Handle an agent event emitted by `rpc` — the reply target comes from
    *  the rpc's binding (see RoomBinding), never from a global slot. */
   handleEvent(rawEvent: unknown, rpc: PiRpc): void;
+  /** The user who started the room's current/last turn. Scheduler requests are
+   *  filed under this identity; a mid-turn message from someone else must not
+   *  move it. */
+  requesterForRoom(roomId: string): { userId: string; username: string } | undefined;
   /** 房间消亡销账(/pmctl rm 确认后由组合根经 PmctlController.onRoomRemoved
    *  调用):清掉该房间的停车附件并落盘,返回条数。 */
   purgeRoomAttachments(roomId: string): number;
@@ -411,6 +415,11 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
   // asker — a message that landed mid-turn used to move the tag to whoever
   // interrupted. Recorded at `turn_start`, dropped when the answer is sent.
   const turnAskers = new WeakMap<PiRpc, string>();
+  /** Room → the user who started the current/last turn. Updated only at
+   *  `turn_start`, never by later inbound messages: the scheduler tool runs
+   *  inside that turn and must be filed under its starter, not under whoever
+   *  spoke last in the room. */
+  const roomAskers = new Map<string, { userId: string; username: string }>();
   const bindings = new WeakMap<PiRpc, RoomBinding>();
   /** The room whose run this process is finishing, kept past the binding. The
    *  final `turn_end` deletes an unpinned binding and `target` is re-read at the top
@@ -1782,13 +1791,20 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
                   text: basePrompt,
                 })
               : basePrompt;
+          // A recap capture owns this process's next turn: a prompt arriving now
+          // would steer into that turn, and its normal reply would be replaced
+          // by the recap card. Hold it with a clear busy reply instead.
+          if (recapLedger.hasCapture(rpc)) {
+            await sendReply(ctx.msg.chatId, ctx.msg.transport, t("router.recapBusy"));
+            return REFUSED;
+          }
           // The prompt is about to be accepted: from here the room is served.
           ctx.onTurnStarted();
           await rpc.prompt(gapNote + promptText);
           // 声明在 prompt 成功后烧掉(评审整改):首次触发失败(refund)时,
           // 下次触发仍会补声明 —— 不因一次失败永久哑火。
           if (gapNote) restartGapDeclared.add(ctx.msg.chatId);
-          attachmentLedger.release(ctx.msg.chatId, ctx.msg.userId);
+          attachmentLedger.release(ctx.msg.chatId, ctx.msg.userId, pending);
         } catch (err) {
           // rpc 已在此前 roomRpc() 解析,本段不可能产生 RPC_ABORT(审计工程批 票20)。
           // 信箱退款(票05 评审整改):失败不消耗,重试仍带上 —— 与附件同款语义。
@@ -1808,6 +1824,11 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
     /** 管道阶段表:顺序即执行顺序(导航入口,直测面见 pipeline())。 */
     pipeline(): PipelineStageView[] {
       return stages.map(({ name, preAuth, consumesLedger, needsRpc }) => ({ name, preAuth, consumesLedger, needsRpc }));
+    },
+
+    /** The turn starter for a room (scheduler identity, PR #392 audit). */
+    requesterForRoom(roomId: string): { userId: string; username: string } | undefined {
+      return roomAskers.get(roomId);
     },
 
     /** 房间销账(/pmctl rm 确认后由组合根调用):清掉该房间全部停车附件并
@@ -1830,17 +1851,15 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
         return;
       }
       if (inbox.answerByReaction(reaction.chatId, reaction.targetEventId, reaction.key, reaction.sender)) return;
-      // extension 流(票03 #270):需要该房间绑定的 pi 进程(extensionCapture
-      // 的 roomRpc 同源;不 bind —— reaction 不是消息,不挪回复绑定)。起不了
-      // 进程 = 无处作答,按静默处理(噪音策略,无回执通道)。
-      void Promise.resolve(projectManager.getRpcForRoom(reaction.chatId))
-        .then((rpc) => {
-          if (questions.deliverReaction(rpc, reaction.chatId, reaction.targetEventId, reaction.key)) return;
-          logger.debug(`[reaction] no pending prompt claims ${reaction.targetEventId} (key=${reaction.key})`);
-        })
-        .catch((err: unknown) => {
-          logger.debug(`[reaction] rpc unavailable, extension reaction dropped in ${reaction.chatId}: ${errorMessage(err)}`);
-        });
+      // extension 流(票03 #270):只投给已经在跑的进程 —— 一次无关表情不能
+      // 懒启动/唤醒项目进程(与 /pmctl suspend 的「下一条消息才重启」冲突)。
+      const rpc = projectManager.runningRpcForRoom(reaction.chatId);
+      if (!rpc) {
+        logger.debug(`[reaction] no running process for ${reaction.chatId}; extension reaction dropped`);
+        return;
+      }
+      if (questions.deliverReaction(rpc, reaction.chatId, reaction.targetEventId, reaction.key)) return;
+      logger.debug(`[reaction] no pending prompt claims ${reaction.targetEventId} (key=${reaction.key})`);
     },
 
     async handleIncoming(msg: ExternalMessage): Promise<PipelineOutcome> {
@@ -2042,7 +2061,10 @@ export function createMessageRouter(deps: MessageRouterDeps): MessageRouter {
       }
 
       if (event.type === "turn_start") {
-        if (target?.userId && !turnAskers.has(rpc)) turnAskers.set(rpc, target.userId);
+        if (target?.userId) {
+          if (!turnAskers.has(rpc)) turnAskers.set(rpc, target.userId);
+          roomAskers.set(target.chatId, { userId: target.userId, username: target.username });
+        }
         if (target) {
           // 票06(spec #299):活卡与 typing 互补不同时开 —— 工具流开(card+
           // show)的房活卡表活;隐藏或逐条流的房 typing 表活。

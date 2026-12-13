@@ -54,6 +54,16 @@ describe("AttachmentLedger(扫描批次 A,module 直测,spec #225)", () => {
     expect(ledger.peek("!r:s", "@a:s")).toEqual([ATT_A, ATT_B]);
   });
 
+  it("release consumes only the peeked snapshot; a later park survives", () => {
+    const ledger = diskLedger();
+    ledger.park("!r:s", "@a:s", [ATT_A]);
+    const snapshot = ledger.peek("!r:s", "@a:s")!;
+    // A second message parks while the first prompt is still in flight.
+    ledger.park("!r:s", "@a:s", [ATT_B]);
+    ledger.release("!r:s", "@a:s", snapshot);
+    expect(ledger.peek("!r:s", "@a:s")).toEqual([ATT_B]);
+  });
+
   it("两段式消费:release 才清账 —— 失败不消耗的纪律落在接口形状上", () => {
     const ledger = diskLedger();
     ledger.park("!r:s", "@a:s", [ATT_A]);
