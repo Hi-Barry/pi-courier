@@ -56,6 +56,11 @@ export function mkdirOrChmodDirFix(ctx: DoctorContext, target: "stateDir" | "dat
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         return { changed: true, diff: `+ ${dir} (0700)` };
       }
+      if (!fs.statSync(dir).isDirectory()) {
+        // A file at the directory path is not a permissions problem; throw so
+        // the check stays unresolved instead of becoming a false green.
+        throw new Error(t("doctor.fix.notDirectory", { dir }));
+      }
       const before = fs.statSync(dir).mode & 0o777;
       if ((before & 0o077) === 0) return { changed: false };
       fs.chmodSync(dir, 0o700);

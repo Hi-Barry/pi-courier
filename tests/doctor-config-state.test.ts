@@ -235,6 +235,15 @@ describe("C4 — workdir 存在且可写(含多项目)", () => {
     expect(deriveExitCode(report.results)).toBe(1);
   });
 
+  it("workdir 指向普通文件 → ❌ 不是目录", async () => {
+    const file = path.join(home, "not-a-dir");
+    fs.writeFileSync(file, "x");
+    const { report } = await doctorReport({ workdir: file });
+    const c4 = resultById(report, "C4");
+    expect(c4?.severity).toBe("fail");
+    expect(c4?.summary).toContain("不是目录");
+  });
+
   // chmod 0500 在 Windows 不产生「不可写」,本用例只在 POSIX 宿主有意义
   it.skipIf(process.platform === "win32")("存在且可写 → ✅;不可写 → ❌", async () => {
     const dir = path.join(home, "work");
@@ -323,6 +332,15 @@ describe("C6 — sessionDir 存在且可写", () => {
 // ════════════════════════════════════════════════════════════════════════════
 
 describe("D1/D2 — 自管目录存在与权限", () => {
+  it("stateDir 被普通文件占用 → ⚠️ 不是目录,--fix 不 chmod 该文件", async () => {
+    fs.mkdirSync(path.dirname(stateDir()), { recursive: true });
+    fs.writeFileSync(stateDir(), "x");
+    const { report, deps } = await doctorReport({ workdir: home });
+    expect(resultById(report, "D1")?.summary).toContain("不是目录");
+    const { resolved } = await fixCurrent(deps, report);
+    expect(resolved.has("D1")).toBe(false);
+  });
+
   it("缺失 → ⚠️,--fix 创建并 0700(安全幂等档)", async () => {
     const { report, deps } = await doctorReport({ workdir: home });
     const d1 = resultById(report, "D1");

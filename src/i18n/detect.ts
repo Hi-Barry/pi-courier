@@ -30,8 +30,11 @@ const POSIX_LANG_VARS = ["LC_ALL", "LC_MESSAGES", "LANG"] as const;
 export function parseLocaleValue(value: string | undefined): Locale | null {
   if (!value) return null;
   const trimmed = value.trim();
-  if (!trimmed || trimmed === "C" || trimmed === "POSIX") return null;
+  if (!trimmed) return null;
   const prefix = trimmed.split(/[._@-]/)[0]!.toLowerCase();
+  // `C`, `POSIX` and their encoding variants (`C.UTF-8`, `POSIX.UTF-8`) carry
+  // no language information; the chain must fall through to LC_MESSAGES/LANG.
+  if (prefix === "c" || prefix === "posix") return null;
   return prefix === "zh" ? "zh" : "en";
 }
 

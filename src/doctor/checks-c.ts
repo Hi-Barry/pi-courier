@@ -101,6 +101,15 @@ function dirCheckResult(
       ...(nextStep ? { nextStep } : {}),
     };
   }
+  if (!fs.statSync(dir).isDirectory()) {
+    return {
+      id,
+      group: "C",
+      severity: "fail",
+      summary: t("doctor.c.notDirectory", { path: dir }),
+      detail: dir,
+    };
+  }
   if (!dirWritable(dir)) {
     return {
       id,

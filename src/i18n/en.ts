@@ -1123,7 +1123,9 @@ Note: pi itself is installed and upgraded independently on the system
   "doctor.b4.unparsable": "cannot confirm: engines form \"{range}\" cannot be parsed; Node version gate skipped",
   "doctor.confirmPrompt": "Fix the {count} safe item(s) above? [Y/n]",
   "doctor.fix.aborted": "Fixes skipped (not confirmed). The report stands; re-run anytime.",
+  "doctor.fix.collectFailed": "could not load the fix modules (the install may be incomplete); fixes skipped: {message}",
   "doctor.fix.removeStaleCliPath": "remove the broken cliPath from the config (bridge falls back to auto-discovery)",
+  "doctor.fix.envCliPath": "cliPath is overridden by PI_CLI_PATH; doctor cannot fix the environment — clear or correct PI_CLI_PATH and re-run",
   "doctor.fix.applied": "✅ Fixed {id}: {summary}",
   "doctor.fix.noop": "ℹ️ {id} needs no change (already in target state): {summary}",
   "doctor.fix.failed": "❌ {id} fix failed: {message}",
@@ -1134,6 +1136,7 @@ Note: pi itself is installed and upgraded independently on the system
 
   // ── doctor group C (pi-courier configuration, spec #337 ticket #340) ─
   "doctor.c1.missing": "config file missing (setup has never run)",
+  "doctor.c.notDirectory": "path is not a directory: {path} (a directory is required; move the file or point elsewhere)",
   "doctor.c1.ok": "config file exists and is valid JSON",
   "doctor.c1.corrupt": "config file is not valid JSON",
   "doctor.c1.corruptNext": "repair the file manually or restore from the .broken backup; do not restart the bridge before it is fixed",
@@ -1164,6 +1167,7 @@ Note: pi itself is installed and upgraded independently on the system
   // ── doctor group D (state & directories, spec #337 ticket #340) ──────
   "doctor.d.dirOk": "self-managed directory exists with 0700 permissions",
   "doctor.d.dirMissing": "self-managed directory missing: {dir}",
+  "doctor.d.dirNotDirectory": "path is not a directory: {dir} (a directory is required)",
   "doctor.d.dirLoose": "self-managed directory permissions too loose ({mode}): {dir}; should be 0700",
   "doctor.d.dirWin32Perm": "cannot confirm: Windows does not express POSIX directory permissions (existence verified)",
   "doctor.d.lockFree": "no single-instance lock (idle)",
@@ -1183,6 +1187,7 @@ Note: pi itself is installed and upgraded independently on the system
   "doctor.fix.chmodConfig": "tighten config file permissions to 0600",
   "doctor.fix.selfManagedDir": "self-managed directory in place (create if missing, tighten to 0700 if loose): {dir}",
   "doctor.fix.removeStaleLock": "remove the stale single-instance lock: {path}",
+  "doctor.fix.notDirectory": "path {dir} is not a directory; cannot apply a directory fix — move the file first",
   "doctor.fix.lockNowLive": "the lock is now held by a live process; kept as a live lock (never stolen)",
   "doctor.fix.clearManualStop": "clear the manual-stop marker leftover: {path}",
   "doctor.fix.clearPendingUpdate": "clear the pending-update receipt leftover: {path}",
@@ -1217,7 +1222,8 @@ Note: pi itself is installed and upgraded independently on the system
   "doctor.h.jsonFail": "pi-side credential file (auth.json) is corrupt",
   "doctor.h.credentialOk": "credentials configured",
   "doctor.h.providers": "providers: {providers}",
-  "doctor.h.modelOk": "no credentials, but models.json has a default model configured",
+  "doctor.h.modelOk": "no credentials, but settings.json declares a default model",
+  "doctor.h.loginHint": "pi  # log in to a provider inside pi (/login or the pi dev flow)",
   "doctor.h.noCredentialNoModel": "no credentials and no default model found (pi cannot call models)",
 
   // ── doctor groups E/F (network/service, spec #337 ticket #342) ────────
@@ -1240,6 +1246,8 @@ Note: pi itself is installed and upgraded independently on the system
   "doctor.e.proxy.unreachable": "proxy unreachable: {proxy}",
   "doctor.e.proxy.invalid": "proxy configuration invalid (see C5)",
   "doctor.f.notLinux": "cannot confirm: the service group only applies to Linux (systemd); on Windows use Task Scheduler",
+  "doctor.f.systemctlUnavailable": "cannot run systemctl: {message} (systemd --user unavailable or no lingering; group skipped)",
+  "doctor.f.startHint": "pi-courier start  # if the stop was intentional, ignore this item (see D4 for the leftover marker)",
   "doctor.f.unitMissing": "systemd unit not installed: {unit}",
   "doctor.f.unitDisabled": "systemd unit exists but autostart is not enabled: {unit}",
   "doctor.f.unitEnabled": "systemd unit enabled",

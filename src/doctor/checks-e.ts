@@ -41,6 +41,13 @@ async function fetchWithTimeout(
         resolveRace = resolve;
       }),
     ]);
+  } catch (err) {
+    // The abort timer and the race timer fire in the same millisecond, and
+    // undici rejects with AbortError synchronously on abort. Treat that as the
+    // timeout it is; the callers' catch would otherwise classify it as a
+    // network failure instead of the spec's ⏭️.
+    if (controller.signal.aborted) return undefined;
+    throw err;
   } finally {
     clearTimeout(timer);
     clearTimeout(raceTimer);

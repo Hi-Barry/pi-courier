@@ -1071,7 +1071,9 @@ const zh = {
   "doctor.b4.unparsable": "无法确认:engines 形态「{range}」解析不了,跳过 Node 版本门",
   "doctor.confirmPrompt": "修复以上 {count} 项安全项?[Y/n]",
   "doctor.fix.aborted": "已跳过修复(未确认)。报告保持原样,可随时再跑。",
+  "doctor.fix.collectFailed": "无法加载修复模块(安装可能不完整),已跳过修复: {message}",
   "doctor.fix.removeStaleCliPath": "删除配置里失效的 cliPath(桥回退自动发现)",
+  "doctor.fix.envCliPath": "cliPath 由环境变量 PI_CLI_PATH 覆盖,doctor 无法修复环境变量;请清除或修正 PI_CLI_PATH 后重跑",
   "doctor.fix.applied": "✅ 已修复 {id}: {summary}",
   "doctor.fix.noop": "ℹ️ {id} 无需改动(已是目标状态): {summary}",
   "doctor.fix.failed": "❌ {id} 修复失败: {message}",
@@ -1082,6 +1084,7 @@ const zh = {
 
   // ── doctor C 组(pi-courier 配置,spec #337 票 #340)────────────────
   "doctor.c1.missing": "配置文件缺失(尚未跑过 setup)",
+  "doctor.c.notDirectory": "路径不是目录: {path}(需要目录;请移走该文件或改用目录)",
   "doctor.c1.ok": "配置文件存在且为合法 JSON",
   "doctor.c1.corrupt": "配置文件不是合法 JSON",
   "doctor.c1.corruptNext": "手工修复该文件,或从同名 .broken 备份恢复;确认前不要重启桥",
@@ -1112,6 +1115,7 @@ const zh = {
   // ── doctor D 组(状态与目录,spec #337 票 #340)────────────────────
   "doctor.d.dirOk": "自管目录存在且权限符合 0700 契约",
   "doctor.d.dirMissing": "自管目录缺失:{dir}",
+  "doctor.d.dirNotDirectory": "路径不是目录:{dir}(需要目录)",
   "doctor.d.dirLoose": "自管目录权限过松({mode}):{dir},应为 0700",
   "doctor.d.dirWin32Perm": "无法确认:Windows 不表达 POSIX 目录权限(存在性已确认)",
   "doctor.d.lockFree": "无单实例锁(空闲)",
@@ -1131,6 +1135,7 @@ const zh = {
   "doctor.fix.chmodConfig": "配置文件权限收紧为 0600",
   "doctor.fix.selfManagedDir": "自管目录就位(缺失则创建、过松则收紧为 0700): {dir}",
   "doctor.fix.removeStaleLock": "删除陈旧单实例锁: {path}",
+  "doctor.fix.notDirectory": "路径 {dir} 不是目录,无法按目录修复;请先移走该文件",
   "doctor.fix.lockNowLive": "锁已被活进程持有,按活锁保留(不偷活锁)",
   "doctor.fix.clearManualStop": "清除人工停止标记残留: {path}",
   "doctor.fix.clearPendingUpdate": "清除 pending-update 回执残留: {path}",
@@ -1165,7 +1170,8 @@ const zh = {
   "doctor.h.jsonFail": "pi 侧凭据文件(auth.json)损坏",
   "doctor.h.credentialOk": "已配置凭据",
   "doctor.h.providers": "provider: {providers}",
-  "doctor.h.modelOk": "未配置凭据,但 models.json 有默认模型配置",
+  "doctor.h.modelOk": "未配置凭据,但 settings.json 配置了默认模型",
+  "doctor.h.loginHint": "pi  # 在 pi 里登录 provider(/login 或 pi dev 流程)",
   "doctor.h.noCredentialNoModel": "未发现凭据与默认模型(pi 无法调用模型)",
 
   // ── doctor E/F 组(网络/服务,spec #337 票 #342)────────────────────
@@ -1188,6 +1194,8 @@ const zh = {
   "doctor.e.proxy.unreachable": "代理不可达: {proxy}",
   "doctor.e.proxy.invalid": "代理配置非法(见 C5)",
   "doctor.f.notLinux": "无法确认:服务组仅适用于 Linux(systemd);Windows 用任务计划程序部署",
+  "doctor.f.systemctlUnavailable": "无法执行 systemctl: {message}(systemd --user 不可用/无 lingering,本组跳过)",
+  "doctor.f.startHint": "pi-courier start  # 若是有意停止,忽略本项(残留标记见 D4)",
   "doctor.f.unitMissing": "systemd unit 未安装: {unit}",
   "doctor.f.unitDisabled": "systemd unit 存在但未启用自启: {unit}",
   "doctor.f.unitEnabled": "systemd unit 已启用",
