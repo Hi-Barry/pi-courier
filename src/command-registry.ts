@@ -98,6 +98,9 @@ export const COMMAND_REGISTRY: readonly CommandPolicy[] = [
   { name: "/togglereads", guest: "blocked", stage: "adminCommands" },
   // 主动外发(访客禁)
   { name: "/remind", guest: "blocked", stage: "slashCommands" },
+  // 导出会话(访客禁:路径由调用方给,pi 侧直接 writeFileSync —— 访客不得
+  // 借它覆盖任意可写文件,也不得把会话内容写到 guard 根之外)。
+  { name: "/export", guest: "blocked", stage: "slashCommands" },
   // 定时任务(spec #401,访客禁:一次触发就是以创建者身份往房间会话里
   // 注入一段提示词 —— 比 /remind 重得多,访客不得代房间定节奏)。
   { name: "/schedule", guest: "blocked", stage: "slashCommands" },

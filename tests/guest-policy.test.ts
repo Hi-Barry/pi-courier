@@ -31,6 +31,7 @@ describe("guest policy blocklist (issue #120)", () => {
         "/detach",
         "/disable",
         "/enable",
+        "/export",
         "/interrupt",
         "/login",
         "/logout",
@@ -88,7 +89,7 @@ describe("guest policy blocklist (issue #120)", () => {
   });
 
   it("dangerous commands are blocked with the exact trigger word", () => {
-    for (const cmd of ["/bash ls", "/stop", "/pmctl list", "/pmctl", "/interrupt", "/trusted", "/remind 30m 喝水", "/LOGOUT", "/mcp", "/mcp list", "/MCP add x --url https://x", "/update", "/update check", "/UPDATE force"]) {
+    for (const cmd of ["/bash ls", "/stop", "/pmctl list", "/pmctl", "/interrupt", "/trusted", "/remind 30m 喝水", "/LOGOUT", "/mcp", "/mcp list", "/MCP add x --url https://x", "/update", "/update check", "/UPDATE force", "/export /tmp/x.html"]) {
       const verdict = guestCommandVerdict(cmd);
       expect(verdict.blocked, cmd).toBe(true);
       expect(verdict.command, cmd).toBe(cmd.trim().split(/\s+/)[0]!.toLowerCase());
