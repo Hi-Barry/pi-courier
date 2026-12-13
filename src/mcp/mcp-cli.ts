@@ -288,10 +288,12 @@ export async function listServers(
     log: d.log,
   });
   const gate = unavailableReason(run);
-  if (gate) return { kind: "unavailable", message: gate };
   if (run.timedOut) return { kind: "failed", message: timeoutMessage("pi mcp list", d.shortTimeoutMs) };
+  // Parse the JSON before the version gate: a valid list may legitimately
+  // contain "unknown command" in a server's error field.
   const payload = parseMcpListJson(run.stdout);
   if (payload) return { kind: "ok", data: payload };
+  if (gate) return { kind: "unavailable", message: gate };
   const detail = oneTail(run.stderr) || oneTail(run.stdout);
   return {
     kind: "failed",

@@ -70,13 +70,30 @@ export function base64Unpadded(buf: Buffer): string {
  */
 export function canonicalJson(value: unknown): string {
   if (value === null) return "null";
+  if (typeof value === "number") {
+    // Matrix canonical JSON only permits integers; a float/exponent here would
+    // be signed by us and rejected by every other implementation.
+    if (!Number.isSafeInteger(value)) throw new Error("canonical JSON only supports safe integers");
+    return String(value);
+  }
   if (typeof value !== "object") return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
   const parts = Object.entries(value)
     .filter(([, v]) => v !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .sort(([a], [b]) => compareCodePoints(a, b))
     .map(([key, v]) => `${JSON.stringify(key)}:${canonicalJson(v)}`);
   return `{${parts.join(",")}}`;
+}
+
+/** Code-point order, not UTF-16 unit order (astral keys must sort after BMP). */
+function compareCodePoints(a: string, b: string): number {
+  const left = Array.from(a);
+  const right = Array.from(b);
+  for (let i = 0; i < Math.min(left.length, right.length); i += 1) {
+    const diff = left[i]!.codePointAt(0)! - right[i]!.codePointAt(0)!;
+    if (diff !== 0) return diff;
+  }
+  return left.length - right.length;
 }
 
 /** 去掉 `signatures` 与 `unsigned` —— 参与签名的那一份。 */
@@ -117,7 +134,9 @@ export function describeKey(userId: string, id: string, raw: Record<string, unkn
   // 于是有效期全显示成「?」。两种形状都收,认不出来就干脆不显示。
   const rawUntil = raw.valid_until;
   const parsed = typeof rawUntil === "number" ? rawUntil * 1000 : typeof rawUntil === "string" ? Date.parse(rawUntil) : Number.NaN;
-  const validUntil = Number.isFinite(parsed) ? parsed : undefined;
+  // toISOString throws outside ±8.64e15; an untrusted server value must not
+  // turn the whole report into "read failed".
+  const validUntil = Number.isFinite(parsed) && parsed >= 0 && parsed <= 8.64e15 ? parsed : undefined;
   const signedWith: Record<string, string[]> = {};
   for (const [signer, block] of Object.entries(signatures)) {
     signedWith[signer] = Object.keys(block ?? {}).sort();
@@ -207,7 +226,7 @@ export function keyBundleStatus(bundlePath: string): KeyBundleStatus {
     path: bundlePath,
     exists: mode !== "",
     mode,
-    worldReadable: mode !== "" && (parseInt(mode, 8) & 0o077) !== 0,
+    worldReadable: process.platform !== "win32" && mode !== "" && (parseInt(mode, 8) & 0o077) !== 0,
   };
 }
 

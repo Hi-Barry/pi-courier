@@ -72,7 +72,15 @@ export function suppressLogLines(...substrings: string[]): () => void {
 
 function isSuppressed(args: unknown[]): boolean {
   if (suppressionPatterns.length === 0) return false;
-  const msg = args.map(a => typeof a === "string" ? a : JSON.stringify(a)).join(" ");
+  const stringify = (a: unknown): string => {
+    if (typeof a === "string") return a;
+    try {
+      return JSON.stringify(a);
+    } catch {
+      return String(a); // BigInt / circular object must not throw from a log call
+    }
+  };
+  const msg = args.map(stringify).join(" ");
   return suppressionPatterns.some(p => msg.includes(p));
 }
 

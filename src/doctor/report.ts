@@ -33,8 +33,9 @@ const GROUP_KEY: Record<CheckGroup, MessageKey> = {
 
 /** URL 查询参数里的凭据值(?token=…&access_token=…&key=… 等)。 */
 const SECRET_QUERY_PARAM = /([?&](?:access_token|access-token|refresh_token|token|key|password|secret)=)[^&\s"']+/gi;
-/** URL userinfo 里的密码(scheme://user:pass@host → 保留 user,打掉 pass)。 */
-const URL_PASSWORD = /(:\/\/[^/\s:@]+:)([^/\s@]+)(@)/g;
+/** URL userinfo 里的密码(scheme://user:pass@host → 保留 user,打掉 pass)。
+ *  WHATWG 以最后一个 `@` 分隔 userinfo,所以密码段允许包含字面 `@`。 */
+const URL_PASSWORD = /(:\/\/[^/\s:@]+:)([^/\s]+)(@)/g;
 /** Matrix 现代 token(syt_ 前缀):前 4 字符恰好是 "syt_",整段保留前缀打其余。 */
 const MATRIX_TOKEN = /\bsyt_[A-Za-z0-9_-]+\b/g;
 /** 通用兜底:≥24 字符、含数字的连续 base64url 形串(老式 Synapse token、

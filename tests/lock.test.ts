@@ -250,4 +250,19 @@ describe('lock', () => {
     expect(results.filter((r) => r === 'W')).toHaveLength(1);
     expect(results.filter((r) => r === 'L')).toHaveLength(contenders - 1);
   }, 15000);
+
+  it('removeStaleLock serializes takeover and refuses a live takeover holder', async () => {
+    const { removeStaleLock } = await importLock();
+    mkdirSync(dirname(lockPath), { recursive: true });
+    writeFileSync(lockPath, `${process.pid}:stale-owner`);
+    writeFileSync(`${lockPath}.takeover`, '1:other-taker');
+
+    // Another process is mid-takeover: the stale lock must survive.
+    expect(removeStaleLock(lockPath)).toBe(false);
+    expect(existsSync(lockPath)).toBe(true);
+
+    rmSync(`${lockPath}.takeover`, { force: true });
+    expect(removeStaleLock(lockPath)).toBe(true);
+    expect(existsSync(lockPath)).toBe(false);
+  });
 });

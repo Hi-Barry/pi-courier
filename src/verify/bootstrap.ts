@@ -306,7 +306,21 @@ export async function uploadDeviceSignature(deps: {
     headers: { Authorization: `Bearer ${deps.accessToken}`, "Content-Type": "application/json" },
     body: JSON.stringify({ [deps.userId]: { [deps.deviceId]: deps.signedDoc } }),
   });
-  if (response.ok) return { ok: true, uiaaTypes: [], status: response.status };
+  if (response.ok) {
+    // A 200 does not mean every device signature was accepted: the body carries
+    // a per-user/per-device `failures` map (M_INVALID_SIGNATURE etc.).
+    const body = (await response.json().catch(() => null)) as
+      | { failures?: Record<string, Record<string, string | { errcode?: string; error?: string }>> }
+      | null;
+    const raw = body?.failures?.[deps.userId]?.[deps.deviceId];
+    if (raw) {
+      // The spec value is an object ({errcode, error}); accept the string form
+      // older servers/tests use as well.
+      const failure = typeof raw === "string" ? raw : (raw.error ?? raw.errcode ?? "signature rejected");
+      return { ok: false, uiaaTypes: [], status: response.status, error: failure };
+    }
+    return { ok: true, uiaaTypes: [], status: response.status };
+  }
   const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
   return { ok: false, uiaaTypes: [], status: response.status, error: errorOf(body, response.status) };
 }

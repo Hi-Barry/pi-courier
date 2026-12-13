@@ -45,7 +45,7 @@ export interface LabelSource {
  *  without workdir) is legal JSON — `path.basename(undefined)` used to throw
  *  and take the whole /pmctl message down with it (2026-10-11 真机). */
 export function projectLabelOf(entry: LabelSource): string {
-  const name = entry.name?.trim();
+  const name = typeof entry?.name === "string" ? entry.name.trim() : undefined;
   if (name) return name;
   const workdir = typeof entry?.workdir === "string" ? entry.workdir : "";
   return path.basename(workdir) || workdir;

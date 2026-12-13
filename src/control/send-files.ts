@@ -132,7 +132,11 @@ function failure(
  *  as a value: an encrypted room with no crypto stack. Everything else is a
  *  generic transport failure. */
 function sendFailureCode(err: unknown): SendErrorCode {
-  return err instanceof SendFilesError ? err.code : "send_failed";
+  if (err instanceof SendFilesError) return err.code;
+  // The transport's own class: `assertSendable` runs before `sendFile`, so its
+  // refusal must not degrade to a generic send_failed.
+  if (err instanceof Error && err.name === "EncryptedRoomUnsupportedError") return "e2ee_unavailable";
+  return "send_failed";
 }
 
 /** Audit only the class of target the request named: the raw input can carry an

@@ -236,6 +236,23 @@ describe("ChallengeAuth strategy engine", () => {
     expect(bareAuth.exportConfig().trustedUsers).not.toContain("@dave:server");
   });
 
+  it("revoke removes both the bare and namespaced forms of the same identity", () => {
+    const { auth } = makeEngine();
+    auth.loadFromConfig({
+      trustedUsers: ["@dave:server", "matrix:@dave:server", "12345", "telegram:12345"],
+      channels: {},
+    });
+
+    // A bare revoke must also clear the namespaced twin (and vice versa).
+    expect(auth.revokeUser("@dave:server")).toBe(true);
+    expect(auth.exportConfig().trustedUsers).not.toContain("@dave:server");
+    expect(auth.exportConfig().trustedUsers).not.toContain("matrix:@dave:server");
+
+    expect(auth.revokeUser("telegram:12345")).toBe(true);
+    expect(auth.exportConfig().trustedUsers).not.toContain("12345");
+    expect(auth.exportConfig().trustedUsers).not.toContain("telegram:12345");
+  });
+
   it("admin matching keeps the documented dual-form semantics, cross-transport included (audit batch 1 票3)", () => {
     // Namespaced form wins per transport; the bare form is the documented
     // legacy compat rule (early deployments stored bare IDs in config).

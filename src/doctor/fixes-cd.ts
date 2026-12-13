@@ -56,6 +56,11 @@ export function mkdirOrChmodDirFix(ctx: DoctorContext, target: "stateDir" | "dat
         fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
         return { changed: true, diff: `+ ${dir} (0700)` };
       }
+      if (!fs.statSync(dir).isDirectory()) {
+        // A file at the directory path is not a permissions problem; throw so
+        // the check stays unresolved instead of becoming a false green.
+        throw new Error(t("doctor.fix.notDirectory", { dir }));
+      }
       const before = fs.statSync(dir).mode & 0o777;
       if ((before & 0o077) === 0) return { changed: false };
       fs.chmodSync(dir, 0o700);
@@ -72,12 +77,12 @@ export async function removeStaleLockFix(ctx: DoctorContext): Promise<FixActionB
     summary: t("doctor.fix.removeStaleLock", { path: lockPath }),
     run: async (): Promise<FixOutcome> => {
       if (!fs.existsSync(lockPath)) return { changed: false };
-      const { lockIsStale } = await import("../lock.js");
-      if (!lockIsStale(lockPath)) {
-        // 竞态:锁被新实例接管/变为活锁 —— 绝不偷活锁
+      const { removeStaleLock } = await import("../lock.js");
+      // Re-check and unlink under the lock module's takeover mutex: a live lock
+      // that a new instance acquired in the meantime is never removed.
+      if (!removeStaleLock(lockPath)) {
         return { changed: false, notes: [t("doctor.fix.lockNowLive")] };
       }
-      fs.unlinkSync(lockPath);
       return { changed: true, diff: `- ${lockPath}` };
     },
   };

@@ -14,7 +14,7 @@ import { randomUUID } from "node:crypto";
 import { parseCron } from "../cron/cron.js";
 import { logger } from "../logger.js";
 import type { JsonStateFile } from "../state/json-file.js";
-import type { Schedule } from "./schedule-rule.js";
+import { MIN_INTERVAL_MS, type Schedule } from "./schedule-rule.js";
 
 export interface ScheduledTask {
   /** Short id for chat and notices (`/schedule rm a1b2c3`). */
@@ -70,7 +70,7 @@ function isValidSchedule(schedule: Schedule | undefined): boolean {
     case "cron":
       return typeof schedule.expr === "string" && parseCron(schedule.expr).ok;
     case "interval":
-      return typeof schedule.every === "string" && Number.isFinite(schedule.everyMs) && schedule.everyMs > 0;
+      return typeof schedule.every === "string" && Number.isFinite(schedule.everyMs) && schedule.everyMs >= MIN_INTERVAL_MS;
     case "once":
       return Number.isFinite(schedule.at);
     default:

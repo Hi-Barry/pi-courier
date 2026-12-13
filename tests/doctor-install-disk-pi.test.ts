@@ -194,6 +194,11 @@ describe("G 组 — 磁盘水位(注入 diskFreeBytes,阈值同源 diskHardMb/di
     expect(g1low?.severity).toBe("fail");
     expect(g1low?.summary).toContain("90");
     expect(deriveExitCode(low.report.results)).toBe(1);
+
+    // 99.999MB rounds to 100MB for display, but is still below the byte
+    // threshold — doctor must agree with ResourceGuard, not with its own text.
+    const edge = await withDiskConfig(100, 99.999);
+    expect(resultById(edge.report, "G1")?.severity).toBe("fail");
   });
 
   it("读数不可用(undefined)→ ⏭️ 无法确认(不误报)", async () => {
@@ -254,6 +259,25 @@ describe("H 组 — pi 侧只读静态(禁区档,--fix 永不写入)", () => {
     // agentDir 空目录:三文件都不存在
     expect(resultById(report, "H3")?.severity).toBe("warn");
     expect(deriveExitCode(report.results)).toBe(0);
+  });
+
+  it("默认模型看 settings.json;models.json 目录本身不算默认模型", async () => {
+    writePiFile("settings.json", JSON.stringify({ defaultProvider: "p", defaultModel: "m" }));
+    writePiFile("models.json", JSON.stringify({ providers: { p: { env: ["PI_TEST_NO_SUCH_KEY"] } } }));
+    expect(resultById((await doctorReport()).report, "H3")?.severity).toBe("ok");
+
+    writePiFile("settings.json", JSON.stringify({ theme: "dark" }));
+    expect(resultById((await doctorReport()).report, "H3")?.severity).toBe("warn");
+  });
+
+  it("provider 的 env 凭据也算已配置", async () => {
+    process.env.PI_TEST_PROVIDER_KEY = "x";
+    try {
+      writePiFile("models.json", JSON.stringify({ providers: { p: { env: ["PI_TEST_PROVIDER_KEY"] } } }));
+      expect(resultById((await doctorReport()).report, "H3")?.severity).toBe("ok");
+    } finally {
+      delete process.env.PI_TEST_PROVIDER_KEY;
+    }
   });
 
   it("只读断言:--fix 前后 pi 侧 auth/settings/models 逐字节不变(禁区档)", async () => {

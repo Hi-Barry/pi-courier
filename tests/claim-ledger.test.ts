@@ -31,6 +31,14 @@ describe("ClaimLedger · 读侧(#352)", () => {
     expect(ledger.claims()[0]!.at).toBeGreaterThan(0);
   });
 
+  it("recordClaimCard:同一房间重复落簿只保留一条挂单", () => {
+    const ledger = new ClaimLedger(makeStore());
+    ledger.recordClaimCard("!room:x", "https://git.example/a.git", "alpha");
+    ledger.recordClaimCard("!room:x", "https://git.example/b.git", "beta");
+    expect(ledger.claims().filter((claim) => claim.roomId === "!room:x")).toHaveLength(1);
+    expect(ledger.claims().find((claim) => claim.roomId === "!room:x")?.url).toBe("https://git.example/b.git");
+  });
+
   it("recordNotice:只记已提示房,不产生挂单", () => {
     const ledger = new ClaimLedger(makeStore());
     ledger.recordNotice("!room:y");

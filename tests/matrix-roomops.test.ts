@@ -98,6 +98,14 @@ describe("MatrixRoomOps 参数编排", () => {
     );
   });
 
+  it("addRoomToSpace: homeserver 带端口时 via 保留端口", async () => {
+    const { ops, client } = makeOps({ botUserId: "@bot:example.org:8448" });
+    await ops.addRoomToSpace("!space:s", "!child:s");
+    expect(client.sendStateEvent).toHaveBeenNthCalledWith(1, "!space:s", "m.space.child", "!child:s", {
+      via: ["example.org:8448"],
+    });
+  });
+
   it("addRoomToSpace:m.room.parent 失败被吞(best-effort),m.space.child 照发", async () => {
     const { ops, client } = makeOps();
     client.sendStateEvent.mockImplementation(async (_roomId: string, type: string) => {
@@ -336,6 +344,8 @@ describe("bot 登记簿与项目房元数据(spec #299 票02/票03)", () => {
       { type: BOT_REGISTRY_EVENT_TYPE, state_key: "@b:server", sender: "@b:server", content: { registeredBy: "@b:server" } },
       // 伪造条目(任务2 整改):sender 与署名不符 → 读侧丢弃
       { type: BOT_REGISTRY_EVENT_TYPE, state_key: "@admin:server", sender: "@evil:server", content: { registeredBy: "@admin:server" } },
+      // 伪造条目:署名与 sender 一致,但 state_key 不是写者自己 → 也必须丢弃
+      { type: BOT_REGISTRY_EVENT_TYPE, state_key: "@admin:server", sender: "@evil:server", content: { registeredBy: "@evil:server" } },
     ]);
     await ops.registerRoomBot!("!r:server", "@peer:server");
     expect(client.sendStateEvent).toHaveBeenCalledWith("!r:server", BOT_REGISTRY_EVENT_TYPE, "@peer:server", {

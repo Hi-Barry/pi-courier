@@ -233,8 +233,16 @@ export class ProjectManager {
     return this.projectRpcs.has(roomId);
   }
 
-  /** Whether this room's process is suspended via /pmctl suspend (issue #388).
-   *  In-memory only — never persisted, and a bridge restart clears it (after a
+  /** The rpc already serving this room, or undefined when it is not running.
+   *  Unlike getRpcForRoom, this NEVER spawns: reactions must not start a
+   *  suspended/unstarted project just to find no pending question. */
+  runningRpcForRoom(roomId: string): PiRpc | undefined {
+    const entry = this.projectMap()[roomId];
+    if (entry && (this.multiProject || entry.guard)) return this.projectRpcs.get(roomId);
+    return this.defaultRpc;
+  }
+
+  /** Whether this room's process is suspended via /pmctl suspend (issue #388).   *  In-memory only — never persisted, and a bridge restart clears it (after a
    *  restart no project process exists, so the state collapses to "not
    *  started" everywhere the operator can see it). */
   isSuspended(roomId: string): boolean {

@@ -16,10 +16,9 @@
  */
 
 import * as fs from "node:fs";
-import { createRequire } from "node:module";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { t } from "../i18n/index.js";
-import { packageRootOf } from "./checks-a.js";
 import { nodeSatisfiesEngine, parseVersionTriple } from "./checks-b.js";
 import type { CheckResult, DoctorCheckEntry, DoctorContext } from "./types.js";
 
@@ -38,12 +37,23 @@ interface PiPaths {
  *  底线解析与 B3/B4 同源(pi-rpc 的 minNodeVersionOf)。 */
 async function piImportableByEngine(): Promise<boolean> {
   try {
-    const requireFromRoot = createRequire(path.join(packageRootOf(), "package.json"));
-    const pkgPath = requireFromRoot.resolve("@earendil-works/pi-coding-agent/package.json");
-    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8")) as {
-      version?: string;
-      engines?: { node?: string };
-    };
+    // Resolve the package ENTRY (the exports map blocks `/package.json`), then
+    // walk up to the package root that owns it.
+    const resolve = (import.meta as unknown as { resolve(specifier: string): string }).resolve;
+    const entry = fileURLToPath(resolve("@earendil-works/pi-coding-agent"));
+    let dir = path.dirname(entry);
+    let pkg: { version?: string; engines?: { node?: string } } | undefined;
+    for (let i = 0; i < 6; i += 1) {
+      const candidate = path.join(dir, "package.json");
+      if (fs.existsSync(candidate)) {
+        pkg = JSON.parse(fs.readFileSync(candidate, "utf-8")) as typeof pkg;
+        break;
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    if (!pkg) return true;
     const major = parseVersionTriple(pkg.version ?? "")?.[0] ?? 0;
     if (major < 1) return true; // 0.x:engines 声称不可靠(assertPiEngineSupported 同语义)
     const running = parseVersionTriple(process.version);
@@ -85,6 +95,27 @@ function jsonFileStatus(
     return { severity: "ok", line: t("doctor.h.fileOk", { file: label }) };
   } catch {
     return { severity: brokenSeverity, line: t("doctor.h.fileBroken", { file: label }) };
+  }
+}
+
+/** Providers whose credential environment variables are present in this
+ *  process. models.json lists the env names (`providers[x].env`); only names
+ *  are returned, never values. */
+function envCredentialProviders(modelsPath: string): string[] {
+  if (!fs.existsSync(modelsPath)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(modelsPath, "utf-8")) as {
+      providers?: Record<string, { env?: unknown }>;
+    };
+    const found: string[] = [];
+    for (const [name, provider] of Object.entries(parsed.providers ?? {})) {
+      const env = provider?.env;
+      const names = Array.isArray(env) ? env : typeof env === "string" ? [env] : [];
+      if (names.some((n) => typeof n === "string" && n !== "" && process.env[n])) found.push(name);
+    }
+    return found;
+  } catch {
+    return [];
   }
 }
 
@@ -143,7 +174,7 @@ export function checkGroupH(_ctx: DoctorContext): DoctorCheckEntry[] {
         if (!(await piImportableByEngine())) {
           return { id: ID.H3, group: "H", severity: "skip", summary: t("doctor.h.engineGate") };
         }
-        const { authPath, modelsPath } = await loadPiPaths();
+        const { authPath, settingsPath, modelsPath } = await loadPiPaths();
         // 凭据:auth.json 顶层至少一个 provider 条目;只数名字,绝不携带值
         let hasCredential = false;
         let providerHint: string | undefined;
@@ -159,6 +190,12 @@ export function checkGroupH(_ctx: DoctorContext): DoctorCheckEntry[] {
             // auth.json 坏 → H2 已报 ❌,H3 不重复定级
           }
         }
+        // pi also accepts provider env credentials (models.json names them).
+        const envProviders = envCredentialProviders(modelsPath);
+        if (!hasCredential && envProviders.length > 0) {
+          hasCredential = true;
+          providerHint = t("doctor.h.providers", { providers: envProviders.join(", ") });
+        }
         if (hasCredential) {
           return {
             id: ID.H3,
@@ -168,12 +205,20 @@ export function checkGroupH(_ctx: DoctorContext): DoctorCheckEntry[] {
             ...(providerHint ? { detail: providerHint } : {}),
           };
         }
-        // 默认模型:models.json 至少一个条目(结构由 pi 解释,这里只判「有配置」)
+        // Default model lives in settings.json (defaultProvider/defaultModel);
+        // models.json is the provider catalog, not a default-model declaration.
         let hasModel = false;
-        if (fs.existsSync(modelsPath)) {
+        if (fs.existsSync(settingsPath)) {
           try {
-            const models = JSON.parse(fs.readFileSync(modelsPath, "utf-8")) as Record<string, unknown>;
-            hasModel = Object.keys(models).length > 0;
+            const settings = JSON.parse(fs.readFileSync(settingsPath, "utf-8")) as {
+              defaultProvider?: unknown;
+              defaultModel?: unknown;
+            };
+            hasModel =
+              typeof settings.defaultProvider === "string" &&
+              settings.defaultProvider.trim() !== "" &&
+              typeof settings.defaultModel === "string" &&
+              settings.defaultModel.trim() !== "";
           } catch {
             // 坏 → H2 已报
           }
@@ -186,7 +231,7 @@ export function checkGroupH(_ctx: DoctorContext): DoctorCheckEntry[] {
           group: "H",
           severity: "warn",
           summary: t("doctor.h.noCredentialNoModel"),
-          nextStep: "pi  # 在 pi 里登录 provider(/login 或 pi dev 流程)",
+          nextStep: t("doctor.h.loginHint"),
         };
       },
     },

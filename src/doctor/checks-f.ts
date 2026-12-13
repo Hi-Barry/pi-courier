@@ -47,16 +47,25 @@ export function checkGroupF(ctx: DoctorContext): DoctorCheckEntry[] {
   const query = async (
     execFile: DoctorContext["deps"]["execFile"],
     args: string[],
-  ): Promise<{ stdout: string; code: number }> => {
+  ): Promise<{ stdout: string; stderr: string; code: number }> => {
     const out = await execFile("systemctl", ["--user", ...args]);
-    return { stdout: out.stdout, code: out.code };
+    return { stdout: out.stdout, stderr: out.stderr ?? "", code: out.code };
   };
+
+  const systemctlUnavailable = (id: string, detail: string): CheckResult => ({
+    id,
+    group: "F",
+    severity: "skip",
+    summary: t("doctor.f.systemctlUnavailable"),
+    detail,
+  });
 
   const f1: DoctorCheckEntry = {
     id: "F1",
     group: "F",
     run: async (): Promise<CheckResult> => {
       const cat = await query(ctx.deps.execFile, ["cat", SERVICE_UNIT]);
+      if (cat.code < 0) return systemctlUnavailable("F1", cat.stderr);
       if (cat.code !== 0) {
         return {
           id: "F1",
@@ -67,6 +76,7 @@ export function checkGroupF(ctx: DoctorContext): DoctorCheckEntry[] {
         };
       }
       const enabled = await query(ctx.deps.execFile, ["is-enabled", SERVICE_UNIT]);
+      if (enabled.code < 0) return systemctlUnavailable("F1", enabled.stderr);
       if (enabled.code !== 0) {
         return {
           id: "F1",
@@ -85,6 +95,7 @@ export function checkGroupF(ctx: DoctorContext): DoctorCheckEntry[] {
     group: "F",
     run: async (): Promise<CheckResult> => {
       const active = await query(ctx.deps.execFile, ["is-active", SERVICE_UNIT]);
+      if (active.code < 0) return systemctlUnavailable("F2", active.stderr);
       if (active.code === 0 && active.stdout.trim() === "active") {
         return { id: "F2", group: "F", severity: "ok", summary: t("doctor.f.active") };
       }
@@ -93,7 +104,7 @@ export function checkGroupF(ctx: DoctorContext): DoctorCheckEntry[] {
         group: "F",
         severity: "warn",
         summary: t("doctor.f.inactive"),
-        nextStep: `pi-courier start  # 若是有意停止,忽略本项(残留标记见 D4)`,
+        nextStep: t("doctor.f.startHint"),
       };
     },
   };
@@ -103,6 +114,7 @@ export function checkGroupF(ctx: DoctorContext): DoctorCheckEntry[] {
     group: "F",
     run: async (): Promise<CheckResult> => {
       const cat = await query(ctx.deps.execFile, ["cat", SERVICE_UNIT]);
+      if (cat.code < 0) return systemctlUnavailable("F3", cat.stderr);
       if (cat.code !== 0) {
         return { id: "F3", group: "F", severity: "skip", summary: t("doctor.f.nodeNoUnit") };
       }

@@ -41,6 +41,12 @@ export interface ProxySettings {
   source: ProxySource;
 }
 
+/** 生效代理 URL 的日志安全形态:userinfo(因而密码)不进日志。 */
+export function redactProxyUrl(proxy: string): string {
+  // Userinfo ends at the LAST `@` (a password may contain a literal `@`).
+  return proxy.replace(/\/\/[^/\s]+@/, "//***@");
+}
+
 const ENV_PROXY_VARS = ["https_proxy", "HTTPS_PROXY", "http_proxy", "HTTP_PROXY"] as const;
 const ENV_NO_PROXY_VARS = ["no_proxy", "NO_PROXY"] as const;
 

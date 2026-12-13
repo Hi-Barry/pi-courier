@@ -69,7 +69,9 @@ export async function runBootstrap(options: BootstrapOptions): Promise<number> {
     warn(`❌ ${errorMessage(err)}`);
     return 1;
   }
-  let deviceIds = Object.keys(devices).sort();
+  let deviceIds = Object.keys(devices)
+    .filter((id) => typeof devices[id]?.device_id === "string")
+    .sort();
   if (options.deviceFilter) {
     if (!deviceIds.includes(options.deviceFilter)) {
       warn(t("verify.bootstrap.noSuchDevice", { deviceId: options.deviceFilter, known: deviceIds.join(", ") || "-" }));
@@ -173,8 +175,10 @@ export async function runBootstrap(options: BootstrapOptions): Promise<number> {
     }
   }
 
-  if (signed === 0) return 1;
+  // The bundle is the only private-key copy even when every device signature
+  // failed: always tell the operator to back it up before returning failure.
   log(t("verify.bootstrap.backUp"));
+  if (signed === 0) return 1;
   log(t("verify.bootstrap.done", { }));
   return 0;
 }

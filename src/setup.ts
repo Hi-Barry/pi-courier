@@ -160,7 +160,7 @@ async function matrixLogin(
 async function matrixWhoami(homeserver: string, accessToken: string): Promise<string> {
   const url = `${homeserver.replace(/\/$/, "")}/_matrix/client/v3/account/whoami`;
   const res = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
-  if (!res.ok) throw new Error(t("setup.token.verifyKeptFailed", { status: res.status }));
+  if (!res.ok) throw new Error(t("setup.token.whoamiFailed", { status: res.status }));
   const data = (await res.json()) as { user_id?: string };
   return data.user_id ?? "unknown";
 }

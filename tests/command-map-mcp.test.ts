@@ -269,6 +269,20 @@ describe("/mcp add", () => {
     expect(h.audits).toEqual([{ event: AUDIT_EVENTS.mcpAdd, detail: "add corp" }]);
   });
 
+  it("-l 是 --local 的别名,同样拒绝", async () => {
+    const h = harness();
+    await runOrThrow(h, "/mcp add fs -l -- npx serve");
+    expect(h.replies[0]).toBe("❌ 暂不支持 --local 作用域限定:请去掉该选项后重试。");
+    expect(h.addCalls).toHaveLength(0);
+  });
+
+  it("第二个位置参数后的 --local 是本地命令参数,不触发 v1 门", async () => {
+    const h = harness();
+    await runOrThrow(h, "/mcp add fs npx --local");
+    expect(h.addCalls).toEqual([["fs", "npx", "--local"]]);
+    expect(h.replies[0]).toContain("已添加 MCP 服务器「fs」");
+  });
+
   it("--local(v1 不提供)→ 专用拒绝回执,不发起编排", async () => {
     const h = harness();
     await runOrThrow(h, "/mcp add fs --local -- npx serve");

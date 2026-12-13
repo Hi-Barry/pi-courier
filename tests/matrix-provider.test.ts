@@ -143,6 +143,24 @@ describe("MatrixProvider.connect", () => {
     expect(client.on).toHaveBeenCalledWith("room.event", expect.any(Function));
   });
 
+  it("isRoomGroupChat: cached 2 + lookup failure fails closed as a group", async () => {
+    const { provider, clients } = makeProvider();
+    await provider.connect(); // seeds memberCount=2 from the fake
+    clients[0]!.getJoinedRoomMembers.mockRejectedValue(new Error("M_FORBIDDEN"));
+    await expect(provider.isRoomGroupChat(ROOM)).resolves.toBe(true);
+  });
+
+  it("getOrCreateDmRoom: refuses a DM room the bot is not joined to", async () => {
+    const { provider, clients } = makeProvider();
+    await provider.connect();
+    const client = clients[0]! as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    client.getOrCreateDm = vi.fn(async () => "!dm:server");
+    client.getJoinedRoomMembers = vi.fn(async () => {
+      throw new Error("M_FORBIDDEN");
+    });
+    await expect(provider.getOrCreateDmRoom(ALICE)).rejects.toThrow("not joined");
+  });
+
   it("botUserId 缓存生效:自己的消息跳过,同形消息正常放行", async () => {
     const { provider, clients } = makeProvider();
     await provider.connect();

@@ -606,8 +606,14 @@ describe("ProjectManager.suspendProjectIfIdle", () => {
     expect(pm.isSuspended("!a:s")).toBe(false);
   });
 
-  it("isRoomBusy: streaming, queued, and unreadable states", async () => {
+  it("runningRpcForRoom returns only an already-running process", async () => {
     const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
+    expect(pm.runningRpcForRoom("!a:s")).toBeUndefined();
+    await pm.getRpcForRoom("!a:s");
+    expect(pm.runningRpcForRoom("!a:s")).toBe(rpcs[0]);
+  });
+
+  it("isRoomBusy: streaming, queued, and unreadable states", async () => {    const { pm, rpcs } = makePM({ "!a:s": { name: "alpha", workdir: "/w/alpha" } });
     // Not running → undefined (caller decides; the controller treats it as "proceed").
     expect(await pm.isRoomBusy("!a:s")).toBeUndefined();
     await pm.getRpcForRoom("!a:s");

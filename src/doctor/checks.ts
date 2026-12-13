@@ -66,7 +66,14 @@ export async function collectFixActions(ctx: DoctorContext, report: { results: C
     if (!fix) continue;
     const result = report.results.find((r) => r.id === entry.id);
     if (!result || result.severity !== fix.on) continue;
-    const body = await fix.make(ctx);
+    let body: Awaited<ReturnType<typeof fix.make>>;
+    try {
+      body = await fix.make(ctx);
+    } catch {
+      // A broken dynamic import in a make (half-updated install) must not turn
+      // the whole doctor run into an exit-2 crash; skip this action.
+      continue;
+    }
     if (body) actions.push({ checkId: entry.id, summary: body.summary, run: body.run });
   }
   return actions;

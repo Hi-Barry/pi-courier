@@ -416,6 +416,16 @@ describe("message-router multi-project routing", () => {
     expect(sendTyping).toHaveBeenCalledWith("!dm:server", "matrix", true);
   });
 
+  it("requesterForRoom keeps the turn starter when another user speaks mid-turn", async () => {
+    const router = makeRouter();
+    await router.handleIncoming(makeMsg({ text: "hi" }));
+    router.handleEvent({ type: "turn_start" }, rpc);
+    expect(router.requesterForRoom("!dm:server")).toEqual({ userId: "@barry:server", username: "barry" });
+
+    await router.handleIncoming(makeMsg({ text: "interrupt", userId: "@carol:server", username: "carol" }));
+    expect(router.requesterForRoom("!dm:server")).toEqual({ userId: "@barry:server", username: "barry" });
+  });
+
   // The heartbeat is a promise that someone is still working. Dropping the
   // timer without the matching typing=false leaves the client holding the
   // indicator up until the server's own TTL expires — and after a restart the

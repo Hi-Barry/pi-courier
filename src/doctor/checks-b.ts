@@ -217,6 +217,12 @@ export async function staleCliPathFix(ctx: DoctorContext): Promise<FixActionBody
   return {
     summary: t("doctor.fix.removeStaleCliPath"),
     run: async (): Promise<FixOutcome> => {
+      // The check reads the env-folded cliPath, but this fix can only edit the
+      // file. When PI_CLI_PATH supplies the broken path, a no-op would be
+      // reported as "resolved" and turn the ❌ into a false-green exit 0.
+      if (process.env.PI_CLI_PATH?.trim()) {
+        throw new Error(t("doctor.fix.envCliPath"));
+      }
       // 幂等重入:文件/键消失、或路径已变有效 → 不动。
       // 读失败(权限被收走/并发改写)必须抛错而不是 changed=false —— 修复
       // 实际没做成,短路返回会被 resolvedCheckIds 当「已解决」滤掉 ❌,
