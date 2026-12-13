@@ -434,6 +434,9 @@ export class ScheduleClock {
           row.lastError = refuseReason ?? t("schedule.lastError.notInjected");
         });
       }
+      // A manual run at the times limit is not charged, but it still owns the
+      // process while the turn runs: keep the no-overlap guard honest.
+      if (accepted && !opts.charge && settles) this.inFlight.set(task.id, now);
       return accepted;
     }
 
@@ -473,6 +476,16 @@ export class ScheduleClock {
     while (next !== undefined && next <= now && count < MAX_SKIP_ACCOUNTING) {
       count++;
       next = nextFire(task.schedule, next);
+    }
+    // Hit the accounting cap with an occurrence still in the past: jump to the
+    // first occurrence after now instead of letting the next tick fire late.
+    if (next !== undefined && next <= now) {
+      next = nextFire(task.schedule, now);
+      let guard = 0;
+      while (next !== undefined && next <= now && guard < 10) {
+        next = nextFire(task.schedule, next);
+        guard += 1;
+      }
     }
     const nextDue = next;
     // A schedule with no next occurrence is finished, whatever `times` says.

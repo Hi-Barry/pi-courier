@@ -137,6 +137,25 @@ function parseRequest(line: string, now: number): Parsed {
     if (request.command.length > MAX_COMMAND_LENGTH) return { ok: false, reason: `command is longer than ${MAX_COMMAND_LENGTH} characters` };
   }
   if (request.name !== undefined && typeof request.name !== "string") return { ok: false, reason: "name must be a string" };
+  const rec = request as unknown as Record<string, unknown>;
+  for (const field of ["chatId", "cron", "every", "at", "id", "channel"] as const) {
+    if (rec[field] !== undefined && typeof rec[field] !== "string") {
+      return { ok: false, reason: `${field} must be a string` };
+    }
+  }
+  for (const field of ["times", "minute", "hour", "weekday", "day", "month", "year", "index"] as const) {
+    if (rec[field] !== undefined && !Number.isFinite(rec[field])) {
+      return { ok: false, reason: `${field} must be a number` };
+    }
+  }
+  for (const field of ["recurring", "silent", "value"] as const) {
+    if (rec[field] !== undefined && typeof rec[field] !== "boolean") {
+      return { ok: false, reason: `${field} must be a boolean` };
+    }
+  }
+  // A future sentAt would keep a poisoned line "fresh" forever (the age check
+  // never trips); allow a small clock-skew window only.
+  if (request.sentAt > now + 5 * 60_000) return { ok: false, reason: "sentAt is in the future" };
   return { ok: true, request };
 }
 

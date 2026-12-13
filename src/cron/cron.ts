@@ -81,7 +81,9 @@ export type CronParseResult = { ok: true; rule: CronRule } | { ok: false; error:
 /** One day-walk limit for every expression: four years covers every calendar
  *  rule that can exist (including a leap-day-only date), so anything unmatched
  *  after that never matches. It is also the cost ceiling of `nextAfter`. */
-const MAX_LOOKAHEAD_DAYS = 366 * 4 + 1;
+// Eight years: covers the century leap-year gap (2096-03 → 2104-02) that a
+// four-year window misreads as "never fires".
+const MAX_LOOKAHEAD_DAYS = 366 * 8 + 1;
 
 /** Parse one field into the sorted value set it selects. */
 function parseField(token: string, spec: FieldSpec): number[] | string {
